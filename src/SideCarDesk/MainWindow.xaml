@@ -1,0 +1,256 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="SideCarDesk.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="SideCar">
+
+    <Grid Background="{StaticResource DeskBackground}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- Top bar: back + page title, connection line -->
+        <Grid Padding="16,10" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Button x:Name="BackButton" Click="Back_Click" Visibility="Collapsed" Width="44" Height="44"
+                    Background="Transparent" BorderThickness="0" AutomationProperties.Name="Back">
+                <FontIcon Glyph="&#xE72B;" FontSize="20" />
+            </Button>
+            <TextBlock x:Name="PageTitle" Grid.Column="1" Text="SideCar" FontSize="26" FontWeight="Light" VerticalAlignment="Center" />
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                <Ellipse x:Name="LinkDot" Width="10" Height="10" Fill="{StaticResource MutedText}" VerticalAlignment="Center" />
+                <TextBlock x:Name="LinkText" Text="Not paired" Foreground="{StaticResource MutedText}" VerticalAlignment="Center" />
+                <Button x:Name="ChatFab" Click="ChatFab_Click" Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}"
+                        Padding="14,6" AutomationProperties.Name="Chat with SideCar">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <FontIcon Glyph="&#xE8BD;" FontSize="16" />
+                        <TextBlock Text="Chat" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="RefreshButton" Click="Refresh_Click" Visibility="Collapsed" Background="Transparent" BorderThickness="0"
+                        AutomationProperties.Name="Refresh" ToolTipService.ToolTip="Refresh">
+                    <FontIcon Glyph="&#xE72C;" FontSize="16" />
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- Pairing: paste the code once -->
+        <ScrollViewer x:Name="PairingPage" Grid.Row="1" Visibility="Collapsed">
+            <StackPanel MaxWidth="640" Margin="24,48" Spacing="16">
+                <TextBlock Text="Pair this PC with the kiosk" FontSize="26" FontWeight="SemiBold" />
+                <TextBlock TextWrapping="Wrap" Foreground="{StaticResource MutedText}"
+                           Text="Paste the pairing code (the JSON from the kiosk's pairing QR, or the phone's pairing). It's saved encrypted for this Windows user and never leaves this PC." />
+                <TextBox x:Name="PairingInput" AcceptsReturn="True" TextWrapping="Wrap" Height="140"
+                         PlaceholderText="{}{&quot;v&quot;:2,&quot;url&quot;:&quot;https://…:8443&quot;, …}" />
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <Button x:Name="PairButton" Content="Pair" Click="Pair_Click" Style="{StaticResource AccentButtonStyle}" MinWidth="100" />
+                    <ProgressRing x:Name="PairingBusy" IsActive="False" Width="20" Height="20" />
+                </StackPanel>
+                <TextBlock x:Name="PairingMessage" TextWrapping="Wrap" Foreground="{StaticResource AlertBrush}" />
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Home: the kiosk's tiles, same places and colors -->
+        <Grid x:Name="HomePage" Grid.Row="1" Visibility="Collapsed" Padding="16,4,16,16" RowSpacing="12">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- Due reminders, like the kiosk's banner -->
+            <StackPanel x:Name="DueReminders" Spacing="8" />
+
+            <Grid Grid.Row="1" RowSpacing="12" ColumnSpacing="12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Clock + next meeting (turns amber 15 minutes before) -->
+                <Button x:Name="ClockTile" Style="{StaticResource MetroTile}" Background="{StaticResource PanelBackground}"
+                        Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="Calendar" AutomationProperties.Name="Calendar">
+                    <Grid>
+                        <StackPanel VerticalAlignment="Top">
+                            <TextBlock x:Name="NextMeetingWhen" FontSize="{StaticResource TileCaption}" Foreground="{StaticResource MutedText}" />
+                            <TextBlock x:Name="NextMeetingText" FontSize="{StaticResource TileLabel}" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <TextBlock x:Name="ClockText" FontSize="{StaticResource TileClock}" FontWeight="Light" VerticalAlignment="Center" />
+                        <TextBlock x:Name="DateText" FontSize="{StaticResource TileLabel}" VerticalAlignment="Bottom" Foreground="{StaticResource MutedText}" />
+                    </Grid>
+                </Button>
+
+                <Button Grid.Column="1" Style="{StaticResource MetroTile}" Background="{StaticResource TileTeal}"
+                        Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="House" AutomationProperties.Name="House">
+                    <Grid>
+                        <FontIcon Glyph="&#xE80F;" FontSize="{StaticResource TileIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                        <TextBlock x:Name="HouseValue" Text="--" FontSize="{StaticResource TileValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                        <StackPanel VerticalAlignment="Bottom">
+                            <TextBlock x:Name="HouseDetail" Text="Home Assistant" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="House" FontSize="{StaticResource TileLabel}" />
+                        </StackPanel>
+                    </Grid>
+                </Button>
+
+                <Button Grid.Column="2" Style="{StaticResource MetroTile}" Background="{StaticResource TileCobalt}"
+                        Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="Cameras" AutomationProperties.Name="Cameras">
+                    <Grid>
+                        <FontIcon Glyph="&#xE714;" FontSize="{StaticResource TileIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                        <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top">
+                            <TextBlock x:Name="CamerasValue" Text="--" FontSize="{StaticResource TileValue}" HorizontalAlignment="Right" />
+                            <TextBlock x:Name="CamerasDetail" FontSize="{StaticResource TileCaption}" HorizontalAlignment="Right" Opacity="0.85" />
+                        </StackPanel>
+                        <TextBlock Text="Cameras" FontSize="{StaticResource TileLabel}" VerticalAlignment="Bottom" />
+                    </Grid>
+                </Button>
+
+                <Button Grid.Column="3" Style="{StaticResource MetroTile}" Background="{StaticResource TileSky}"
+                        Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="LinkedIn" AutomationProperties.Name="LinkedIn">
+                    <Grid>
+                        <FontIcon Glyph="&#xE716;" FontSize="{StaticResource TileIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                        <TextBlock x:Name="LinkedInValue" Text="--" FontSize="{StaticResource TileValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                        <StackPanel VerticalAlignment="Bottom">
+                            <TextBlock x:Name="LinkedInDetail" Text="Not read yet" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="LinkedIn" FontSize="{StaticResource TileLabel}" />
+                        </StackPanel>
+                    </Grid>
+                </Button>
+
+                <Button Grid.Column="4" Style="{StaticResource MetroTile}" Background="{StaticResource TileInk}"
+                        Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="X" AutomationProperties.Name="X">
+                    <Grid>
+                        <TextBlock Text="&#x1D54F;" FontSize="{StaticResource TileIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                        <TextBlock x:Name="XValue" Text="--" FontSize="{StaticResource TileValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                        <StackPanel VerticalAlignment="Bottom">
+                            <TextBlock x:Name="XDetail" Text="Not signed in" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="X" FontSize="{StaticResource TileLabel}" />
+                        </StackPanel>
+                    </Grid>
+                </Button>
+
+                <Button Grid.Row="1" Style="{StaticResource MetroTile}" Background="{StaticResource TileCrimson}"
+                        Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="Activity" AutomationProperties.Name="Activity">
+                    <Grid>
+                        <FontIcon Glyph="&#xEA8F;" FontSize="{StaticResource TileIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                        <TextBlock x:Name="ActivityValue" Text="0" FontSize="{StaticResource TileValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                        <StackPanel VerticalAlignment="Bottom">
+                            <TextBlock x:Name="ActivityDetail" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="Activity" FontSize="{StaticResource TileLabel}" />
+                        </StackPanel>
+                    </Grid>
+                </Button>
+
+                <Button Grid.Row="1" Grid.Column="1" Style="{StaticResource MetroTile}" Background="{StaticResource TileAmber}"
+                        Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="Weather" AutomationProperties.Name="Weather">
+                    <Grid>
+                        <FontIcon Glyph="&#xE9CA;" FontSize="{StaticResource TileIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                        <TextBlock x:Name="WeatherValue" Text="--" FontSize="{StaticResource TileValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                        <StackPanel VerticalAlignment="Bottom">
+                            <TextBlock x:Name="WeatherNext" FontSize="{StaticResource TileCaption}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                            <TextBlock x:Name="WeatherDetail" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="Weather" FontSize="{StaticResource TileLabel}" />
+                        </StackPanel>
+                    </Grid>
+                </Button>
+
+                <Button Grid.Row="1" Grid.Column="2" Style="{StaticResource MetroTile}" Background="{StaticResource TileEmerald}"
+                        Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="To-do" AutomationProperties.Name="To-do">
+                    <Grid>
+                        <FontIcon Glyph="&#xE9D5;" FontSize="{StaticResource TileIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                        <TextBlock x:Name="TasksValue" Text="0" FontSize="{StaticResource TileValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                        <StackPanel VerticalAlignment="Bottom">
+                            <TextBlock x:Name="TasksDetail" Text="Nothing for today" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="To-do" FontSize="{StaticResource TileLabel}" />
+                        </StackPanel>
+                    </Grid>
+                </Button>
+
+                <Button Grid.Row="1" Grid.Column="3" Style="{StaticResource MetroTile}" Background="{StaticResource TileMauve}"
+                        Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="Ideas" AutomationProperties.Name="Ideas">
+                    <Grid>
+                        <FontIcon Glyph="&#xEA80;" FontSize="{StaticResource TileIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                        <TextBlock x:Name="IdeasValue" Text="--" FontSize="{StaticResource TileValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                        <StackPanel VerticalAlignment="Bottom">
+                            <TextBlock x:Name="IdeasDetail" Text="Reading your feeds" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="Ideas" FontSize="{StaticResource TileLabel}" />
+                        </StackPanel>
+                    </Grid>
+                </Button>
+
+                <!-- Mail above a short Settings tile -->
+                <Grid Grid.Row="1" Grid.Column="4" RowSpacing="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="2*" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Button Style="{StaticResource MetroTile}" Background="{StaticResource TileCobalt}"
+                            Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="Mail" AutomationProperties.Name="Mail">
+                        <Grid>
+                            <FontIcon Glyph="&#xE715;" FontSize="{StaticResource TileSmallIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                            <TextBlock x:Name="MailValue" Text="--" FontSize="{StaticResource TileSmallValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                            <StackPanel VerticalAlignment="Bottom">
+                                <TextBlock x:Name="MailDetail" Text="Not set up" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="Mail" FontSize="{StaticResource TileLabel}" />
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                    <Button Grid.Row="1" Style="{StaticResource MetroTile}" Background="{StaticResource TileSteel}"
+                            Padding="{StaticResource TilePadding}" AutomationProperties.Name="Settings">
+                        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE713;" FontSize="{StaticResource TileSmallIcon}" />
+                            <TextBlock Text="Settings" FontSize="{StaticResource TileLabel}" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <Button.Flyout>
+                            <MenuFlyout Placement="Top">
+                                <MenuFlyoutItem x:Name="KioskAddressItem" Text="Kiosk" IsEnabled="False" />
+                                <MenuFlyoutItem Text="Unpair this PC" Click="Unpair_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8D8;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+                </Grid>
+            </Grid>
+        </Grid>
+
+        <!-- A tile's page (built in code) -->
+        <ScrollViewer x:Name="DetailPage" Grid.Row="1" Visibility="Collapsed">
+            <StackPanel x:Name="DetailContent" Margin="24,8,24,24" Spacing="14" MaxWidth="1100" HorizontalAlignment="Stretch" />
+        </ScrollViewer>
+
+        <!-- Chat with the assistant -->
+        <Grid x:Name="ChatPage" Grid.Row="1" Visibility="Collapsed" MaxWidth="1000" Padding="24,4,24,20">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <ScrollViewer x:Name="ChatScroll">
+                <StackPanel x:Name="ChatList" Spacing="10" Padding="0,8" />
+            </ScrollViewer>
+            <Grid Grid.Row="1" ColumnSpacing="8" Margin="0,12,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="ChatInput" PlaceholderText="Ask SideCar…" AcceptsReturn="True" TextWrapping="Wrap"
+                         MaxHeight="160" KeyDown="ChatInput_KeyDown" />
+                <Button x:Name="SendButton" Grid.Column="1" Content="Send" Click="Send_Click" Style="{StaticResource AccentButtonStyle}" VerticalAlignment="Bottom" MinWidth="80" />
+                <Button Grid.Column="2" Content="New chat" Click="NewChat_Click" VerticalAlignment="Bottom" />
+            </Grid>
+        </Grid>
+
+    </Grid>
+</Window>

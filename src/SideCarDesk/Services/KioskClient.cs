@@ -1,0 +1,229 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Security;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Channels;
+
+namespace SideCarDesk.Services;
+
+public enum Link { Unknown, Home, Tailscale, Offline }
+
+/// <summary>
+/// Talks to the kiosk gateway like the phone does: HTTPS with the kiosk's self-signed certificate pinned
+/// by SHA-256 (so the IP in the URL doesn't need to match it), and the pairing key as a bearer token.
+/// Tries each paired address in order (home first, then Tailscale) and sticks with the one that answers.
+/// </summary>
+public sealed class KioskClient : IDisposable
+{
+    private readonly Pairing _pairing;
+    private readonly HttpClient _http;
+    private readonly SemaphoreSlim _probe = new(1, 1);
+    private string? _base;
+
+    public Link Link { get; private set; } = Link.Unknown;
+    public string? Address => _base;
+    public event Action? LinkChanged;
+
+    public KioskClient(Pairing pairing)
+    {
+        _pairing = pairing;
+        var handler = new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(5),
+            SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, cert, _, _) => IsKiosk(cert) },
+        };
+        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
+        _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", pairing.Key);
+    }
+
+    private bool IsKiosk(X509Certificate? cert) =>
+        cert is not null && Convert.ToHexString(SHA256.HashData(cert.GetRawCertData()))
+            .Equals(_pairing.Cert, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsTailnet(string address) =>
+        Uri.TryCreate(address, UriKind.Absolute, out var u) && IPAddress.TryParse(u.Host, out var ip)
+        && ip.GetAddressBytes() is [100, var b, _, _] && b is >= 64 and < 128;
+
+    private void SetLink(string? address)
+    {
+        _base = address;
+        var link = address is null ? Link.Offline : IsTailnet(address) ? Link.Tailscale : Link.Home;
+        if (link == Link) return;
+        Link = link;
+        LinkChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Finds an address that answers /api/ping. All addresses are tried at once; an earlier one (home)
+    /// wins if it answers within a second of a later one (Tailscale). Returns false when none answer.
+    /// Callers waiting on a probe already under way share its result.
+    /// </summary>
+    public async Task<bool> ConnectAsync(CancellationToken ct = default)
+    {
+        var started = _probeCount;
+        await _probe.WaitAsync(ct);
+        try
+        {
+            if (_probeCount != started) return _base is not null; // someone else just probed
+            var addresses = _pairing.Addresses;
+            var probes = addresses.Select(a => PingAsync(a, ct)).ToList();
+            var pending = probes.ToList();
+            int? best = null;
+            while (pending.Count > 0)
+            {
+                var done = await Task.WhenAny(pending);
+                pending.Remove(done);
+                if (!await done) continue;
+                best = Math.Min(best ?? int.MaxValue, probes.IndexOf(done));
+                // Give the addresses ahead of it a moment to answer too.
+                var ahead = probes.Take(best.Value).Where(pending.Contains).ToList();
+                if (ahead.Count > 0) await Task.WhenAny(Task.WhenAll(ahead), Task.Delay(1000, ct));
+                for (var i = 0; i < best; i++)
+                    if (probes[i].IsCompletedSuccessfully && probes[i].Result) { best = i; break; }
+                break;
+            }
+            SetLink(best is { } b ? addresses[b] : null);
+            return best is not null;
+        }
+        finally
+        {
+            _probeCount++;
+            _probe.Release();
+        }
+    }
+
+    private int _probeCount;
+
+    private async Task<bool> PingAsync(string address, CancellationToken ct)
+    {
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(5));
+            using var r = await _http.GetAsync($"{address}/api/ping", cts.Token);
+            if (r.StatusCode == HttpStatusCode.Unauthorized) throw new UnauthorizedAccessException("The kiosk no longer accepts this pairing (it was reset).");
+            return r.IsSuccessStatusCode;
+        }
+        catch (HttpRequestException) { return false; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
+    }
+
+    /// <summary>GET as JSON. On a network failure it looks for another address once, then gives up.</summary>
+    public async Task<JsonNode?> GetJsonAsync(string path, CancellationToken ct = default)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            if (_base is null && !await ConnectAsync(ct)) throw new KioskOfflineException();
+            try
+            {
+                using var r = await _http.GetAsync(_base + path, ct);
+                var text = await r.Content.ReadAsStringAsync(ct);
+                if (!r.IsSuccessStatusCode) throw new InvalidOperationException(ErrorFrom(text) ?? $"The kiosk returned HTTP {(int)r.StatusCode}");
+                return JsonNode.Parse(text);
+            }
+            catch (HttpRequestException) when (attempt == 0) { _base = null; }
+            catch (TaskCanceledException) when (attempt == 0 && !ct.IsCancellationRequested) { _base = null; }
+            catch (HttpRequestException) { SetLink(null); throw new KioskOfflineException(); }
+            catch (TaskCanceledException) when (!ct.IsCancellationRequested) { SetLink(null); throw new KioskOfflineException(); }
+        }
+    }
+
+    private static string? ErrorFrom(string text)
+    {
+        try { return JsonNode.Parse(text)?["error"]?.GetValue<string>(); } catch (Exception) { return null; }
+    }
+
+    /// <summary>Opens the chat WebSocket (/api/chat) on the address that last answered.</summary>
+    public async Task<ChatConnection> OpenChatAsync(CancellationToken ct = default)
+    {
+        if (_base is null && !await ConnectAsync(ct)) throw new KioskOfflineException();
+        var ws = new ClientWebSocket();
+        ws.Options.RemoteCertificateValidationCallback = (_, cert, _, _) => IsKiosk(cert);
+        ws.Options.SetRequestHeader("Authorization", $"Bearer {_pairing.Key}");
+        ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+        await ws.ConnectAsync(new Uri(_base!.Replace("https://", "wss://") + "/api/chat"), ct);
+        return new ChatConnection(ws);
+    }
+
+    public void Dispose() => _http.Dispose();
+}
+
+public sealed class KioskOfflineException() : Exception("Can't reach the kiosk");
+
+/// <summary>One event from the chat socket: accepted | delta | message | tool | idle | error.</summary>
+public sealed record ChatEvent(string Type, string? Id, string? Text, string? Name, string? Message);
+
+/// <summary>
+/// The chat socket. Send {"type":"chat","text"}; the kiosk answers "accepted" with the turn id, then streams
+/// "delta"/"message"/"tool" for it, and the turn is only finished at "idle".
+/// </summary>
+public sealed class ChatConnection : IAsyncDisposable
+{
+    private readonly ClientWebSocket _ws;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Channel<ChatEvent> _events = Channel.CreateUnbounded<ChatEvent>();
+    private readonly SemaphoreSlim _send = new(1, 1);
+
+    public ChannelReader<ChatEvent> Events => _events.Reader;
+    public bool IsOpen => _ws.State == WebSocketState.Open;
+
+    internal ChatConnection(ClientWebSocket ws)
+    {
+        _ws = ws;
+        _ = Task.Run(ReceiveLoopAsync);
+    }
+
+    public Task SendChatAsync(string text) => SendAsync(new JsonObject { ["type"] = "chat", ["text"] = text });
+
+    /// <summary>New chat: the kiosk ends the agent's conversation so the next message starts fresh.</summary>
+    public Task EndConversationAsync() => SendAsync(new JsonObject { ["type"] = "end_conversation" });
+
+    private async Task SendAsync(JsonObject msg)
+    {
+        await _send.WaitAsync();
+        try { await _ws.SendAsync(Encoding.UTF8.GetBytes(msg.ToJsonString()), WebSocketMessageType.Text, true, _cts.Token); }
+        finally { _send.Release(); }
+    }
+
+    private async Task ReceiveLoopAsync()
+    {
+        var buffer = new byte[16 * 1024];
+        try
+        {
+            while (_ws.State == WebSocketState.Open)
+            {
+                using var ms = new MemoryStream();
+                WebSocketReceiveResult r;
+                do
+                {
+                    r = await _ws.ReceiveAsync(buffer, _cts.Token);
+                    if (r.MessageType == WebSocketMessageType.Close) return;
+                    ms.Write(buffer, 0, r.Count);
+                } while (!r.EndOfMessage);
+
+                var n = JsonNode.Parse(ms.ToArray());
+                string? S(string k) => n?[k] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+                _events.Writer.TryWrite(new ChatEvent(S("type") ?? "", S("id"), S("text"), S("name"), S("message")));
+            }
+        }
+        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or JsonException)
+        {
+            if (!_cts.IsCancellationRequested)
+                _events.Writer.TryWrite(new ChatEvent("error", null, null, null, $"Lost connection to the kiosk: {ex.Message}"));
+        }
+        finally { _events.Writer.TryComplete(); }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts.Cancel();
+        try { if (_ws.State == WebSocketState.Open) await _ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None); }
+        catch (Exception) { }
+        _ws.Dispose();
+    }
+}
