@@ -113,18 +113,19 @@ public sealed class KioskClient : IDisposable
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
     }
 
-    /// <summary>GET as JSON. On a network failure it looks for another address once, then gives up.</summary>
-    public async Task<JsonNode?> GetJsonAsync(string path, CancellationToken ct = default)
+    /// <summary>
+    /// Sends a request on the address that last answered. On a network failure it looks for another
+    /// address once, then reports the kiosk offline. The caller disposes the response.
+    /// </summary>
+    private async Task<HttpResponseMessage> SendCoreAsync(Func<string, HttpRequestMessage> make, CancellationToken ct)
     {
         for (var attempt = 0; ; attempt++)
         {
             if (_base is null && !await ConnectAsync(ct)) throw new KioskOfflineException();
             try
             {
-                using var r = await _http.GetAsync(_base + path, ct);
-                var text = await r.Content.ReadAsStringAsync(ct);
-                if (!r.IsSuccessStatusCode) throw new InvalidOperationException(ErrorFrom(text) ?? $"The kiosk returned HTTP {(int)r.StatusCode}");
-                return JsonNode.Parse(text);
+                using var req = make(_base!);
+                return await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
             }
             catch (HttpRequestException) when (attempt == 0) { _base = null; }
             catch (TaskCanceledException) when (attempt == 0 && !ct.IsCancellationRequested) { _base = null; }
@@ -132,6 +133,105 @@ public sealed class KioskClient : IDisposable
             catch (TaskCanceledException) when (!ct.IsCancellationRequested) { SetLink(null); throw new KioskOfflineException(); }
         }
     }
+
+    /// <summary>
+    /// GET as JSON. Every good answer is saved (like the phone's read cache), and when the kiosk can't be
+    /// reached the saved copy is returned instead; <see cref="Link"/> is then Offline, so pages can say so.
+    /// </summary>
+    public async Task<JsonNode?> GetJsonAsync(string path, CancellationToken ct = default)
+    {
+        string text;
+        try
+        {
+            using var r = await SendCoreAsync(b => new HttpRequestMessage(HttpMethod.Get, b + path), ct);
+            text = await r.Content.ReadAsStringAsync(ct);
+            if (r.StatusCode == HttpStatusCode.Unauthorized) throw new UnauthorizedAccessException("The kiosk no longer accepts this pairing (it was reset).");
+            if (!r.IsSuccessStatusCode) throw new InvalidOperationException(ErrorFrom(text) ?? $"The kiosk returned HTTP {(int)r.StatusCode}");
+        }
+        catch (KioskOfflineException) when (ReadCache.Get(path) is { } saved) { return JsonNode.Parse(saved.Text); }
+        ReadCache.Put(path, text);
+        _ = FlushOutboxAsync();
+        return JsonNode.Parse(text);
+    }
+
+    /// <summary>Raw bytes (audio, pictures). Not cached.</summary>
+    public async Task<byte[]> GetBytesAsync(string path, CancellationToken ct = default)
+    {
+        using var r = await SendCoreAsync(b => new HttpRequestMessage(HttpMethod.Get, b + path), ct);
+        if (!r.IsSuccessStatusCode) throw new InvalidOperationException(r.StatusCode == HttpStatusCode.NotFound ? "Not ready on the kiosk yet." : $"The kiosk returned HTTP {(int)r.StatusCode}");
+        return await r.Content.ReadAsByteArrayAsync(ct);
+    }
+
+    /// <summary>POST with a body, returning the answer's bytes (speech: /api/listen, /api/speak).</summary>
+    public async Task<byte[]> PostForBytesAsync(string path, Func<HttpContent> content, CancellationToken ct = default)
+    {
+        using var r = await SendCoreAsync(b => new HttpRequestMessage(HttpMethod.Post, b + path) { Content = content() }, ct);
+        var bytes = await r.Content.ReadAsByteArrayAsync(ct);
+        if (!r.IsSuccessStatusCode) throw new InvalidOperationException(ErrorFrom(System.Text.Encoding.UTF8.GetString(bytes)) ?? $"The kiosk returned HTTP {(int)r.StatusCode}");
+        return bytes;
+    }
+
+    // ---- Writes: sent once (Idempotency-Key), queued in the outbox when the kiosk is out of reach ----
+
+    public Outbox Outbox { get; } = new();
+
+    /// <summary>
+    /// POSTs JSON. Like the phone's outbox: the write is saved first and sent with an Idempotency-Key, so a
+    /// retry runs once on the kiosk. If the kiosk can't be reached and <paramref name="queue"/> is set it stays
+    /// in the outbox (Queued) and is sent when the kiosk is back; a 4xx refusal isn't retried.
+    /// </summary>
+    public async Task<PostResult> PostAsync(string path, JsonNode? body, string label, bool queue = true, CancellationToken ct = default)
+    {
+        var item = new OutboxItem(Guid.NewGuid().ToString("N"), path, body?.ToJsonString() ?? "{}", DateTime.Now, label);
+        if (queue) Outbox.Add(item);
+        var result = await SendItemAsync(item, ct);
+        if (queue && !result.Queued) Outbox.Remove(item.Key);
+        return queue || !result.Queued ? result : result with { Error = "Can't reach the kiosk", Queued = false };
+    }
+
+    private async Task<PostResult> SendItemAsync(OutboxItem item, CancellationToken ct)
+    {
+        try
+        {
+            using var r = await SendCoreAsync(b =>
+            {
+                var req = new HttpRequestMessage(HttpMethod.Post, b + item.Path) { Content = new StringContent(item.Body, Encoding.UTF8, "application/json") };
+                req.Headers.Add("Idempotency-Key", item.Key);
+                return req;
+            }, ct);
+            var text = await r.Content.ReadAsStringAsync(ct);
+            JsonNode? node = null;
+            try { node = text.Length > 0 ? JsonNode.Parse(text) : null; } catch (JsonException) { }
+            if (r.IsSuccessStatusCode) return new PostResult(true, node, ErrorIn(node), false);
+            return new PostResult(false, node, ErrorFrom(text) ?? $"The kiosk refused it (HTTP {(int)r.StatusCode})", false);
+        }
+        catch (KioskOfflineException) { return new PostResult(false, null, null, true); }
+    }
+
+    /// <summary>Some endpoints answer 200 with {"error": "..."}; treat a non-empty one as a refusal.</summary>
+    private static string? ErrorIn(JsonNode? n) => n is JsonObject o && o["error"] is JsonValue v && v.TryGetValue<string>(out var e) && e.Length > 0 ? e : null;
+
+    private int _flushing;
+
+    /// <summary>Sends what's waiting in the outbox, oldest first; stops at the first one that can't get through.</summary>
+    public async Task FlushOutboxAsync()
+    {
+        if (Interlocked.Exchange(ref _flushing, 1) == 1) return;
+        try
+        {
+            foreach (var item in Outbox.Items)
+            {
+                var r = await SendItemAsync(item, CancellationToken.None);
+                if (r.Queued) return;
+                Outbox.Remove(item.Key);
+                Sent?.Invoke(item, r);
+            }
+        }
+        finally { Interlocked.Exchange(ref _flushing, 0); }
+    }
+
+    /// <summary>A queued write went through (or was refused) later.</summary>
+    public event Action<OutboxItem, PostResult>? Sent;
 
     private static string? ErrorFrom(string text)
     {
@@ -154,6 +254,13 @@ public sealed class KioskClient : IDisposable
 }
 
 public sealed class KioskOfflineException() : Exception("Can't reach the kiosk");
+
+/// <summary>A write's outcome: Ok, refused (Error), or Queued in the outbox until the kiosk is reachable.</summary>
+public sealed record PostResult(bool Ok, JsonNode? Body, string? Error, bool Queued)
+{
+    /// <summary>Done, or safely waiting in the outbox.</summary>
+    public bool Accepted => (Ok && Error is null) || Queued;
+}
 
 /// <summary>One event from the chat socket: accepted | delta | message | tool | idle | error.</summary>
 public sealed record ChatEvent(string Type, string? Id, string? Text, string? Name, string? Message);

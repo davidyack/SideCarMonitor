@@ -9,6 +9,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <!-- Top bar: back + page title, connection line -->
@@ -225,10 +226,44 @@
             </Grid>
         </Grid>
 
-        <!-- A tile's page (built in code) -->
-        <ScrollViewer x:Name="DetailPage" Grid.Row="1" Visibility="Collapsed">
-            <StackPanel x:Name="DetailContent" Margin="24,8,24,24" Spacing="14" MaxWidth="1100" HorizontalAlignment="Stretch" />
-        </ScrollViewer>
+        <!-- A tile's page (Pages/*.cs, built in code) -->
+        <ContentControl x:Name="PageHost" Grid.Row="1" Visibility="Collapsed"
+                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
+
+        <!-- Messages: errors, queued writes -->
+        <InfoBar x:Name="Message" Grid.Row="1" IsOpen="False" VerticalAlignment="Top" HorizontalAlignment="Center"
+                 MaxWidth="900" Margin="0,4,0,0" Canvas.ZIndex="20" />
+
+        <!-- Now playing: briefings, mail digests -->
+        <Grid x:Name="AudioBar" Grid.Row="2" Visibility="Collapsed" Padding="16,8" ColumnSpacing="10"
+              Background="{StaticResource PanelBackground}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="0,1,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <Button Click="AudioPrev_Click" ToolTipService.ToolTip="Previous topic" Background="Transparent" BorderThickness="0"><FontIcon Glyph="&#xE892;" FontSize="16" /></Button>
+                <Button Click="AudioBack_Click" ToolTipService.ToolTip="Back 15 seconds" Background="Transparent" BorderThickness="0"><FontIcon Glyph="&#xED3C;" FontSize="16" /></Button>
+                <Button x:Name="AudioPlay" Click="AudioPlay_Click" Width="44" Height="44" CornerRadius="22" Background="{StaticResource TileCobalt}" Foreground="White" BorderThickness="0">
+                    <FontIcon x:Name="AudioPlayIcon" Glyph="&#xE769;" FontSize="18" />
+                </Button>
+                <Button Click="AudioFwd_Click" ToolTipService.ToolTip="Forward 30 seconds" Background="Transparent" BorderThickness="0"><FontIcon Glyph="&#xED3D;" FontSize="16" /></Button>
+                <Button Click="AudioNext_Click" ToolTipService.ToolTip="Next topic" Background="Transparent" BorderThickness="0"><FontIcon Glyph="&#xE893;" FontSize="16" /></Button>
+            </StackPanel>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" MinWidth="180" MaxWidth="360">
+                <TextBlock x:Name="AudioTitle" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" />
+                <TextBlock x:Name="AudioTime" FontSize="12" Foreground="{StaticResource MutedText}" />
+            </StackPanel>
+            <Slider x:Name="AudioSlider" Grid.Column="2" VerticalAlignment="Center" Minimum="0" IsThumbToolTipEnabled="False"
+                    ValueChanged="AudioSlider_ValueChanged" />
+            <Button x:Name="AudioExtra" Grid.Column="3" Click="AudioExtra_Click" Visibility="Collapsed" VerticalAlignment="Center" />
+            <Button Grid.Column="4" Click="AudioClose_Click" ToolTipService.ToolTip="Stop" Background="Transparent" BorderThickness="0" VerticalAlignment="Center">
+                <FontIcon Glyph="&#xE711;" FontSize="14" />
+            </Button>
+        </Grid>
 
         <!-- Chat with the assistant -->
         <Grid x:Name="ChatPage" Grid.Row="1" Visibility="Collapsed" MaxWidth="1000" Padding="24,4,24,20">
@@ -239,16 +274,30 @@
             <ScrollViewer x:Name="ChatScroll">
                 <StackPanel x:Name="ChatList" Spacing="10" Padding="0,8" />
             </ScrollViewer>
-            <Grid Grid.Row="1" ColumnSpacing="8" Margin="0,12,0,0">
+            <Grid Grid.Row="1" ColumnSpacing="8" RowSpacing="6" Margin="0,12,0,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBox x:Name="ChatInput" PlaceholderText="Ask SideCar…" AcceptsReturn="True" TextWrapping="Wrap"
+                <StackPanel x:Name="VoicePanel" Grid.ColumnSpan="4" Orientation="Horizontal" Spacing="10" Visibility="Collapsed">
+                    <ProgressBar x:Name="MicLevel" Width="120" Maximum="1" VerticalAlignment="Center" />
+                    <TextBlock x:Name="VoiceState" Foreground="{StaticResource AccentText}" VerticalAlignment="Center" />
+                    <Button Content="Stop" Click="VoiceStop_Click" />
+                </StackPanel>
+                <TextBox x:Name="ChatInput" Grid.Row="1" PlaceholderText="Ask SideCar…" AcceptsReturn="True" TextWrapping="Wrap"
                          MaxHeight="160" KeyDown="ChatInput_KeyDown" />
-                <Button x:Name="SendButton" Grid.Column="1" Content="Send" Click="Send_Click" Style="{StaticResource AccentButtonStyle}" VerticalAlignment="Bottom" MinWidth="80" />
-                <Button Grid.Column="2" Content="New chat" Click="NewChat_Click" VerticalAlignment="Bottom" />
+                <Button x:Name="MicButton" Grid.Row="1" Grid.Column="1" Click="Mic_Click" VerticalAlignment="Bottom"
+                        ToolTipService.ToolTip="Talk (replies are spoken)" AutomationProperties.Name="Talk">
+                    <FontIcon x:Name="MicIcon" Glyph="&#xE720;" FontSize="16" />
+                </Button>
+                <Button x:Name="SendButton" Grid.Row="1" Grid.Column="2" Content="Send" Click="Send_Click" Style="{StaticResource AccentButtonStyle}" VerticalAlignment="Bottom" MinWidth="80" />
+                <Button Grid.Row="1" Grid.Column="3" Content="New chat" Click="NewChat_Click" VerticalAlignment="Bottom" />
             </Grid>
         </Grid>
 

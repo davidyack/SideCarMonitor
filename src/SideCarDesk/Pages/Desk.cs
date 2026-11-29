@@ -1,0 +1,78 @@
+using System.Text.Json.Nodes;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using SideCarDesk.Services;
+
+namespace SideCarDesk.Pages;
+
+/// <summary>What pages get from the window: the kiosk client, the audio player, messages, dialogs, navigation.</summary>
+public sealed class Desk(KioskClient client, AudioPlayer player, DispatcherQueue ui, Func<XamlRoot> root,
+    Action<string, bool> say, Action<string> open)
+{
+    public KioskClient Client { get; } = client;
+    public AudioPlayer Player { get; } = player;
+    public DispatcherQueue Ui { get; } = ui;
+
+    /// <summary>A short message at the top of the window (errors stay until closed).</summary>
+    public void Say(string text, bool error = false) => say(text, error);
+
+    /// <summary>Opens another page by its tile name ("To-do", "Mail", ...), or "" for home, "Chat" for the chat.</summary>
+    public void Open(string page) => open(page);
+
+    /// <summary>
+    /// Sends a write and reports the outcome: an error message if refused, "Saved — it'll be sent when the
+    /// kiosk is reachable" if queued, or <paramref name="done"/> if given. Returns true unless refused.
+    /// </summary>
+    public async Task<PostResult> Send(string path, JsonNode? body, string label, string? done = null, bool queue = true)
+    {
+        var r = await Client.PostAsync(path, body, label, queue);
+        if (r.Queued) Say($"{label}: saved, and it'll be sent when the kiosk is reachable.");
+        else if (!r.Ok || r.Error is not null) Say($"{label}: {r.Error ?? "the kiosk refused it"}", error: true);
+        else if (done is not null) Say(done);
+        return r;
+    }
+
+    public async Task<bool> ConfirmAsync(string title, string text, string yes)
+    {
+        var d = new ContentDialog
+        {
+            Title = title, Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
+            PrimaryButtonText = yes, CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary, XamlRoot = root(),
+        };
+        return await d.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    /// <summary>Asks for a line (or several) of text. Null when cancelled.</summary>
+    public async Task<string?> AskTextAsync(string title, string placeholder, string initial = "", bool multiline = false, string ok = "OK")
+    {
+        var box = new TextBox
+        {
+            Text = initial, PlaceholderText = placeholder, AcceptsReturn = multiline, TextWrapping = TextWrapping.Wrap,
+            MinWidth = 420, Height = multiline ? 160 : double.NaN,
+        };
+        var d = new ContentDialog
+        {
+            Title = title, Content = box, PrimaryButtonText = ok, CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary, XamlRoot = root(),
+        };
+        return await d.ShowAsync() == ContentDialogResult.Primary ? box.Text.Trim() : null;
+    }
+
+    /// <summary>Shows any content in a dialog with a Close button (details, long text).</summary>
+    public async Task ShowAsync(string title, UIElement content)
+    {
+        var d = new ContentDialog
+        {
+            Title = title, CloseButtonText = "Close", XamlRoot = root(),
+            Content = new ScrollViewer { Content = content, MaxHeight = 640 },
+        };
+        d.Resources["ContentDialogMaxWidth"] = 900.0;
+        await d.ShowAsync();
+    }
+
+    public static void OpenUrl(string? url)
+    {
+        if (Uri.TryCreate(url, UriKind.Absolute, out var u)) _ = Windows.System.Launcher.LaunchUriAsync(u);
+    }
+}

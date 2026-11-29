@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using SideCarDesk.Pages;
 using SideCarDesk.Services;
 using Windows.System;
 
@@ -18,7 +19,12 @@ public sealed partial class MainWindow : Window
     private DateTime? _lastGood;
 
     // The latest of each kiosk read, so a tile's page can draw without waiting.
-    private JsonNode? _status, _summary, _week, _reminders, _ideas, _mail, _meetings;
+    private JsonNode? _status, _summary, _week, _reminders, _ideas, _mail, _meetings, _brief;
+
+    private readonly AudioPlayer _player = new();
+    private Desk? _desk;
+    private readonly Dictionary<string, DeskPage> _pages = [];
+    private DeskPage? _current;
 
     /// <summary>The page showing: "" for home, "Chat", or a tile's name.</summary>
     private string _page = "";
@@ -43,8 +49,9 @@ public sealed partial class MainWindow : Window
         _clockTimer.Tick += (_, _) => ShowClock();
         _clockTimer.Start();
         ShowClock();
+        _player.Changed += () => DispatcherQueue.TryEnqueue(ShowPlayer);
         Activated += async (_, e) => { if (e.WindowActivationState != WindowActivationState.Deactivated && _page != "Chat") await RefreshAsync(); };
-        Closed += async (_, _) => { if (_chat is not null) await _chat.DisposeAsync(); _client?.Dispose(); };
+        Closed += async (_, _) => { _alerts?.Unregister(); _player.Dispose(); if (_chat is not null) await _chat.DisposeAsync(); _client?.Dispose(); };
 
         if (PairingStore.Load() is { } pairing) StartWith(pairing);
         else ShowPairing();
@@ -55,7 +62,7 @@ public sealed partial class MainWindow : Window
     private void ShowPairing()
     {
         PairingPage.Visibility = Visibility.Visible;
-        HomePage.Visibility = DetailPage.Visibility = ChatPage.Visibility = ChatFab.Visibility = Visibility.Collapsed;
+        HomePage.Visibility = PageHost.Visibility = ChatPage.Visibility = ChatFab.Visibility = Visibility.Collapsed;
         BackButton.Visibility = RefreshButton.Visibility = Visibility.Collapsed;
         PageTitle.Text = "SideCar";
         SetLinkLine("Not paired", "MutedText");
@@ -104,13 +111,27 @@ public sealed partial class MainWindow : Window
     private void StartWith(Pairing pairing)
     {
         _client = new KioskClient(pairing);
-        _client.LinkChanged += () => DispatcherQueue.TryEnqueue(ShowLink);
+        _client.LinkChanged += () => DispatcherQueue.TryEnqueue(() => { ShowLink(); if (_client?.Link is Link.Home or Link.Tailscale) _ = _client.FlushOutboxAsync(); });
+        _client.Outbox.Changed += () => DispatcherQueue.TryEnqueue(ShowLink);
+        _client.Sent += (item, r) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!r.Ok || r.Error is not null) Say($"{item.Label} (sent later): {r.Error ?? "refused"}", error: true);
+            else if (item.Path == "/api/ask" && Str(r.Body, "reply") is { Length: > 0 } reply) AddBubble(reply, fromUser: false);
+        });
+        _pages.Clear();
+        _desk = new Desk(_client, _player, DispatcherQueue, () => Content.XamlRoot, Say, Show);
         PairingPage.Visibility = Visibility.Collapsed;
         RefreshButton.Visibility = Visibility.Visible;
         Show("");
         SetLinkLine("Connecting…", "MutedText");
         _refreshTimer.Start();
+        StartAlerts();
+        _ = _client.FlushOutboxAsync();
         _ = RefreshAsync();
+        // "--page <tile>" opens a page at start (e.g. --page Mail).
+        var cl = Environment.GetCommandLineArgs();
+        var i = Array.FindIndex(cl, a => a.Equals("--page", StringComparison.OrdinalIgnoreCase));
+        if (i >= 0 && cl.ElementAtOrDefault(i + 1) is { } start) Show(start);
     }
 
     // ---- Connection line ----------------------------------------------------------------------
@@ -123,8 +144,9 @@ public sealed partial class MainWindow : Window
         {
             case Link.Home: SetLinkLine("Connected · home", "OkBrush"); break;
             case Link.Tailscale: SetLinkLine("Connected · Tailscale", "OkBrush"); break;
-            case Link.Offline: SetLinkLine(_lastGood is { } at ? $"Kiosk out of reach · showing data from {at:h:mm tt}" : "Kiosk out of reach", "AlertBrush"); break;
+            case Link.Offline: SetLinkLine(_lastGood is { } at ? $"Kiosk out of reach · showing saved data from {at:h:mm tt}" : "Kiosk out of reach · showing saved data", "AlertBrush"); break;
         }
+        if (_client.Outbox.Count is var waiting and > 0) LinkText.Text += $" · {waiting} waiting to send";
     }
 
     private void SetLinkLine(string text, string brush)
@@ -137,24 +159,125 @@ public sealed partial class MainWindow : Window
 
     // ---- Pages ------------------------------------------------------------------------------
 
+    private DeskPage? PageFor(string name)
+    {
+        if (_desk is null) return null;
+        if (_pages.TryGetValue(name, out var page)) return page;
+        page = name switch
+        {
+            "To-do" => new TodoPage(_desk),
+            "Mail" => new MailPage(_desk),
+            "LinkedIn" => new LinkedInPage(_desk),
+            "X" => new XPage(_desk),
+            "Ideas" => new IdeasPage(_desk),
+            "Calendar" => new CalendarPage(_desk),
+            "House" => new HousePage(_desk),
+            "Cameras" => new CamerasPage(_desk),
+            "Activity" => new ActivityPage(_desk),
+            "Weather" => new WeatherPage(_desk),
+            _ => null,
+        };
+        if (page is not null) _pages[name] = page;
+        return page;
+    }
+
     /// <summary>Shows home (""), the chat ("Chat"), or a tile's page.</summary>
     private void Show(string page)
     {
+        var next = page is "" or "Chat" ? null : PageFor(page);
+        if (page is not ("" or "Chat") && next is null) page = "";
+        if (_current is not null && _current != next) _current.Hidden();
+        _current = next;
         _page = page;
         HomePage.Visibility = page == "" ? Visibility.Visible : Visibility.Collapsed;
         ChatPage.Visibility = page == "Chat" ? Visibility.Visible : Visibility.Collapsed;
-        DetailPage.Visibility = page is not ("" or "Chat") ? Visibility.Visible : Visibility.Collapsed;
+        PageHost.Visibility = next is not null ? Visibility.Visible : Visibility.Collapsed;
         ChatFab.Visibility = page == "Chat" ? Visibility.Collapsed : Visibility.Visible;
         BackButton.Visibility = page == "" ? Visibility.Collapsed : Visibility.Visible;
-        PageTitle.Text = page == "" ? "SideCar" : page;
+        PageTitle.Text = next?.Title ?? (page == "" ? "SideCar" : page);
         if (page == "Chat") ChatInput.Focus(FocusState.Programmatic);
-        else if (page != "") { DrawDetail(); DetailPage.ChangeView(null, 0, null, disableAnimation: true); }
+        if (next is not null)
+        {
+            PageHost.Content = next.View;
+            _ = LoadPageAsync(next);
+        }
+        else if (page == "") _ = RefreshAsync();
+    }
+
+    private async Task LoadPageAsync(DeskPage page)
+    {
+        try { await page.LoadAsync(); }
+        catch (UnauthorizedAccessException ex) { SetLinkLine(ex.Message, "AlertBrush"); }
+        catch (Exception ex) when (ex is KioskOfflineException or InvalidOperationException or System.Text.Json.JsonException or HttpRequestException)
+        {
+            Say($"{page.Title}: {ex.Message}", error: true);
+        }
     }
 
     private void Tile_Click(object sender, RoutedEventArgs e) => Show((string)((FrameworkElement)sender).Tag);
     private void Back_Click(object sender, RoutedEventArgs e) => Show("");
     private void ChatFab_Click(object sender, RoutedEventArgs e) => Show("Chat");
-    private async void Refresh_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
+
+    private async void Refresh_Click(object sender, RoutedEventArgs e)
+    {
+        await RefreshAsync();
+        if (_current is not null) await LoadPageAsync(_current);
+    }
+
+    // ---- Messages -----------------------------------------------------------------------------
+
+    private void Say(string text, bool error)
+    {
+        Message.Severity = error ? InfoBarSeverity.Error : InfoBarSeverity.Informational;
+        Message.Message = text;
+        Message.IsOpen = true;
+        if (error) return;
+        var t = DispatcherQueue.CreateTimer();
+        t.Interval = TimeSpan.FromSeconds(5);
+        t.IsRepeating = false;
+        t.Tick += (_, _) => { if (Message.Message == text) Message.IsOpen = false; };
+        t.Start();
+    }
+
+    // ---- Audio bar ----------------------------------------------------------------------------
+
+    private bool _settingSlider;
+
+    private void ShowPlayer()
+    {
+        var p = _player;
+        AudioBar.Visibility = p.Loading || p.Title.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AudioTitle.Text = p.Title;
+        AudioPlayIcon.Glyph = p.IsPlaying ? "" : "";
+        var duration = p.Duration;
+        AudioTime.Text = p.Loading ? "Loading…" : duration > 0 ? $"{Ui.Clock(p.Position)} / {Ui.Clock(duration)}" : "";
+        _settingSlider = true;
+        AudioSlider.Maximum = Math.Max(1, duration);
+        AudioSlider.Value = Math.Min(p.Position, AudioSlider.Maximum);
+        _settingSlider = false;
+        AudioExtra.Visibility = p.Extra is null ? Visibility.Collapsed : Visibility.Visible;
+        AudioExtra.Content = p.Extra?.Label;
+    }
+
+    private void AudioPlay_Click(object sender, RoutedEventArgs e) => _player.Toggle();
+    private void AudioBack_Click(object sender, RoutedEventArgs e) => _player.Skip(-15);
+    private void AudioFwd_Click(object sender, RoutedEventArgs e) => _player.Skip(30);
+    private void AudioPrev_Click(object sender, RoutedEventArgs e) => _player.Topic(-1);
+    private void AudioNext_Click(object sender, RoutedEventArgs e) => _player.Topic(1);
+    private void AudioClose_Click(object sender, RoutedEventArgs e) => _player.Stop();
+
+    private void AudioSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (!_settingSlider && Math.Abs(e.NewValue - _player.Position) > 1.5) _player.Seek(e.NewValue);
+    }
+
+    private async void AudioExtra_Click(object sender, RoutedEventArgs e)
+    {
+        if (_player.Extra is not { } extra) return;
+        AudioExtra.IsEnabled = false;
+        try { await extra.Run(_player.Position); }
+        finally { AudioExtra.IsEnabled = true; }
+    }
 
     // ---- Reading the kiosk --------------------------------------------------------------------
 
@@ -172,8 +295,8 @@ public sealed partial class MainWindow : Window
             var ideas = Try(client.GetJsonAsync("/api/ideas"));
             var mail = Try(client.GetJsonAsync("/api/mail"));
             var meetings = Try(client.GetJsonAsync("/api/meetings"));
-            await Task.WhenAll(status, summary, reminders, week, ideas, mail, meetings);
-            if (client.Link == Link.Offline) { ShowLink(); return; }
+            var brief = Try(client.GetJsonAsync("/api/brief"));
+            await Task.WhenAll(status, summary, reminders, week, ideas, mail, meetings, brief);
             _status = await status ?? _status;
             _summary = await summary ?? _summary;
             _reminders = await reminders ?? _reminders;
@@ -181,10 +304,11 @@ public sealed partial class MainWindow : Window
             _ideas = await ideas ?? _ideas;
             _mail = await mail ?? _mail;
             _meetings = await meetings ?? _meetings;
-            _lastGood = DateTime.Now;
+            _brief = await brief ?? _brief;
+            if (client.Link != Link.Offline) _lastGood = DateTime.Now;
             DrawTiles();
-            if (_page is not ("" or "Chat")) DrawDetail();
             ShowLink();
+            _alerts?.Check(_status, _reminders, _meetings);
         }
         catch (UnauthorizedAccessException ex) { SetLinkLine(ex.Message, "AlertBrush"); }
         finally { _loading = false; }
@@ -299,163 +423,82 @@ public sealed partial class MainWindow : Window
         ClockTile.Background = minutes <= 15 ? Res("TileAmber") : Res("PanelBackground");
     }
 
+    /// <summary>Banners above the tiles: due reminders (Done / Snooze / To-do, like the kiosk's) and an unread brief.</summary>
     private void DrawDueReminders()
     {
         DueReminders.Children.Clear();
         foreach (var r in Arr(_reminders, "due"))
-            DueReminders.Children.Add(new Border
+        {
+            var id = Str(r, "id") ?? "";
+            var grid = new Grid { ColumnSpacing = 8 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.Children.Add(new TextBlock
             {
-                Background = Res("TileAmber"), Padding = new Thickness(16, 10, 16, 10),
-                Child = new TextBlock { Text = $"Reminder · {Str(r, "text")}   ({Str(r, "dueText")})", FontSize = 16, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), TextWrapping = TextWrapping.Wrap },
+                Text = $"Reminder · {Str(r, "text")}   ({Str(r, "dueText")})", FontSize = 16, Foreground = Ui.White,
+                TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center,
             });
-    }
+            var snooze = new MenuFlyout();
+            foreach (var (label, minutes) in new[] { ("10 minutes", 10), ("1 hour", 60), ("Tomorrow", -1) })
+            {
+                var item = new MenuFlyoutItem { Text = label };
+                item.Click += async (_, _) => await ReminderAsync(id, "snooze", minutes);
+                snooze.Items.Add(item);
+            }
+            var buttons = Ui.Row(
+                Ui.Btn("Done", () => ReminderAsync(id, "done"), background: "TileEmerald"),
+                new DropDownButton { Content = "Snooze", Flyout = snooze },
+                Ui.Btn("To-do", () => ReminderAsync(id, "todo"), background: "TileCobalt"));
+            Grid.SetColumn(buttons, 1);
+            grid.Children.Add(buttons);
+            DueReminders.Children.Add(new Border { Background = Res("TileAmber"), Padding = new Thickness(16, 8, 8, 8), Child = grid });
+        }
 
-    // ---- Tile pages (read-only for now) --------------------------------------------------------
-
-    private void DrawDetail()
-    {
-        DetailContent.Children.Clear();
-        switch (_page)
+        // The latest morning/evening brief until it's dismissed (the kiosk shows it full screen).
+        if (Flag(_brief, "available") && !Flag(_brief, "dismissed") && When(_brief, "at") is { } at && DateTime.Now - at < TimeSpan.FromHours(14))
         {
-            case "Weather": DrawWeather(); break;
-            case "To-do": DrawWeek(); break;
-            case "Activity": DrawActivity(); break;
-            case "Calendar": DrawCalendar(); break;
-            case "Ideas": DrawIdeas(); break;
-            case "Mail": DrawMail(); break;
-            default: DetailContent.Children.Add(Muted($"The {_page} page comes in the next step. The tile shows the kiosk's live numbers.")); break;
+            var grid = new Grid { ColumnSpacing = 8 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.Children.Add(new TextBlock { Text = $"{Str(_brief, "title")} is ready", FontSize = 16, Foreground = Ui.White, VerticalAlignment = VerticalAlignment.Center });
+            var buttons = Ui.Row(
+                Ui.Btn("Read", () => Show("Calendar")),
+                Ui.Btn("Play", () => _player.PlayAsync($"brief:{Str(_brief, "at")}", Str(_brief, "title") ?? "Brief",
+                    () => _client!.GetBytesAsync("/api/brief/audio")), glyph: "\uE768"),
+                Ui.Btn("Dismiss", async () => { if ((await _desk!.Send("/api/brief/dismiss", null, "Dismiss brief")).Accepted) { _brief = null; DrawDueReminders(); } }));
+            Grid.SetColumn(buttons, 1);
+            grid.Children.Add(buttons);
+            DueReminders.Children.Add(new Border { Background = Res("TileCobalt"), Padding = new Thickness(16, 8, 8, 8), Child = grid });
         }
     }
 
-    private void DrawWeather()
+    private async Task ReminderAsync(string id, string action, int minutes = 60)
     {
-        DetailContent.Children.Add(new TextBlock { Text = Str(_status, "weatherSummary") ?? "No live reading", FontSize = 40, FontWeight = FontWeights.Light, TextWrapping = TextWrapping.Wrap });
-        if (Str(_summary, "weatherNext") is { Length: > 0 } next)
-            DetailContent.Children.Add(new TextBlock { Text = next, FontSize = 18, Foreground = Res("AccentText") });
-        DetailContent.Children.Add(Muted("Hourly and 10-day forecast come in the next step."));
-    }
-
-    private void DrawWeek()
-    {
-        var w = _week;
-        if (w is null) { DetailContent.Children.Add(Muted("Loading…")); return; }
-        DetailContent.Children.Add(Muted(Str(w, "weekLabel") ?? ""));
-        void Group(string title, IEnumerable<JsonNode?> tasks, bool highlight = false)
+        if (_desk is null) return;
+        var body = new JsonObject { ["action"] = action, ["minutes"] = minutes };
+        if ((await _desk.Send($"/api/reminders/{id}/action", body, "Reminder", action == "todo" ? "Added to your to-dos." : null)).Accepted)
         {
-            var list = tasks.ToList();
-            var panel = new StackPanel { Spacing = 6 };
-            panel.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, FontSize = 18, Foreground = highlight ? Res("AccentText") : null });
-            foreach (var t in list) panel.Children.Add(TaskLine(t));
-            if (list.Count == 0) panel.Children.Add(Muted("Nothing left for today."));
-            DetailContent.Children.Add(Card(panel));
-        }
-        if (Arr(w, "earlier").Any()) Group("Earlier, still open", Arr(w, "earlier"));
-        foreach (var day in Arr(w, "days"))
-        {
-            if (Flag(day, "isPast")) continue;
-            var tasks = Arr(day, "tasks").ToList();
-            if (tasks.Count == 0 && !Flag(day, "isToday")) continue;
-            Group(Flag(day, "isToday") ? $"Today · {Str(day, "shortLabel")}" : $"{Str(day, "label")} · {Str(day, "shortLabel")}", tasks, Flag(day, "isToday"));
-        }
-        if (Arr(w, "noDay").Any()) Group("No day", Arr(w, "noDay"));
-    }
-
-    private static UIElement TaskLine(JsonNode? t)
-    {
-        var flags = new List<string>();
-        if (Str(t, "priority") is { } p && p is not ("Medium" or "Normal")) flags.Add(p);
-        if (Flag(t, "hard")) flags.Add("deadline");
-        if (Str(t, "missedDeadline") is { } missed) flags.Add($"missed {missed}");
-        if (Flag(t, "overdue") && Str(t, "date") is not null) flags.Add($"from {Str(t, "dateLabel")}");
-        if (Flag(t, "needsMe")) flags.Add("needs you");
-        if (Flag(t, "question")) flags.Add("question");
-        if (Int(t, "draftVersion") > 0) flags.Add($"draft v{Int(t, "draftVersion")}");
-        var line = Line(Str(t, "title") ?? "", flags.Count > 0 ? string.Join(" · ", flags) : null,
-            Flag(t, "needsMe") || Str(t, "missedDeadline") is not null ? "WarnBrush" : null);
-        var row = new Grid { ColumnSpacing = 8, Margin = new Thickness(4, 0, 0, 0) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition());
-        row.Children.Add(new TextBlock { Text = "•" });
-        Grid.SetColumn(line, 1);
-        row.Children.Add(line);
-        return row;
-    }
-
-    private void DrawActivity()
-    {
-        var events = Arr(_status, "activity").Where(a => !Flag(a, "cleared")).Take(60).ToList();
-        if (events.Count == 0) { DetailContent.Children.Add(Muted("No activity yet.")); return; }
-        foreach (var a in events)
-        {
-            var title = Str(a, "source") is "camera" or null ? $"{Str(a, "kind")} · {Str(a, "camera")}" : Str(a, "kind") ?? "";
-            var detail = string.Join(" · ", new[] { $"{When(a, "start"):ddd h:mm tt}", Str(a, "duration"), Str(a, "attention"), Str(a, "ai"), Str(a, "detail") }
-                .Where(s => !string.IsNullOrWhiteSpace(s)));
-            DetailContent.Children.Add(Card(Line(title, detail, Flag(a, "alert") ? "AlertBrush" : null)));
+            if (_reminders?["due"] is JsonArray due)
+                foreach (var r in due.Where(r => Str(r, "id") == id).ToList()) due.Remove(r);
+            DrawDueReminders();
         }
     }
 
-    private void DrawCalendar()
+    // ---- Notifications ------------------------------------------------------------------------
+
+    private Alerts? _alerts;
+
+    private void StartAlerts()
     {
-        if (!Flag(_meetings, "available")) { DetailContent.Children.Add(Muted("Calendars aren't set up on the kiosk.")); return; }
-        var list = Arr(_meetings, "meetings").ToList();
-        if (list.Count == 0) DetailContent.Children.Add(Muted("No meetings in the next 24 hours."));
-        foreach (var m in list)
+        _alerts ??= new Alerts();
+        _alerts.Invoked += args => DispatcherQueue.TryEnqueue(async () =>
         {
-            var panel = Line(Str(m, "subject") ?? "", $"{When(m, "start"):ddd h:mm tt} – {When(m, "end"):h:mm tt} · {Str(m, "calendar")}{(Str(m, "location") is { Length: > 0 } loc ? $" · {loc}" : "")}", null);
-            if (Str(m, "prep") is { Length: > 0 } prep)
-                panel.Children.Add(new TextBlock { Text = prep, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0), IsTextSelectionEnabled = true });
-            DetailContent.Children.Add(Card(panel));
-        }
-        foreach (var r in Arr(_reminders, "upcoming").Take(10))
-            DetailContent.Children.Add(Card(Line($"Reminder · {Str(r, "text")}", $"{Str(r, "dueText")}{(Str(r, "repeats") is { Length: > 0 } rep ? $" · {rep}" : "")}", null)));
+            Activate();
+            if (args.TryGetValue("reminder", out var id) && args.TryGetValue("action", out var action))
+                await ReminderAsync(id, action);
+            else if (args.TryGetValue("page", out var page)) Show(page);
+        });
     }
-
-    private void DrawIdeas()
-    {
-        if (!Flag(_ideas, "available")) { DetailContent.Children.Add(Muted("The idea radar isn't set up on the kiosk.")); return; }
-        foreach (var i in Arr(_ideas, "ideas").Take(40))
-        {
-            var panel = Line(Str(i, "title") ?? "", $"{Str(i, "kindLabel")} · {Int(i, "sources")} source{(Int(i, "sources") == 1 ? "" : "s")}{(Str(i, "status") == "new" ? " · new" : "")}", null);
-            if (Str(i, "pitch") is { Length: > 0 } pitch)
-                panel.Children.Add(new TextBlock { Text = pitch, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0), IsTextSelectionEnabled = true });
-            DetailContent.Children.Add(Card(panel));
-        }
-    }
-
-    private void DrawMail()
-    {
-        if (!Flag(_mail, "available")) { DetailContent.Children.Add(Muted("Mail triage isn't set up on the kiosk.")); return; }
-        if (Str(_mail, "progress") is { Length: > 0 } progress) DetailContent.Children.Add(Muted(progress));
-        var digests = Arr(_mail, "digests").ToList();
-        if (digests.Count == 0) DetailContent.Children.Add(Muted("All caught up."));
-        foreach (var g in digests)
-        {
-            var panel = new StackPanel { Spacing = 8 };
-            panel.Children.Add(new TextBlock { Text = Str(g, "title") ?? "Digest", FontSize = 18, FontWeight = FontWeights.SemiBold });
-            foreach (var item in Arr(g, "items"))
-                panel.Children.Add(Line($"{Str(item, "subject")}", $"{Str(item, "folder")} · {Str(item, "from")}{(Str(item, "summary") is { Length: > 0 } s ? $" — {s}" : "")}", null));
-            DetailContent.Children.Add(Card(panel));
-        }
-    }
-
-    // ---- Small building blocks ----------------------------------------------------------------
-
-    private static Border Card(UIElement child) => new()
-    {
-        Child = child, Background = Res("PanelBackground"), BorderBrush = Res("PanelBorder"), BorderThickness = new Thickness(1),
-        Padding = new Thickness(16, 12, 16, 12),
-    };
-
-    private static StackPanel Line(string text, string? detail, string? detailBrush)
-    {
-        var sp = new StackPanel();
-        sp.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = 15 });
-        if (!string.IsNullOrWhiteSpace(detail))
-            sp.Children.Add(new TextBlock { Text = detail, FontSize = 13, TextWrapping = TextWrapping.Wrap, Foreground = Res(detailBrush ?? "MutedText") });
-        return sp;
-    }
-
-    private static TextBlock Muted(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, Foreground = Res("MutedText") };
 
     // ---- Chat -------------------------------------------------------------------------------
 
@@ -471,14 +514,28 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private TaskCompletionSource<string?>? _replyDone;
+
     private async void Send_Click(object sender, RoutedEventArgs e)
     {
         var text = ChatInput.Text.Trim();
         if (text.Length == 0 || _client is null || !SendButton.IsEnabled) return;
         ChatInput.Text = "";
+        await AskAsync(text);
+    }
+
+    /// <summary>
+    /// Sends one message and waits for the whole reply (a turn is only finished at "idle"). When the kiosk
+    /// can't be reached the message is queued (the outbox sends it to /api/ask later and the reply lands here).
+    /// Returns the reply text, or null on an error or when queued.
+    /// </summary>
+    private async Task<string?> AskAsync(string text)
+    {
+        if (_client is null) return null;
         AddBubble(text, fromUser: true);
         SendButton.IsEnabled = false;
         StartReply();
+        var done = _replyDone = new TaskCompletionSource<string?>();
         try
         {
             if (_chat is not { IsOpen: true })
@@ -489,10 +546,100 @@ public sealed partial class MainWindow : Window
             }
             await _chat.SendChatAsync(text);
         }
+        catch (KioskOfflineException)
+        {
+            _ = _client.PostAsync("/api/ask", new JsonObject { ["text"] = text }, "Chat message");
+            EndReply("The kiosk is out of reach. Your message is saved and will be answered here when it's back.");
+            return null;
+        }
         catch (Exception ex)
         {
             EndReply($"Couldn't send: {ex.Message}");
+            return null;
         }
+        return await done.Task;
+    }
+
+    // ---- Voice: talk, hear the reply, and the mic reopens for a follow-up (like the phone and kiosk) ----
+
+    private CancellationTokenSource? _voice;
+    private CancellationTokenSource? _listening;
+    private static readonly string[] EndPhrases = ["that's all", "that is all", "thanks", "thank you", "stop", "never mind", "goodbye"];
+
+    private async void Mic_Click(object sender, RoutedEventArgs e)
+    {
+        // While listening, the mic button means "I'm done talking".
+        if (_listening is { } l) { l.Cancel(); return; }
+        if (_voice is not null || _client is null) return;
+        var voice = _voice = new CancellationTokenSource();
+        VoicePanel.Visibility = Visibility.Visible;
+        MicIcon.Glyph = ""; // check: done talking
+        var first = true;
+        try
+        {
+            while (!voice.IsCancellationRequested)
+            {
+                SetVoice("Listening… (click ✓ when done)");
+                byte[]? wav;
+                using (_listening = CancellationTokenSource.CreateLinkedTokenSource(voice.Token))
+                {
+                    wav = await Task.Run(() => MicRecorder.RecordAsync(
+                        level => DispatcherQueue.TryEnqueue(() => MicLevel.Value = level), _listening.Token,
+                        endSilence: 2.5, waitForSpeech: first ? 10 : 8));
+                }
+                _listening = null;
+                MicLevel.Value = 0;
+                first = false;
+                if (wav is null || voice.IsCancellationRequested) break;
+
+                SetVoice("Transcribing…");
+                var heard = JsonNode.Parse(await _client.PostForBytesAsync("/api/listen", () =>
+                {
+                    var content = new ByteArrayContent(wav);
+                    content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("audio/wav");
+                    return content;
+                }, voice.Token));
+                var text = Str(heard, "text")?.Trim() ?? "";
+                if (text.Length == 0) break;
+                if (EndPhrases.Any(p => text.TrimEnd('.', '!', ' ').Equals(p, StringComparison.OrdinalIgnoreCase))) { AddBubble(text, fromUser: true); break; }
+
+                SetVoice("Thinking…");
+                var reply = await AskAsync(text);
+                if (reply is null || voice.IsCancellationRequested) break;
+
+                SetVoice("Speaking…");
+                var speech = await _client.PostForBytesAsync("/api/speak", () =>
+                    new StringContent(new JsonObject { ["text"] = SpokenText(reply) }.ToJsonString(), System.Text.Encoding.UTF8, "application/json"), voice.Token);
+                await _player.SpeakAsync(speech, voice.Token);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Say($"Voice: {ex.Message}", error: true); }
+        finally
+        {
+            _listening = null;
+            _voice = null;
+            voice.Dispose();
+            VoicePanel.Visibility = Visibility.Collapsed;
+            MicIcon.Glyph = "";
+        }
+    }
+
+    private void VoiceStop_Click(object sender, RoutedEventArgs e)
+    {
+        _voice?.Cancel();
+        _player.Pause();
+    }
+
+    private void SetVoice(string text) => VoiceState.Text = text;
+
+    /// <summary>Markdown out, so the voice doesn't read symbols: links keep their text, no *, #, `.</summary>
+    private static string SpokenText(string markdown)
+    {
+        var s = System.Text.RegularExpressions.Regex.Replace(markdown, @"\[([^\]]+)\]\([^)]+\)", "$1");
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"https?://\S+", "");
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"[*_`#>]+", "");
+        return System.Text.RegularExpressions.Regex.Replace(s, @"^\s*[-•]\s+", "", System.Text.RegularExpressions.RegexOptions.Multiline).Trim();
     }
 
     private async void NewChat_Click(object sender, RoutedEventArgs e)
@@ -552,6 +699,8 @@ public sealed partial class MainWindow : Window
 
     private void EndReply(string? error)
     {
+        _replyDone?.TrySetResult(error is null ? _replyText?.Text : null);
+        _replyDone = null;
         if (_replyText is not null)
         {
             if (error is not null) _replyText.Text = string.IsNullOrEmpty(_replyText.Text) ? error : $"{_replyText.Text}\n\n{error}";
