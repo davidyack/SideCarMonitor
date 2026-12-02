@@ -17,7 +17,7 @@ internal static class FeedParts
     public static Border Briefing(Desk desk, JsonNode? p, string feed, string name, Func<Task> reload)
     {
         var api = $"/api/{feed}/podcast";
-        var key = $"{(feed == "x" ? "x-podcast" : "li-podcast")}:{Str(p, "at")}";
+        var key = PodcastKey(feed, p);
         var status = Str(p, "status") ?? "";
         var ready = status == "ready" && !Flag(p, "cleared");
         var preparing = status == "preparing";
@@ -66,6 +66,77 @@ internal static class FeedParts
             }, glyph: "", background: "TileEmerald"));
         if (buttons.Count > 0) panel.Children.Add(Actions(buttons.ToArray()));
         return Card(panel);
+    }
+
+    /// <summary>The player key of a feed's current briefing (saved positions are kept per episode).</summary>
+    public static string PodcastKey(string feed, JsonNode? podcast) => $"{(feed == "x" ? "x-podcast" : "li-podcast")}:{Str(podcast, "at")}";
+
+    /// <summary>
+    /// "Now discussing", like the kiosk: while this feed's briefing plays, shows the post(s) the current part of the
+    /// briefing is about (the episode's segments: start second → post ids), and follows along as it moves on.
+    /// </summary>
+    public sealed class NowDiscussing
+    {
+        private readonly Desk _desk;
+        private readonly string _feed;
+        private readonly Func<JsonNode?, Border> _card;
+        private readonly Action _moved;
+        private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _timer;
+        private List<(double Start, List<string> Ids)> _segments = [];
+        private Dictionary<string, JsonNode?> _posts = [];
+        private string _key = "";
+        private List<string> _shown = [];
+
+        public StackPanel View { get; } = new() { Spacing = 8 };
+
+        /// <param name="card">Draws a post the same way as the page's list.</param>
+        /// <param name="moved">Called when the briefing moves on to other posts (the page scrolls up to show them).</param>
+        public NowDiscussing(Desk desk, string feed, Func<JsonNode?, Border> card, Action moved)
+        {
+            _desk = desk; _feed = feed; _card = card; _moved = moved;
+            _timer = desk.Ui.CreateTimer();
+            _timer.Interval = TimeSpan.FromSeconds(1);
+            _timer.Tick += (_, _) => Tick(redraw: false);
+        }
+
+        /// <summary>New page data: the briefing's segments and the posts to look them up in.</summary>
+        public void Update(JsonNode? info, params string[] lists)
+        {
+            var p = info?["podcast"];
+            _key = PodcastKey(_feed, p);
+            _segments = Arr(p, "segments").Select(s => (Dbl(s, "start"), Arr(s, "posts").Select(x => x?.GetValue<string>() ?? "").Where(x => x.Length > 0).ToList()))
+                .OrderBy(s => s.Item1).ToList();
+            _posts = [];
+            foreach (var list in lists)
+                foreach (var post in Arr(info, list))
+                    if (Str(post, "id") is { } id) _posts.TryAdd(id, post);
+            Tick(redraw: true);
+            if (!_timer.IsRunning) _timer.Start();
+        }
+
+        public void Stop() => _timer.Stop();
+
+        private void Tick(bool redraw)
+        {
+            var ids = _desk.Player.Key == _key && _segments.Count > 0
+                ? _segments.LastOrDefault(s => s.Start <= _desk.Player.Position + 0.3).Ids ?? _segments[0].Ids
+                : [];
+            if (!redraw && ids.SequenceEqual(_shown)) return;
+            var moved = !ids.SequenceEqual(_shown) && ids.Count > 0;
+            _shown = ids;
+            View.Children.Clear();
+            if (ids.Count == 0) return;
+            View.Children.Add(new TextBlock { Text = "▶  Now discussing", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = Res("TileAmber") });
+            foreach (var id in ids)
+            {
+                if (_posts.GetValueOrDefault(id) is not { } post) { View.Children.Add(Muted("A post that's no longer in the list.", 13)); continue; }
+                var card = _card(post);
+                card.BorderBrush = Res("TileAmber");
+                card.BorderThickness = new Thickness(2);
+                View.Children.Add(card);
+            }
+            if (moved && !redraw) _moved();
+        }
     }
 
     /// <summary>A post's text, cut to 8 lines; click to show it all (click again to shorten).</summary>

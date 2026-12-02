@@ -30,9 +30,6 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
     private StackPanel _paneContent = null!;
     private ColumnDefinition _paneColumn = null!;
 
-    // Drag state: the task being dragged and the day it came from.
-    private string? _dragId;
-
     protected override UIElement Build()
     {
         var root = new Grid { ColumnSpacing = 16, Padding = new Thickness(24, 4, 24, 16) };
@@ -61,8 +58,10 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
         Grid.SetColumn(_weekNav, 1);
         toolbar.Children.Add(_weekNav);
 
-        _addBox = new TextBox { PlaceholderText = "Add a to-do…", MinWidth = 220 };
+        // Like the phone: the box adds to today, and stays ready for the next one. Ctrl+N jumps to it.
+        _addBox = new TextBox { PlaceholderText = "Add a to-do for today", MinWidth = 240 };
         _addBox.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; _ = AddAsync(); } };
+        ToolTipService.SetToolTip(_addBox, "Ctrl+N");
         var add = new Grid { ColumnSpacing = 8, HorizontalAlignment = HorizontalAlignment.Right, MaxWidth = 460 };
         add.ColumnDefinitions.Add(new ColumnDefinition());
         add.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -76,9 +75,9 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
 
         _briefHost = new StackPanel { Spacing = 12 };
         _list = new StackPanel { Spacing = 12 };
-        var scroll = new ScrollViewer { Content = Stack(12, _briefHost, _list), Padding = new Thickness(0, 0, 8, 0) };
-        Grid.SetRow(scroll, 1);
-        left.Children.Add(scroll);
+        var listArea = BuildListArea(Stack(12, _briefHost, _list));
+        Grid.SetRow((FrameworkElement)listArea, 1);
+        left.Children.Add(listArea);
         root.Children.Add(left);
 
         // ---- Right: detail pane ----
@@ -91,6 +90,10 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
         };
         Grid.SetColumn(_pane, 1);
         root.Children.Add(_pane);
+
+        var newTodo = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.N, Modifiers = Windows.System.VirtualKeyModifiers.Control };
+        newTodo.Invoked += (_, e) => { e.Handled = true; _addBox.Focus(FocusState.Keyboard); };
+        root.KeyboardAccelerators.Add(newTodo);
         return root;
     }
 
@@ -116,7 +119,12 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
         if (_mode == "Week")
         {
             var week = await Client.GetJsonAsync("/api/tasks/week" + (_weekStart is null ? "" : $"?start={_weekStart}"));
-            DrawWeek(week);
+            // Late in the week, the coming days are in next week: load it too so they're always drop targets.
+            JsonNode? next = null;
+            var ahead = Arr(week, "days").Count(d => !Flag(d, "isPast"));
+            if (ahead is > 0 and < 7 && DateOnly.TryParse(Str(week, "weekStart"), out var monday))
+                next = await Client.GetJsonAsync($"/api/tasks/week?start={monday.AddDays(7):yyyy-MM-dd}");
+            DrawWeek(week, next);
         }
         else
         {
@@ -143,84 +151,327 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
         _briefHost.Children.Add(Card(sp));
     }
 
-    private void DrawWeek(JsonNode? w)
+    // ---- Weekly plan, dragged like the phone ---------------------------------------------------
+    //
+    // One list of days: today first, then overdue, the rest of the week, No day yet, and the days already past.
+    // Press a to-do and move the mouse: every day collapses to its header so any day is in reach; hold over a day
+    // for a moment and it opens, with a blue line where the to-do will land. Dropping on a closed day puts it
+    // last; No day yet clears its date. Past days and Earlier don't take drops. The list scrolls near the edges.
+
+    private sealed class DaySection
+    {
+        public required string Key;            // yyyy-MM-dd, "" = No day yet, "earlier"
+        public required bool Accepts;
+        public required string Title;
+        public required Border Card;
+        public required StackPanel Rows;
+        public required TextBlock Count;
+        public required List<JsonNode?> Tasks;
+    }
+
+    private readonly List<DaySection> _sections = [];
+    private string? _todayKey;           // the kiosk's today (its clock can be past midnight before this PC's)
+    private string TodayKey => _todayKey ?? DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd");
+    private Grid _listArea = null!;
+    private ScrollViewer _scroll = null!;
+    private Canvas _overlay = null!;
+    private TextBlock _hint = null!;
+
+    // The press, and the drag once the mouse has moved far enough.
+    private string? _pressId;
+    private Border? _pressRow;
+    private bool _pressDraggable;
+    private Windows.Foundation.Point _pressAt, _grab, _pointer;
+    private bool _dragging;
+    private DaySection? _hover;
+    private DateTime _hoverSince;
+    private string? _expanded;
+    private Border? _floater;
+    private readonly Border _dropLine = new() { Height = 3, CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 2, 0, 2) };
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _dragTimer;
+
+    private UIElement BuildListArea(UIElement content)
+    {
+        _scroll = new ScrollViewer { Content = content, Padding = new Thickness(0, 0, 8, 0) };
+        _overlay = new Canvas { IsHitTestVisible = false };
+        _listArea = new Grid { Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        _listArea.Children.Add(_scroll);
+        _listArea.Children.Add(_overlay);
+        _listArea.PointerMoved += ListPointerMoved;
+        _listArea.PointerReleased += ListPointerReleased;
+        _listArea.PointerCaptureLost += (_, _) => { if (_pressId is not null) EndPress(drop: false); };
+        _listArea.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Escape && _dragging) EndPress(drop: false); };
+        _dropLine.Background = Res("AccentText");
+        return _listArea;
+    }
+
+    private void DrawWeek(JsonNode? w, JsonNode? next = null)
     {
         _list.Children.Clear();
+        _sections.Clear();
         if (w is null) { _list.Children.Add(Muted("Loading…")); return; }
         _weekLabel.Text = Str(w, "weekLabel") ?? "";
 
-        var earlier = Arr(w, "earlier").ToList();
-        if (earlier.Count > 0) _list.Children.Add(DayCard("Earlier, still open", null, earlier, highlight: false, droppable: false, warn: true));
+        _hint = Muted("Drag a to-do to move it: days fold up while you drag; hold over a day to open it and drop it in place. Click one for details.", 13);
+        _list.Children.Add(_hint);
 
-        // Mon–Sun in a 4-column grid, then No day in the last cell.
-        var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
-        for (var i = 0; i < 4; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        // Past days only show while they still hold something (normally the midnight roll empties them).
-        var days = Arr(w, "days").Where(d => !Flag(d, "isPast") || Arr(d, "tasks").Any()).ToList();
-        for (var i = 0; i < days.Count; i++)
+        var days = Arr(w, "days").ToList();
+        var ahead = days.Where(d => !Flag(d, "isPast")).ToList();
+        var past = days.Where(d => Flag(d, "isPast")).ToList();
+        string DayTitle(JsonNode? d) => Flag(d, "isToday") ? $"Today · {Str(d, "label")} {Str(d, "shortLabel")}" : $"{Str(d, "label")} · {Str(d, "shortLabel")}";
+
+        if (ahead.FirstOrDefault(d => Flag(d, "isToday")) is { } today)
         {
-            var day = days[i];
-            var title = Flag(day, "isToday") ? $"Today · {Str(day, "shortLabel")}" : $"{Str(day, "label")} · {Str(day, "shortLabel")}";
-            var card = DayCard(title, Str(day, "date"), Arr(day, "tasks").ToList(), Flag(day, "isToday"), droppable: true, dim: Flag(day, "isPast"));
-            Grid.SetRow(card, i / 4);
-            Grid.SetColumn(card, i % 4);
-            grid.Children.Add(card);
+            _todayKey = Str(today, "date");
+            AddSection(Str(today, "date")!, true, DayTitle(today), Arr(today, "tasks").ToList(), "Drop a to-do here", "TileEmerald");
         }
-        var noDay = DayCard("No day", null, Arr(w, "noDay").ToList(), highlight: false, droppable: false);
-        if (days.Count / 4 + 1 > grid.RowDefinitions.Count) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Grid.SetRow(noDay, days.Count / 4);
-        Grid.SetColumn(noDay, days.Count % 4);
-        grid.Children.Add(noDay);
-        _list.Children.Add(grid);
-        _list.Children.Add(Muted("Drag a to-do to change its order or move it to another day. Click one for details."));
+        if (Arr(w, "earlier").ToList() is { Count: > 0 } earlier)
+            AddSection("earlier", false, "Earlier (overdue)", earlier, "", "TileCrimson");
+        foreach (var d in ahead.Where(d => !Flag(d, "isToday")))
+            AddSection(Str(d, "date")!, true, DayTitle(d), Arr(d, "tasks").ToList(), "Drop a to-do here", null);
+        // The coming days from next week, so there's always a full week ahead to drop into.
+        var coming = Arr(next, "days").Take(7 - ahead.Count).ToList();
+        if (coming.Count > 0)
+        {
+            _list.Children.Add(new TextBlock { Text = $"Next week · {Str(next, "weekLabel")}", Foreground = Res("MutedText"), Margin = new Thickness(0, 8, 0, 0) });
+            foreach (var d in coming)
+                AddSection(Str(d, "date")!, true, DayTitle(d), Arr(d, "tasks").ToList(), "Drop a to-do here", null);
+        }
+        AddSection("", true, "No day yet", Arr(w, "noDay").ToList(), "Drop here to clear a to-do's day", null);
+        if (past.Count > 0)
+        {
+            _list.Children.Add(new TextBlock { Text = "Earlier this week", Foreground = Res("MutedText"), Margin = new Thickness(0, 8, 0, 0) });
+            foreach (var d in past) AddSection(Str(d, "date")!, false, DayTitle(d), Arr(d, "tasks").ToList(), "", null);
+        }
     }
 
-    private Border DayCard(string title, string? date, List<JsonNode?> tasks, bool highlight, bool droppable, bool dim = false, bool warn = false)
+    private void AddSection(string key, bool accepts, string title, List<JsonNode?> tasks, string emptyText, string? accent)
     {
-        var rows = new StackPanel { Spacing = 4, MinHeight = 40, Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) }; // a background so drops land anywhere in the day
-        foreach (var t in tasks) rows.Children.Add(TaskRow(t, date, draggable: date is not null || droppable));
-        if (tasks.Count == 0) rows.Children.Add(Muted(highlight ? "Nothing left for today." : "—", 13));
-
-        if (droppable && date is not null)
-        {
-            rows.AllowDrop = true;
-            rows.DragOver += (_, e) =>
-            {
-                if (_dragId is null) return;
-                e.AcceptedOperation = DataPackageOperation.Move;
-                e.DragUIOverride.Caption = $"Move to {title}";
-            };
-            rows.Drop += async (_, e) =>
-            {
-                if (_dragId is not { } id) return;
-                _dragId = null;
-                var y = e.GetPosition(rows).Y;
-                var ids = rows.Children.OfType<FrameworkElement>().Where(c => c.Tag is string).ToList();
-                var index = ids.Count(c => c.TransformToVisual(rows).TransformPoint(new Windows.Foundation.Point(0, 0)).Y + c.ActualHeight / 2 < y);
-                var order = ids.Select(c => (string)c.Tag).ToList();
-                var old = order.IndexOf(id);
-                if (old >= 0) { order.RemoveAt(old); if (old < index) index--; }
-                order.Insert(Math.Clamp(index, 0, order.Count), id);
-                var body = new JsonObject { ["date"] = date, ["ids"] = new JsonArray(order.Select(x => (JsonNode)x!).ToArray()) };
-                if ((await Desk.Send("/api/tasks/order", body, "Reorder")).Accepted) await LoadListAsync();
-            };
-        }
-
-        var panel = new StackPanel { Spacing = 8 };
-        panel.Children.Add(new TextBlock
+        var header = new Grid();
+        header.ColumnDefinitions.Add(new ColumnDefinition());
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.Children.Add(new TextBlock
         {
             Text = title, FontWeight = FontWeights.SemiBold, FontSize = 16,
-            Foreground = highlight ? Res("AccentText") : warn ? Res("WarnBrush") : Ui.Text,
+            Foreground = accent is null ? Ui.Text : Res(accent == "TileEmerald" ? "OkBrush" : "AlertBrush"),
         });
-        panel.Children.Add(rows);
-        var card = Card(panel);
-        card.VerticalAlignment = VerticalAlignment.Stretch;
-        if (dim) card.Opacity = 0.7;
-        if (highlight) card.BorderBrush = Res("AccentText");
-        return card;
+        var count = new TextBlock
+        {
+            Text = tasks.Count == 0 ? "Empty" : $"{tasks.Count} to-do{(tasks.Count == 1 ? "" : "s")}",
+            Foreground = Res("MutedText"), FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
+        };
+        Grid.SetColumn(count, 1);
+        header.Children.Add(count);
+
+        TextBox? dayBox = null;
+        if (accepts && _mode == "Week")
+        {
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var plus = new Button
+            {
+                Content = new FontIcon { Glyph = "", FontSize = 13 }, Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(8, -4, 0, -4),
+                Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0),
+            };
+            ToolTipService.SetToolTip(plus, key.Length == 0 ? "Add a to-do with no day" : $"Add a to-do to {title}");
+            Grid.SetColumn(plus, 2);
+            header.Children.Add(plus);
+            dayBox = new TextBox { PlaceholderText = $"Add to {title.Split(" · ")[0]}… (Enter to add, Esc to close)", Visibility = Visibility.Collapsed };
+            var box = dayBox;
+            plus.Click += (_, _) => { box.Visibility = Visibility.Visible; box.Focus(FocusState.Programmatic); };
+            box.KeyDown += async (_, e) =>
+            {
+                if (e.Key == Windows.System.VirtualKey.Escape) { e.Handled = true; box.Text = ""; box.Visibility = Visibility.Collapsed; }
+                else if (e.Key == Windows.System.VirtualKey.Enter && box.Text.Trim() is { Length: > 0 } t)
+                {
+                    e.Handled = true;
+                    box.IsEnabled = false;
+                    try { if (await AddToDayAsync(t, key, title)) box.Text = ""; }
+                    finally { box.IsEnabled = true; }
+                }
+            };
+            box.LostFocus += (_, _) => { if (box.Text.Trim().Length == 0) box.Visibility = Visibility.Collapsed; };
+        }
+
+        var rows = new StackPanel { Spacing = 4 };
+        foreach (var t in tasks) rows.Children.Add(TaskRow(t, key, draggable: accepts || key == "earlier"));
+        if (tasks.Count == 0 && emptyText.Length > 0) rows.Children.Add(Muted(emptyText, 13));
+
+        var card = Card(dayBox is null ? Stack(8, header, rows) : Stack(8, header, dayBox, rows));
+        if (accent is not null) { card.BorderBrush = Res(accent); card.BorderThickness = new Thickness(1, 1, 1, 1); }
+        _list.Children.Add(card);
+        _sections.Add(new DaySection { Key = key, Accepts = accepts, Title = title, Card = card, Rows = rows, Count = count, Tasks = tasks });
     }
+
+    // ---- Pointer handling: press on a row, capture on the list, drag after a few pixels ----
+
+    private void RowPointerPressed(Border row, string id, bool draggable, PointerRoutedEventArgs e)
+    {
+        var pt = e.GetCurrentPoint(_overlay);
+        if (!pt.Properties.IsLeftButtonPressed) return;
+        _pressId = id;
+        _pressRow = row;
+        _pressDraggable = draggable && _mode == "Week";
+        _pressAt = _pointer = pt.Position;
+        _grab = e.GetCurrentPoint(row).Position;
+        _listArea.CapturePointer(e.Pointer); // the list owns the drag, so rows can fold away under it
+        e.Handled = true;
+    }
+
+    private void ListPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_pressId is null) return;
+        _pointer = e.GetCurrentPoint(_overlay).Position;
+        if (!_dragging)
+        {
+            if (!_pressDraggable || Math.Abs(_pointer.X - _pressAt.X) + Math.Abs(_pointer.Y - _pressAt.Y) < 6) return;
+            StartDrag();
+        }
+        UpdateDrag();
+    }
+
+    private async void ListPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_pressId is not { } id) return;
+        if (_dragging) { EndPress(drop: true); return; }
+        EndPress(drop: false);
+        // A click: open the to-do.
+        _selectedId = id;
+        await LoadDetailAsync(id);
+        if (_mode == "Week") await LoadListAsync(); // redraw the highlight
+    }
+
+    private void StartDrag()
+    {
+        _dragging = true;
+        _expanded = null; // every day folds, the one you started in too, so all of them are in reach (like the phone)
+        _hover = null;
+        var title = (_pressRow?.Child as Grid)?.Children.OfType<StackPanel>().FirstOrDefault()?.Children.OfType<TextBlock>().FirstOrDefault()?.Text ?? "";
+        _floater = new Border
+        {
+            Background = Res("TileCobalt"), CornerRadius = new CornerRadius(6), Padding = new Thickness(14, 10, 14, 10),
+            Width = Math.Max(240, (_pressRow?.ActualWidth ?? 400) - 20), Opacity = 0.95,
+            Child = Row(new FontIcon { Glyph = "", FontSize = 14, Foreground = White },
+                        new TextBlock { Text = title, Foreground = White, FontSize = 15, TextTrimming = TextTrimming.CharacterEllipsis }),
+        };
+        _overlay.Children.Add(_floater);
+        _scroll.ChangeView(null, 0, null, disableAnimation: true); // folded, the whole week fits: start from the top
+        _hint.Text = "Hold over a day to open it, then drop where it belongs. Let go outside the list to cancel.";
+        ApplyFold();
+        _dragTimer ??= Desk.Ui.CreateTimer();
+        _dragTimer.Interval = TimeSpan.FromMilliseconds(30);
+        _dragTimer.Tick -= DragTick;
+        _dragTimer.Tick += DragTick;
+        _dragTimer.Start();
+    }
+
+    private void UpdateDrag()
+    {
+        if (_floater is null) return;
+        Canvas.SetLeft(_floater, Math.Max(0, _pointer.X - Math.Min(_grab.X, _floater.Width - 20)));
+        Canvas.SetTop(_floater, _pointer.Y - _grab.Y);
+        var hover = _sections.FirstOrDefault(s => BoundsOf(s.Card).Contains(_pointer));
+        if (hover != _hover)
+        {
+            if (_hover is not null) _hover.Card.Background = Res("PanelBackground");
+            _hover = hover;
+            _hoverSince = DateTime.Now;
+            if (hover is { Accepts: true }) hover.Card.Background = Res("PanelBorder");
+        }
+        PlaceDropLine();
+    }
+
+    private void DragTick(object? sender, object e)
+    {
+        if (!_dragging) { _dragTimer?.Stop(); return; }
+        // Hold over a closed day for a moment: open it.
+        if (_hover is { Accepts: true } h && h.Key != _expanded && DateTime.Now - _hoverSince > TimeSpan.FromMilliseconds(350))
+        {
+            _expanded = h.Key;
+            ApplyFold();
+            _scroll.UpdateLayout();
+            UpdateDrag();
+        }
+        // Scroll near the top or bottom edge.
+        const double edge = 60;
+        var step = _pointer.Y < edge ? -18 : _pointer.Y > _overlay.ActualHeight - edge ? 18 : 0;
+        if (step != 0)
+        {
+            _scroll.ChangeView(null, Math.Clamp(_scroll.VerticalOffset + step, 0, _scroll.ScrollableHeight), null, disableAnimation: true);
+            UpdateDrag();
+        }
+    }
+
+    /// <summary>While dragging, every day but the open one shows just its header and count.</summary>
+    private void ApplyFold()
+    {
+        _briefHost.Visibility = _dragging ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var s in _sections)
+        {
+            var open = !_dragging || s.Key == _expanded;
+            s.Rows.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            s.Count.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
+            s.Card.Padding = open ? new Thickness(16, 12, 16, 12) : new Thickness(16, 8, 16, 8);
+            s.Card.Opacity = _dragging && !s.Accepts ? 0.5 : 1;
+            foreach (var r in s.Rows.Children.OfType<Border>().Where(r => r.Tag is string))
+                r.Opacity = _dragging && (string)r.Tag == _pressId ? 0.3 : 1;
+        }
+    }
+
+    /// <summary>Where the to-do would land in the open day under the mouse: before the first row whose middle is below it.</summary>
+    private int InsertIndex(DaySection s) =>
+        s.Key != _expanded ? OthersIn(s).Count
+            : s.Rows.Children.OfType<Border>().Count(r => r.Tag is string id && id != _pressId && CenterY(r) < _pointer.Y);
+
+    private List<string> OthersIn(DaySection s) =>
+        s.Tasks.Select(t => Str(t, "id") ?? "").Where(id => id.Length > 0 && id != _pressId).ToList();
+
+    private void PlaceDropLine()
+    {
+        (_dropLine.Parent as Panel)?.Children.Remove(_dropLine);
+        if (_hover is not { Accepts: true } h || h.Key != _expanded) return;
+        var index = InsertIndex(h);
+        var rows = h.Rows.Children.OfType<Border>().Where(r => r.Tag is string id && id != _pressId).ToList();
+        var at = index < rows.Count ? h.Rows.Children.IndexOf(rows[index]) : h.Rows.Children.Count;
+        h.Rows.Children.Insert(at, _dropLine);
+    }
+
+    private async void EndPress(bool drop)
+    {
+        var id = _pressId;
+        var target = _hover;
+        var index = target is { Accepts: true } t ? InsertIndex(t) : -1;
+        _pressId = null;
+        _pressRow = null;
+        var wasDragging = _dragging;
+        _dragging = false;
+        _dragTimer?.Stop();
+        (_dropLine.Parent as Panel)?.Children.Remove(_dropLine);
+        if (_floater is not null) { _overlay.Children.Remove(_floater); _floater = null; }
+        if (_hover is not null) _hover.Card.Background = Res("PanelBackground");
+        _hover = null;
+        _expanded = null;
+        _listArea.ReleasePointerCaptures();
+        if (!wasDragging) return;
+        ApplyFold();
+        _hint.Text = "Drag a to-do to move it: days fold up while you drag; hold over a day to open it and drop it in place. Click one for details.";
+        if (!drop || id is null || target is not { Accepts: true }) return;
+
+        var order = OthersIn(target);
+        order.Insert(Math.Clamp(index, 0, order.Count), id);
+        var before = target.Tasks.Select(x => Str(x, "id") ?? "").ToList();
+        if (order.SequenceEqual(before)) return;
+        var body = new JsonObject { ["ids"] = new JsonArray(order.Select(x => (JsonNode)x!).ToArray()) };
+        if (target.Key.Length > 0) body["date"] = target.Key; // no date = No day yet (clears the day)
+        var moved = SectionOf(id) != target;
+        if ((await Desk.Send("/api/tasks/order", body, moved ? $"Move to {target.Title}" : "Reorder")).Accepted) await LoadListAsync();
+    }
+
+    private DaySection? SectionOf(string id) => _sections.FirstOrDefault(s => s.Tasks.Any(t => Str(t, "id") == id));
+
+    private Windows.Foundation.Rect BoundsOf(FrameworkElement e) =>
+        e.TransformToVisual(_overlay).TransformBounds(new Windows.Foundation.Rect(0, 0, e.ActualWidth, e.ActualHeight));
+
+    private double CenterY(FrameworkElement e) => BoundsOf(e) is var b ? b.Y + b.Height / 2 : 0;
 
     private static string Flags(JsonNode? t)
     {
@@ -257,8 +508,14 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
         grid.Children.Add(check);
 
         var flags = Flags(t);
-        var text = Line(Str(t, "title") ?? "", flags.Length > 0 ? flags : null,
-            Flag(t, "needsMe") || Str(t, "missedDeadline") is not null ? "WarnBrush" : null, 14);
+        var text = new StackPanel();
+        text.Children.Add(new TextBlock { Text = Str(t, "title") ?? "", TextWrapping = TextWrapping.Wrap, FontSize = 14 });
+        if (flags.Length > 0)
+            text.Children.Add(new TextBlock
+            {
+                Text = flags, FontSize = 13, TextWrapping = TextWrapping.Wrap,
+                Foreground = Res(Flag(t, "needsMe") || Str(t, "missedDeadline") is not null ? "WarnBrush" : "MutedText"),
+            });
         if (done) text.Opacity = 0.6;
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
@@ -267,43 +524,48 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
         {
             Child = grid, Tag = id, Padding = new Thickness(4, 6, 6, 6), CornerRadius = new CornerRadius(4),
             Background = Res(id == _selectedId ? "PanelBorder" : "PanelBackground"),
-            CanDrag = draggable && !done,
         };
-        row.PointerEntered += (_, _) => { if (id != _selectedId) row.Background = Res("PanelBorder"); };
+        row.PointerEntered += (_, _) => { if (id != _selectedId && !_dragging) row.Background = Res("PanelBorder"); };
         row.PointerExited += (_, _) => { if (id != _selectedId) row.Background = Res("PanelBackground"); };
-        row.Tapped += async (_, e) =>
-        {
-            if (e.OriginalSource is FrameworkElement fe && IsInside(fe, check)) return;
-            _selectedId = id;
-            await LoadDetailAsync(id);
-            if (_mode == "Week") await LoadListAsync(); // redraw the highlight
-        };
-        row.DragStarting += (_, e) =>
-        {
-            _dragId = id;
-            e.Data.SetText(id);
-            e.Data.RequestedOperation = DataPackageOperation.Move;
-        };
-        row.DropCompleted += (_, _) => _dragId = null;
+        row.PointerPressed += (_, e) => RowPointerPressed(row, id, draggable && !done, e);
         return row;
-    }
-
-    private static bool IsInside(DependencyObject? e, DependencyObject ancestor)
-    {
-        for (; e is not null; e = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(e))
-            if (e == ancestor) return true;
-        return false;
     }
 
     private async Task AddAsync()
     {
         var title = _addBox.Text.Trim();
         if (title.Length == 0) return;
-        var r = await Desk.Send("/api/tasks", new JsonObject { ["title"] = title }, "Add to-do", "Added.");
-        if (!r.Accepted) return;
-        _addBox.Text = "";
+        _addBox.IsEnabled = false;
+        try
+        {
+            if (!await AddToDayAsync(title, TodayKey, "Today")) return;
+            _addBox.Text = "";
+        }
+        finally { _addBox.IsEnabled = true; _addBox.Focus(FocusState.Programmatic); }
+    }
+
+    /// <summary>Adds a to-do to a day ("" = No day yet). The gateway adds to today; another day is a follow-up
+    /// move with the day's order (the new one last), the same call a drag makes.</summary>
+    private async Task<bool> AddToDayAsync(string title, string day, string dayTitle)
+    {
+        var today = TodayKey;
+        var label = day.Length == 0 ? "No day yet" : day == today ? "Today" : dayTitle.Split(" · ")[0];
+        var r = await Desk.Send("/api/tasks", new JsonObject { ["title"] = title, ["pinToday"] = day.Length > 0 },
+            "Add to-do", day == today ? "Added to today." : null);
+        if (!r.Accepted) return false;
+        if (day.Length > 0 && day != today)
+        {
+            if (r.Body?["row"] is { } row && Str(row, "id") is { } id)
+            {
+                var ids = (_sections.FirstOrDefault(s => s.Key == day)?.Tasks ?? []).Select(x => Str(x, "id") ?? "").Where(x => x.Length > 0).Append(id);
+                await Desk.Send("/api/tasks/order", new JsonObject { ["date"] = day, ["ids"] = new JsonArray(ids.Select(x => (JsonNode)x!).ToArray()) },
+                    $"Move to {label}", $"Added to {label}.");
+            }
+            else Desk.Say($"Saved for when the kiosk is back; it will land on today, so drag it to {label} then.");
+        }
+        else if (day.Length == 0) Desk.Say("Added to No day yet.");
         await LoadListAsync();
-        if (r.Body?["row"] is { } row && Str(row, "id") is { } id) { _selectedId = id; ShowDetail(r.Body); }
+        return true;
     }
 
     // ---- Detail pane --------------------------------------------------------------------------------

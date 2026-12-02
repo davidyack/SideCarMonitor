@@ -13,6 +13,8 @@ public sealed class XPage : DeskPage
 {
     private readonly StackPanel _header = new() { Spacing = 10 };
     private readonly StackPanel _list = new() { Spacing = 10 };
+    private readonly FeedParts.NowDiscussing _now;
+    private ScrollViewer _scroll = null!;
     private readonly IdeasList _ideas;
     private readonly FeedParts.Poller _poll;
     private JsonNode? _info;
@@ -22,24 +24,26 @@ public sealed class XPage : DeskPage
     {
         _ideas = new IdeasList(desk, "x");
         _poll = new FeedParts.Poller(desk, LoadAsync);
+        _now = new FeedParts.NowDiscussing(desk, "x", PostCard, () => _scroll.ChangeView(null, 0, null));
     }
 
     public override string Title => "X";
 
-    protected override UIElement Build() => new ScrollViewer
+    protected override UIElement Build() => _scroll = new ScrollViewer
     {
-        Content = new StackPanel { Margin = new Thickness(24, 8, 24, 24), MaxWidth = 1100, Spacing = 12, Children = { _header, _list } },
+        Content = new StackPanel { Margin = new Thickness(24, 8, 24, 24), MaxWidth = 1100, Spacing = 12, Children = { _header, _now.View, _list } },
     };
 
     public override async Task LoadAsync()
     {
         _info = await Client.GetJsonAsync("/api/x");
         DrawHeader();
+        _now.Update(_info, "signal", "noise", "saved");
         await DrawListAsync();
         _poll.Update(Flag(_info, "busy") || Str(_info?["podcast"], "status") == "preparing");
     }
 
-    public override void Hidden() => _poll.Stop();
+    public override void Hidden() { _poll.Stop(); _now.Stop(); }
 
     private void DrawHeader()
     {
