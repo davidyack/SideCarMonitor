@@ -266,12 +266,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val c = client ?: return@launch
             val start = java.time.LocalDate.now().plusWeeks(offset.toLong()).toString()
-            try { _state.update { it.copy(week = c.week(start), weekOffset = offset, taskMessage = null) } }
+            try { _state.update { it.copy(week = lookingAhead(c, c.week(start)), weekOffset = offset, taskMessage = null) } }
             catch (e: Exception) { _state.update { it.copy(taskMessage = e.message) } }
         }
     }
 
     fun shiftWeek(delta: Int) = loadWeek(_state.value.weekOffset + delta)
+
+    /**
+     * The plan looks ahead, never back: days already gone this week are replaced by next week's, so there are
+     * always 7 days from today (Wednesday means next Wednesday once this one is past). Anything still open on a
+     * gone day (the midnight roll normally moves it) is shown as overdue. The kiosk's endpoint is Monday-based,
+     * so next week is fetched too.
+     */
+    private suspend fun lookingAhead(c: app.sidecarmonitor.data.SideCarClient, w: app.sidecarmonitor.data.WeekPlan): app.sidecarmonitor.data.WeekPlan {
+        val past = w.days.filter { it.isPast }
+        if (past.isEmpty()) return w
+        val ahead = w.days.filter { !it.isPast }
+        val coming = if (ahead.isEmpty()) emptyList() else runCatching {
+            c.week(java.time.LocalDate.parse(w.weekStart).plusDays(7).toString()).days.take(7 - ahead.size)
+        }.getOrDefault(emptyList())
+        val days = ahead + coming
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("MMM d")
+        val label = days.takeIf { it.isNotEmpty() }?.let { "${java.time.LocalDate.parse(it.first().date).format(fmt)} – ${java.time.LocalDate.parse(it.last().date).format(fmt)}" } ?: w.weekLabel
+        return w.copy(days = days, weekLabel = label, earlier = w.earlier + past.flatMap { it.tasks })
+    }
 
     /** Drag-and-drop: a day sets a flexible target date (your explicit reschedule); null clears the day. */
     /** A drop in the weekly plan: shown at once, then saved on the kiosk (through the outbox). */

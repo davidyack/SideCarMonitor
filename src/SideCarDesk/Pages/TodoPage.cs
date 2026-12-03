@@ -225,7 +225,9 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
             _todayKey = Str(today, "date");
             AddSection(Str(today, "date")!, true, DayTitle(today), Arr(today, "tasks").ToList(), "Drop a to-do here", "TileEmerald");
         }
-        if (Arr(w, "earlier").ToList() is { Count: > 0 } earlier)
+        // Days already gone aren't shown (the plan looks ahead: Wednesday means next Wednesday once it's past);
+        // anything still open on one (the midnight roll normally moves it) is listed as overdue.
+        if (Arr(w, "earlier").Concat(past.SelectMany(d => Arr(d, "tasks"))).ToList() is { Count: > 0 } earlier)
             AddSection("earlier", false, "Earlier (overdue)", earlier, "", "TileCrimson");
         foreach (var d in ahead.Where(d => !Flag(d, "isToday")))
             AddSection(Str(d, "date")!, true, DayTitle(d), Arr(d, "tasks").ToList(), "Drop a to-do here", null);
@@ -238,11 +240,6 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
                 AddSection(Str(d, "date")!, true, DayTitle(d), Arr(d, "tasks").ToList(), "Drop a to-do here", null);
         }
         AddSection("", true, "No day yet", Arr(w, "noDay").ToList(), "Drop here to clear a to-do's day", null);
-        if (past.Count > 0)
-        {
-            _list.Children.Add(new TextBlock { Text = "Earlier this week", Foreground = Res("MutedText"), Margin = new Thickness(0, 8, 0, 0) });
-            foreach (var d in past) AddSection(Str(d, "date")!, false, DayTitle(d), Arr(d, "tasks").ToList(), "", null);
-        }
     }
 
     private void AddSection(string key, bool accepts, string title, List<JsonNode?> tasks, string emptyText, string? accent)
