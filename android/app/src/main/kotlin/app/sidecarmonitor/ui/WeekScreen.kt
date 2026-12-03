@@ -84,6 +84,8 @@ fun WeekScreen(
     needsMe: Int = 0,
     onList: (String) -> Unit = {},
     onAdd: (String) -> Unit = {},
+    // Tablet: the right-hand pane (the open to-do). While dragging it turns into one big drop target per day.
+    detail: (@Composable () -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -107,8 +109,11 @@ fun WeekScreen(
     val week = if (dragging != null) frozen ?: liveWeek else liveWeek
     // Tracked directly in screen coordinates on every move, so it stays under the finger while days collapse and open.
     val pointer = finger
+    val sideZones = remember { mutableStateMapOf<DropZone, Rect>() }  // the tablet's day targets on the right
+    val onSide = dragging != null && sideZones.values.any { it.contains(pointer) }
     val hovered = dragging?.let {
-        zones.entries.firstOrNull { it.value.contains(pointer) }?.key
+        sideZones.entries.firstOrNull { it.value.contains(pointer) }?.key
+            ?: zones.entries.firstOrNull { it.value.contains(pointer) }?.key
             // In the gap between two days: the nearest one, so a drop there still lands somewhere.
             ?: zones.entries.filter { it.value.height > 0f && pointer.x in it.value.left..it.value.right }
                 .minByOrNull { minOf(kotlin.math.abs(it.value.top - pointer.y), kotlin.math.abs(it.value.bottom - pointer.y)) }
@@ -118,7 +123,7 @@ fun WeekScreen(
     // Hold over a day for a moment: open it so you can pick the exact spot. Opening one day closes the last, which
     // moves the days under a still finger; only a real move switches days again (otherwise it flips back and forth).
     LaunchedEffect(hovered, dragging, (finger.y / 40f).toInt()) {
-        if (dragging != null && hovered != null && hovered.accepts && hovered.key != expanded) {
+        if (dragging != null && hovered != null && hovered.accepts && hovered.key != expanded && !onSide) {
             if (kotlin.math.abs(finger.y - expandedAt.y) < 40f) return@LaunchedEffect
             delay(350)
             val before = zones[hovered]?.top
@@ -146,6 +151,7 @@ fun WeekScreen(
             val edge = 160f
             // finger (the state), not pointer: this loop must see every move, not the spot where the drag began.
             val step = when {
+                finger.x > viewport.right -> 0f // over the day targets on the right, not the list
                 finger.y < viewport.top + edge -> -24f
                 finger.y > viewport.bottom - edge -> 24f
                 else -> 0f
@@ -163,7 +169,7 @@ fun WeekScreen(
     /** Where the dragged task would land in an open day: before the first row whose middle is below the finger. */
     fun insertIndex(key: String): Int {
         val others = tasksOf(key).filter { it.id != dragging?.id }
-        if (expanded != key) return others.size
+        if (expanded != key || onSide) return others.size // a collapsed day or a day target: last in that day
         return others.count { (rows[it.id]?.center?.y ?: Float.MAX_VALUE) < pointer.y }
     }
 
@@ -201,7 +207,7 @@ fun WeekScreen(
         if (!open) Text(if (tasks.isEmpty()) "Empty" else "${tasks.size} task${if (tasks.size == 1) "" else "s"}",
             fontSize = 13.sp, color = SideCarColors.Muted, modifier = Modifier.padding(top = 2.dp))
         else if (tasks.isEmpty()) Text(emptyText, color = SideCarColors.Muted, fontSize = 14.sp, modifier = Modifier.padding(vertical = 8.dp))
-        val dropAt = if (open && dragging != null && hovered == zone && zone.accepts) insertIndex(zone.key) else -1
+        val dropAt = if (open && dragging != null && hovered == zone && zone.accepts && !onSide) insertIndex(zone.key) else -1
         var shown = 0
         tasks.forEach { t ->
             val held = t.id == dragging?.id
@@ -214,7 +220,34 @@ fun WeekScreen(
         if (dropAt >= 0 && dropAt == shown) DropLine()
     }
 
-    Column(Modifier.fillMaxSize()) {
+    /** Tablet, while dragging: every day as a big target on the right, so a far day needs no scrolling. */
+    @Composable
+    fun DayTargets() {
+        androidx.compose.runtime.DisposableEffect(Unit) { onDispose { sideZones.clear() } }
+        val days = week?.days.orEmpty().filter { !it.isPast }
+        val targets = days.map { d -> Triple(DropZone(d.date, true), if (d.isToday) "Today · ${d.label}" else d.label, d) } +
+            Triple(DropZone("", true), "No day yet", null)
+        Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Drop on a day (it goes last in that day)", color = SideCarColors.Muted, fontSize = 14.sp)
+            targets.forEach { (zone, title, day) ->
+                val over = onSide && hovered == zone
+                Row(Modifier.weight(1f).fillMaxWidth()
+                    .onGloballyPositioned { sideZones[zone] = it.boundsInRoot() }
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (over) SideCarColors.Cobalt else SideCarColors.Background)
+                    .border(if (over) 3.dp else 1.dp, if (over) SideCarColors.Ok else if (day?.isToday == true) SideCarColors.Emerald else SideCarColors.PanelBorder, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
+                        color = if (day?.isToday == true && !over) SideCarColors.Emerald else Color.White)
+                    val n = day?.tasks?.size ?: week?.noDay?.size ?: 0
+                    Text(listOfNotNull(day?.shortLabel, "$n task${if (n == 1) "" else "s"}").joinToString(" · "), color = SideCarColors.Muted, fontSize = 14.sp)
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun Plan() = Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack, modifier = Modifier.size(56.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
             Column(Modifier.weight(1f)) {
@@ -295,6 +328,13 @@ fun WeekScreen(
             }
         }
     }
+
+    if (detail != null) {
+        Row(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1.1f)) { Plan() }
+            Box(Modifier.weight(1f).fillMaxSize().background(SideCarColors.Panel)) { if (dragging != null) DayTargets() else detail() }
+        }
+    } else Plan()
 }
 
 /** Where the dragged task will land. */

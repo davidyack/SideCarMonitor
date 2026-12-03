@@ -112,21 +112,26 @@ class MainActivity : ComponentActivity() {
                         fun taskDetail(onBack: () -> Unit) =
                             TaskDetailScreen(state, vm::taskAction, dictate = { vm.dictate(state.openTask?.row?.id) }, stopDictate = vm::stopDictation, onBack = onBack)
                         @Composable
-                        fun taskList() = when (screen) {
+                        fun taskList(detail: (@Composable () -> Unit)? = null) = when (screen) {
                             Screen.Tasks -> TasksScreen(state, onOpen = vm::openTask, onAdd = vm::addTask,
                                 onWeek = { vm.loadWeek(0); screen = Screen.Week }, onDismissBrief = vm::dismissTaskBrief, initialTab = tasksTab) { vm.loadWeek(); screen = Screen.Week }
                             else -> WeekScreen(state.week, state.taskMessage, onOrder = vm::orderDay, onToggleDone = vm::toggleDone,
                                 onOpen = vm::openTask, onWeek = vm::shiftWeek,
                                 needsMe = state.tasks?.views?.needsMe?.size ?: 0,
                                 onList = { tab -> tasksTab = tab; screen = Screen.Tasks },
-                                onAdd = { title -> vm.addTask(title, true); vm.loadWeek() }) { screen = Screen.Home }
+                                onAdd = { title -> vm.addTask(title, true); vm.loadWeek() }, detail = detail) { screen = Screen.Home }
                         }
                         val closeTask = { vm.closeTask(); if (screen == Screen.Week) vm.loadWeek() }
                         when (screen) {
                             Screen.Home -> HomeScreen(state, vm, onOpen = { if (it == Screen.Week) vm.loadWeek(0); screen = it }, onTalk = { vm.openAssistant(startListening = false) })
                             // Tablet: the week (or list) on the left and the open to-do on the right.
                             Screen.Tasks, Screen.Week ->
-                                if (twoPane) Row(Modifier.fillMaxSize()) {
+                                // The week draws its own right pane, so it can turn into day targets while you drag.
+                                if (twoPane && screen == Screen.Week) taskList(detail = {
+                                    if (state.openTask != null) taskDetail(closeTask)
+                                    else Text("Tap a to-do to open it here.", Modifier.padding(24.dp), color = SideCarColors.Muted)
+                                })
+                                else if (twoPane) Row(Modifier.fillMaxSize()) {
                                     Box(Modifier.weight(1.1f)) { taskList() }
                                     Box(Modifier.weight(1f).fillMaxSize().background(SideCarColors.Panel)) {
                                         if (state.openTask != null) taskDetail(closeTask)
