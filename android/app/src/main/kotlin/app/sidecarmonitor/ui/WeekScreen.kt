@@ -98,6 +98,9 @@ fun WeekScreen(
     var expandedAt by remember { mutableStateOf(Offset.Zero) }  // where the finger was when a day last opened (or the drag began)
     var heldTop by remember { mutableStateOf<Float?>(null) }    // the held row's top on screen when the drag began
     var refused by remember { mutableStateOf<String?>(null) }   // why the last drop didn't move anything
+    var startScroll by remember { mutableStateOf(0) }           // where the list was scrolled when the drag began
+    var returnTo by remember { mutableStateOf<Int?>(null) }     // after a drop: scroll back there (to the day you dragged from)
+    LaunchedEffect(returnTo) { returnTo?.let { delay(50); scroll.animateScrollTo(it); returnTo = null } }
     LaunchedEffect(refused) { if (refused != null) { delay(6_000); refused = null } }
     // The plan as it was when the drag started: a refresh landing mid-drag would move rows and cancel the drag.
     var frozen by remember { mutableStateOf<WeekPlan?>(null) }
@@ -166,11 +169,11 @@ fun WeekScreen(
 
     val startDrag: (TaskRow, Offset, Offset) -> Unit = { row, rootTouch, touch ->
         heldTop = rows[row.id]?.top
-        refused = null; frozen = liveWeek; dragging = row; finger = rootTouch; touchInRow = touch; expanded = null; expandedAt = rootTouch
+        startScroll = scroll.value; refused = null; frozen = liveWeek; dragging = row; finger = rootTouch; touchInRow = touch; expanded = null; expandedAt = rootTouch
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
     }
     // Cancelled (the system took the gesture): put it back where it was rather than drop it somewhere unintended.
-    val cancelDrag: () -> Unit = { dragging = null; expanded = null }
+    val cancelDrag: () -> Unit = { dragging = null; expanded = null; returnTo = startScroll }
     val endDrag: () -> Unit = {
         val r = dragging
         val z = hovered
@@ -186,7 +189,8 @@ fun WeekScreen(
             val before = tasksOf(z.key).map { it.id }
             if (others != before) onOrder(z.key.ifEmpty { null }, others)
         }
-        dragging = null; expanded = null
+        // Back to the day you dragged from, so you can carry on there without scrolling back.
+        dragging = null; expanded = null; returnTo = startScroll
     }
 
     @Composable
