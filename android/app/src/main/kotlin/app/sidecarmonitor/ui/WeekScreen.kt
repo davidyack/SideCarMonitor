@@ -316,8 +316,10 @@ fun WeekScreen(
             // The task being dragged floats under your finger.
             dragging?.let { row ->
                 val top = pointer.y - viewport.top - touchInRow.y
-                Box(Modifier.zIndex(10f).fillMaxWidth().padding(horizontal = 12.dp)
-                    .graphicsLayer { translationY = top; shadowElevation = 24f; alpha = 0.95f }) {
+                // Tablet: it follows the finger sideways too, over the day targets on the right.
+                val left = if (detail != null) pointer.x - viewport.left - minOf(touchInRow.x, 200f) else 0f
+                Box(Modifier.zIndex(10f).then(if (detail != null) Modifier.width(460.dp) else Modifier.fillMaxWidth()).padding(horizontal = 12.dp)
+                    .graphicsLayer { translationY = top; translationX = left; shadowElevation = 24f; alpha = 0.95f }) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(6.dp)).background(SideCarColors.Cobalt).padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.DragIndicator, null, tint = Color.White)
@@ -331,7 +333,7 @@ fun WeekScreen(
 
     if (detail != null) {
         Row(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1.1f)) { Plan() }
+            Box(Modifier.weight(1.1f).zIndex(1f)) { Plan() } // above the right pane, so the dragged card shows over it
             Box(Modifier.weight(1f).fillMaxSize().background(SideCarColors.Panel)) { if (dragging != null) DayTargets() else detail() }
         }
     } else Plan()
