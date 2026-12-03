@@ -110,12 +110,15 @@ fun WeekScreen(
     // Tracked directly in screen coordinates on every move, so it stays under the finger while days collapse and open.
     val pointer = finger
     val sideZones = remember { mutableStateMapOf<DropZone, Rect>() }  // the tablet's day targets on the right
+    var sourceKey by remember { mutableStateOf<String?>(null) }       // the day the dragged task came from
+    val onlySource = detail != null && dragging != null               // tablet drag: the left shows just that day
+    val listZones = if (onlySource) zones.filterKeys { it.key == sourceKey } else zones
     val onSide = dragging != null && sideZones.values.any { it.contains(pointer) }
     val hovered = dragging?.let {
         sideZones.entries.firstOrNull { it.value.contains(pointer) }?.key
-            ?: zones.entries.firstOrNull { it.value.contains(pointer) }?.key
+            ?: listZones.entries.firstOrNull { it.value.contains(pointer) }?.key
             // In the gap between two days: the nearest one, so a drop there still lands somewhere.
-            ?: zones.entries.filter { it.value.height > 0f && pointer.x in it.value.left..it.value.right }
+            ?: listZones.entries.filter { it.value.height > 0f && pointer.x in it.value.left..it.value.right }
                 .minByOrNull { minOf(kotlin.math.abs(it.value.top - pointer.y), kotlin.math.abs(it.value.bottom - pointer.y)) }
                 ?.takeIf { minOf(kotlin.math.abs(it.value.top - pointer.y), kotlin.math.abs(it.value.bottom - pointer.y)) < 48f }?.key
     }
@@ -175,7 +178,15 @@ fun WeekScreen(
 
     val startDrag: (TaskRow, Offset, Offset) -> Unit = { row, rootTouch, touch ->
         heldTop = rows[row.id]?.top
-        startScroll = scroll.value; refused = null; frozen = liveWeek; dragging = row; finger = rootTouch; touchInRow = touch; expanded = null; expandedAt = rootTouch
+        sourceKey = when {
+            liveWeek?.noDay.orEmpty().any { it.id == row.id } -> ""
+            liveWeek?.earlier.orEmpty().any { it.id == row.id } -> "earlier"
+            else -> liveWeek?.days?.firstOrNull { d -> d.tasks.any { it.id == row.id } }?.date
+        }
+        startScroll = scroll.value; refused = null; frozen = liveWeek; dragging = row; finger = rootTouch; touchInRow = touch
+        expandedAt = rootTouch
+        // Tablet: the source day stays open on the left so it can be reordered; the other days are on the right.
+        expanded = if (detail != null) sourceKey else null
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
     }
     // Cancelled (the system took the gesture): put it back where it was rather than drop it somewhere unintended.
@@ -277,6 +288,7 @@ fun WeekScreen(
             }
         }
         Text(if (dragging == null) "Press and hold a task to drag it. Unfinished to-dos roll to the next day at midnight."
+             else if (onlySource) "Drop on a day on the right, or here to reorder this day."
              else "Hold over a day to open it, then drop where it belongs.",
             Modifier.padding(horizontal = 16.dp), color = SideCarColors.Muted, fontSize = 13.sp)
         (refused ?: message)?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = SideCarColors.Alert, fontSize = 14.sp) }
@@ -295,15 +307,18 @@ fun WeekScreen(
                         DayTasks(zone, day.tasks, if (day.isPast) "" else "Drop a task here")
                     }
                 }
-                ahead.firstOrNull { it.isToday }?.let { DaySection(it) }
+                // Tablet, while dragging: only the day it came from stays on the left (to reorder it); every other
+                // day is a target on the right. Hidden inside each call so the held row stays the same element.
+                fun shown(key: String) = !onlySource || key == sourceKey
+                ahead.firstOrNull { it.isToday }?.let { if (shown(it.date)) DaySection(it) }
                 week?.earlier?.takeIf { it.isNotEmpty() }?.let { earlier ->
                     val zone = DropZone("earlier", false)
-                    Section("Earlier (overdue)", null, zone, hovered, zones, highlight = SideCarColors.Crimson) { DayTasks(zone, earlier, "") }
+                    if (shown("earlier")) Section("Earlier (overdue)", null, zone, hovered, zones, highlight = SideCarColors.Crimson) { DayTasks(zone, earlier, "") }
                 }
-                ahead.filter { !it.isToday }.forEach { DaySection(it) }
+                ahead.filter { !it.isToday }.forEach { if (shown(it.date)) DaySection(it) }
                 week?.let { w ->
                     val zone = DropZone("", true)
-                    Section("No day yet", null, zone, hovered, zones, highlight = null) { DayTasks(zone, w.noDay, "Drop here to clear a task's day") }
+                    if (shown("")) Section("No day yet", null, zone, hovered, zones, highlight = null) { DayTasks(zone, w.noDay, "Drop here to clear a task's day") }
                 }
                 if (past.isNotEmpty()) {
                     Text("Earlier this week", Modifier.padding(top = 8.dp), color = SideCarColors.Muted, fontSize = 14.sp)
