@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -118,95 +120,159 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
     var mail by remember { mutableStateOf<app.sidecarmonitor.data.MailInfo?>(null) }
     LaunchedEffect(state.connected) { while (true) { runCatching { vm.kiosk?.mail() }.getOrNull()?.let { mail = it }; delay(300_000) } }
 
-    Column(Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    // The tiles, placed by the phone layout (a scrolling column) or the tablet one (a grid filling the screen).
+    val clockTile: @Composable (Modifier) -> Unit = { m ->
+        Tile(if (meetingSoon) SideCarColors.Amber else SideCarColors.Panel, m, onClick = { onOpen(Screen.Day) }) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+                Text(now.format(DateTimeFormatter.ofPattern("h:mm")), fontSize = if (isWide()) 64.sp else 44.sp, fontWeight = FontWeight.Light)
+                if (next != null && untilMin != null) Column {
+                    Text(when {
+                        untilMin <= 0 -> "Now · ${next.first.calendar}"
+                        untilMin <= 60 -> "In $untilMin min · ${next.first.calendar}"
+                        else -> "${next.second.atZoneSameInstant(java.time.ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("h:mm a"))} · ${next.first.calendar}"
+                    }, fontSize = 12.sp, color = if (meetingSoon) Color.White else SideCarColors.Muted)
+                    Text(next.first.subject, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                Text(
+                    if (state.connected) "Kiosk ${state.connectionLabel}" else (state.lastError ?: "Connecting…"),
+                    color = if (state.connected) SideCarColors.Ok else SideCarColors.Muted, fontSize = 13.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+    val weatherTile: @Composable (Modifier) -> Unit = { m ->
+        Tile(SideCarColors.Amber, m, onClick = { onOpen(Screen.Weather) },
+            icon = Icons.Filled.Thermostat, value = weather.str("temperature") ?: "--",
+            detail = summary?.weatherNext ?: weather.str("condition") ?: "", label = "Weather")
+    }
+    val camerasTile: @Composable (Modifier) -> Unit = { m ->
+        Tile(SideCarColors.Cobalt, m, onClick = { onOpen(Screen.Cameras) },
+            icon = Icons.Filled.Videocam,
+            value = if (cams.isEmpty()) "--" else "${cams.count { it.live }}/${cams.size}",
+            detail = "live", label = "Cameras")
+    }
+    val houseTile: @Composable (Modifier) -> Unit = { m ->
+        Tile(SideCarColors.Teal, m, onClick = { onOpen(Screen.House) },
+            icon = Icons.Filled.Home, value = summary?.house?.lightsOn?.toString() ?: "",
+            detail = summary?.house?.let { h ->
+                when {
+                    h.paused != null -> "Home control paused"
+                    h.unlocked.isNotEmpty() -> "Unlocked: ${h.unlocked.joinToString()}"
+                    else -> "${h.lightsOn} of ${h.lights} lights on" + if (h.locks > 0) " · all locked" else ""
+                }
+            } ?: "Lights, scripts", label = "House")
+    }
+    val activityTile: @Composable (Modifier) -> Unit = { m ->
+        Tile(if (activeNow != null) SideCarColors.Alert else SideCarColors.Crimson, m,
+            onClick = { onOpen(Screen.Activity) }, icon = Icons.Filled.Notifications,
+            // Cleared items stay in History but don't count here.
+            value = activity.count { !it.cleared }.toString(),
+            detail = activeNow?.let { "${it.kind} at ${it.camera}" } ?: activity.firstOrNull { !it.cleared }?.let { "Last: ${it.kind}" } ?: "Nothing new",
+            label = "Activity")
+    }
+    val xTile: @Composable (Modifier) -> Unit = { m ->
+        Tile(Color(0xFF2F3640), m, onClick = { onOpen(Screen.X) },
+            icon = null, value = summary?.x?.signal?.toString() ?: "𝕏",
+            detail = summary?.x?.newest ?: "Signal", label = "X")
+    }
+    val carTile: @Composable (Modifier) -> Unit = { m ->
+        Tile(Color(0xFF1B5E20), m, onClick = { onOpen(Screen.Car) },
+            icon = Icons.Filled.DirectionsCar, value = "", detail = "Hands-free briefings", label = "Car")
+    }
+    val todo = state.tasks?.views
+    val needs = todo?.needsMe.orEmpty()
+    val todoTile: @Composable (Modifier) -> Unit = { m ->
+        Tile(if (needs.isNotEmpty()) SideCarColors.Crimson else SideCarColors.Emerald, m,
+            onClick = { onOpen(Screen.Week) }, icon = Icons.Filled.Checklist,
+            value = (todo?.today?.size ?: 0).toString(),
+            detail = if (needs.isNotEmpty()) "${needs.size} need${if (needs.size == 1) "s" else ""} you"
+                     else todo?.today?.firstOrNull()?.title ?: "Nothing for today",
+            label = "To-do")
+    }
+    val linkedInTile: @Composable (Modifier) -> Unit = { m ->
+        Tile(Color(0xFF0A66C2), m, onClick = { onOpen(Screen.LinkedIn) },
+            icon = Icons.Filled.Groups, value = summary?.linkedin?.signal?.toString() ?: "",
+            detail = summary?.linkedin?.newest ?: "Signal", label = "LinkedIn")
+    }
+    val settingsTile: @Composable (Modifier) -> Unit = { m ->
+        Tile(SideCarColors.Steel, m, onClick = { onOpen(Screen.Settings) },
+            icon = Icons.Filled.Settings, value = "", detail = "", label = "Settings")
+    }
+    val mailTile: (@Composable (Modifier) -> Unit)? = if (mail?.available != true) null else { m ->
+        val open = mail?.digests.orEmpty()
+        Tile(SideCarColors.Cobalt, m, onClick = { onOpen(Screen.Mail) },
+            icon = androidx.compose.material.icons.Icons.Filled.Email, value = open.sumOf { it.sorted }.toString(),
+            detail = if (open.isEmpty()) "All caught up" else "${open.size} digest${if (open.size == 1) "" else "s"} to hear",
+            label = "Mail")
+    }
+    val ideasTile: (@Composable (Modifier) -> Unit)? = if (ideas?.available != true) null else { m ->
+        Tile(SideCarColors.Mauve, m, onClick = { onOpen(Screen.Ideas) },
+            icon = androidx.compose.material.icons.Icons.Filled.Lightbulb, value = (ideas?.ideas?.count { it.status == "new" } ?: 0).toString(),
+            detail = ideas?.ideas?.firstOrNull()?.title ?: "Reading your feeds", label = "Ideas")
+    }
+    val banners: @Composable () -> Unit = {
         // Short outage: say the data is a saved copy (and from when), instead of going blank.
         val savedAt by app.sidecarmonitor.data.OfflineCache.staleSince.collectAsState()
         savedAt?.let { at ->
             val time = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("h:mm a"))
-            Text("Kiosk out of reach \u00B7 showing saved data from $time", Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(12.dp),
+            Text("Kiosk out of reach · showing saved data from $time", Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(12.dp),
                 fontSize = 14.sp, color = SideCarColors.Amber)
         }
         OutboxBanner(state.outbox, onRetry = vm::flushOutbox, onApprove = vm::approveOutbox, onDiscard = vm::discardOutbox)
         BriefCard(vm)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Tile(if (meetingSoon) SideCarColors.Amber else SideCarColors.Panel, Modifier.weight(1f).aspectRatio(1f), onClick = { onOpen(Screen.Day) }) {
-                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
-                    Text(now.format(DateTimeFormatter.ofPattern("h:mm")), fontSize = 44.sp, fontWeight = FontWeight.Light)
-                    if (next != null && untilMin != null) Column {
-                        Text(when {
-                            untilMin <= 0 -> "Now \u00B7 ${next.first.calendar}"
-                            untilMin <= 60 -> "In $untilMin min \u00B7 ${next.first.calendar}"
-                            else -> "${next.second.atZoneSameInstant(java.time.ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("h:mm a"))} \u00B7 ${next.first.calendar}"
-                        }, fontSize = 12.sp, color = if (meetingSoon) Color.White else SideCarColors.Muted)
-                        Text(next.first.subject, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    Text(
-                        if (state.connected) "Kiosk ${state.connectionLabel}" else (state.lastError ?: "Connecting…"),
-                        color = if (state.connected) SideCarColors.Ok else SideCarColors.Muted, fontSize = 13.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
+    }
+
+    if (isWide()) {
+        // Tablet: like the kiosk, every tile on one screen. Rows share the height; tiles share each row by weight.
+        // Portrait has less width, so it uses more, shorter rows.
+        val config = androidx.compose.ui.platform.LocalConfiguration.current
+        val rows: List<List<Pair<Float, @Composable (Modifier) -> Unit>>> = if (config.screenWidthDp > config.screenHeightDp) listOf(
+            listOf(1.4f to clockTile, 1f to weatherTile, 1.4f to camerasTile, 1f to houseTile),
+            listOf(1.4f to todoTile, 1f to activityTile, 1f to linkedInTile, 1f to xTile),
+            listOfNotNull(mailTile?.let { 1f to it }, ideasTile?.let { 1f to it }, 1f to carTile, 0.7f to settingsTile),
+        ) else listOf(
+            listOf(1.2f to clockTile, 1f to weatherTile),
+            listOf(1.4f to camerasTile, 1f to houseTile),
+            listOf(1.4f to todoTile, 1f to activityTile),
+            listOf(1f to linkedInTile, 1f to xTile, 1f to carTile),
+            listOfNotNull(mailTile?.let { 1f to it }, ideasTile?.let { 1f to it }, 0.7f to settingsTile),
+        )
+        Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.heightIn(max = 360.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) { banners() }
+            rows.forEach { row ->
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    row.forEach { (w, tile) -> tile(Modifier.weight(w).fillMaxHeight()) }
                 }
             }
-            Tile(SideCarColors.Amber, Modifier.weight(1f).aspectRatio(1f), onClick = { onOpen(Screen.Weather) },
-                icon = Icons.Filled.Thermostat, value = weather.str("temperature") ?: "--",
-                detail = summary?.weatherNext ?: weather.str("condition") ?: "", label = "Weather")
+        }
+        return
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        banners()
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            clockTile(Modifier.weight(1f).aspectRatio(1f))
+            weatherTile(Modifier.weight(1f).aspectRatio(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Tile(SideCarColors.Cobalt, Modifier.weight(2f).height(150.dp), onClick = { onOpen(Screen.Cameras) },
-                icon = Icons.Filled.Videocam,
-                value = if (cams.isEmpty()) "--" else "${cams.count { it.live }}/${cams.size}",
-                detail = "live", label = "Cameras")
-            Tile(SideCarColors.Teal, Modifier.weight(1f).height(150.dp), onClick = { onOpen(Screen.House) },
-                icon = Icons.Filled.Home, value = summary?.house?.lightsOn?.toString() ?: "",
-                detail = summary?.house?.let { h ->
-                    when {
-                        h.paused != null -> "Home control paused"
-                        h.unlocked.isNotEmpty() -> "Unlocked: ${h.unlocked.joinToString()}"
-                        else -> "${h.lightsOn} of ${h.lights} lights on" + if (h.locks > 0) " \u00B7 all locked" else ""
-                    }
-                } ?: "Lights, scripts", label = "House")
+            camerasTile(Modifier.weight(2f).height(150.dp))
+            houseTile(Modifier.weight(1f).height(150.dp))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Tile(if (activeNow != null) SideCarColors.Alert else SideCarColors.Crimson, Modifier.weight(1f).aspectRatio(1f),
-                onClick = { onOpen(Screen.Activity) }, icon = Icons.Filled.Notifications,
-                // Cleared items stay in History but don't count here.
-                value = activity.count { !it.cleared }.toString(),
-                detail = activeNow?.let { "${it.kind} at ${it.camera}" } ?: activity.firstOrNull { !it.cleared }?.let { "Last: ${it.kind}" } ?: "Nothing new",
-                label = "Activity")
-            Tile(Color(0xFF2F3640), Modifier.weight(1f).aspectRatio(1f), onClick = { onOpen(Screen.X) },
-                icon = null, value = summary?.x?.signal?.toString() ?: "\uD835\uDD4F",
-                detail = summary?.x?.newest ?: "Signal", label = "X")
-            Tile(Color(0xFF1B5E20), Modifier.weight(1f).aspectRatio(1f), onClick = { onOpen(Screen.Car) },
-                icon = Icons.Filled.DirectionsCar, value = "", detail = "Hands-free briefings", label = "Car")
-        }
-        val todo = state.tasks?.views
-        val needs = todo?.needsMe.orEmpty()
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Tile(if (needs.isNotEmpty()) SideCarColors.Crimson else SideCarColors.Emerald, Modifier.weight(1.4f).height(130.dp),
-                onClick = { onOpen(Screen.Week) }, icon = Icons.Filled.Checklist,
-                value = (todo?.today?.size ?: 0).toString(),
-                detail = if (needs.isNotEmpty()) "${needs.size} need${if (needs.size == 1) "s" else ""} you"
-                         else todo?.today?.firstOrNull()?.title ?: "Nothing for today",
-                label = "To-do")
-            Tile(Color(0xFF0A66C2), Modifier.weight(1f).height(130.dp), onClick = { onOpen(Screen.LinkedIn) },
-                icon = Icons.Filled.Groups, value = summary?.linkedin?.signal?.toString() ?: "",
-                detail = summary?.linkedin?.newest ?: "Signal", label = "LinkedIn")
-            Tile(SideCarColors.Steel, Modifier.weight(0.8f).height(130.dp), onClick = { onOpen(Screen.Settings) },
-                icon = Icons.Filled.Settings, value = "", detail = "", label = "Settings")
+            activityTile(Modifier.weight(1f).aspectRatio(1f))
+            xTile(Modifier.weight(1f).aspectRatio(1f))
+            carTile(Modifier.weight(1f).aspectRatio(1f))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (mail?.available == true) {
-                val open = mail?.digests.orEmpty()
-                Tile(SideCarColors.Cobalt, Modifier.weight(1f).height(110.dp), onClick = { onOpen(Screen.Mail) },
-                    icon = androidx.compose.material.icons.Icons.Filled.Email, value = open.sumOf { it.sorted }.toString(),
-                    detail = if (open.isEmpty()) "All caught up" else "${open.size} digest${if (open.size == 1) "" else "s"} to hear",
-                    label = "Mail")
-            }
-            if (ideas?.available == true) {
-                Tile(SideCarColors.Mauve, Modifier.weight(1f).height(110.dp), onClick = { onOpen(Screen.Ideas) },
-                    icon = androidx.compose.material.icons.Icons.Filled.Lightbulb, value = (ideas?.ideas?.count { it.status == "new" } ?: 0).toString(),
-                    detail = ideas?.ideas?.firstOrNull()?.title ?: "Reading your feeds", label = "Ideas")
-            }
+            todoTile(Modifier.weight(1.4f).height(130.dp))
+            linkedInTile(Modifier.weight(1f).height(130.dp))
+            settingsTile(Modifier.weight(0.8f).height(130.dp))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            mailTile?.invoke(Modifier.weight(1f).height(110.dp))
+            ideasTile?.invoke(Modifier.weight(1f).height(110.dp))
         }
     }
 }
@@ -229,11 +295,12 @@ fun Tile(
             .padding(14.dp),
     ) {
         if (content != null) { content(); return@Box }
-        if (icon != null) Icon(icon, null, Modifier.size(40.dp).align(Alignment.TopStart), tint = Color.White)
-        if (value.isNotEmpty()) Text(value, Modifier.align(Alignment.TopEnd), fontSize = 28.sp, color = Color.White)
+        val wide = isWide()
+        if (icon != null) Icon(icon, null, Modifier.size(if (wide) 52.dp else 40.dp).align(Alignment.TopStart), tint = Color.White)
+        if (value.isNotEmpty()) Text(value, Modifier.align(Alignment.TopEnd), fontSize = if (wide) 40.sp else 28.sp, color = Color.White)
         Column(Modifier.align(Alignment.BottomStart)) {
-            if (detail.isNotEmpty()) Text(detail, fontSize = 13.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(label, fontSize = 18.sp, color = Color.White)
+            if (detail.isNotEmpty()) Text(detail, fontSize = if (wide) 15.sp else 13.sp, color = Color.White.copy(alpha = 0.85f), maxLines = if (wide) 2 else 1, overflow = TextOverflow.Ellipsis)
+            Text(label, fontSize = if (wide) 22.sp else 18.sp, color = Color.White)
         }
     }
 }
@@ -284,11 +351,29 @@ fun ActivityScreen(state: UiState, snapshot: suspend (Int) -> ByteArray?, eventS
     var filter by remember { mutableStateOf("all") }
     // Tapping an event opens its details; Back returns to the list.
     var selected by remember { mutableStateOf<app.sidecarmonitor.data.ActivityItem?>(null) }
-    selected?.let { a ->
+    val twoPane = isTwoPane()
+    if (!twoPane) selected?.let { a ->
         androidx.activity.compose.BackHandler { selected = null }
         ActivityDetail(state, a, snapshot, eventSnapshot) { selected = null }
         return
     }
+    if (twoPane) Row(Modifier.fillMaxSize()) {
+        // Tablet: the list on the left, the opened event on the right.
+        Box(Modifier.weight(1f)) {
+            ActivityList(state, eventSnapshot, onClear, onBack, history, { history = it }, filter, { filter = it }, selected?.id) { selected = it }
+        }
+        Box(Modifier.weight(1f).fillMaxHeight().background(SideCarColors.Panel)) {
+            val a = selected
+            if (a != null) ActivityDetail(state, a, snapshot, eventSnapshot) { selected = null }
+            else Text("Tap an event to see it here.", Modifier.padding(24.dp), color = SideCarColors.Muted)
+        }
+    } else ActivityList(state, eventSnapshot, onClear, onBack, history, { history = it }, filter, { filter = it }, null) { selected = it }
+}
+
+@Composable
+private fun ActivityList(state: UiState, eventSnapshot: suspend (String, Int) -> ByteArray?, onClear: () -> Unit, onBack: () -> Unit,
+                         history: Boolean, setHistory: (Boolean) -> Unit, filter: String, setFilter: (String) -> Unit,
+                         selectedId: String?, onSelect: (app.sidecarmonitor.data.ActivityItem) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         PageHeader("Activity", onBack)
         val all = state.status?.activity.orEmpty()
@@ -297,23 +382,23 @@ fun ActivityScreen(state: UiState, snapshot: suspend (Int) -> ByteArray?, eventS
         }
         Row(Modifier.padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("all" to "All", "camera" to "Cameras", "door" to "Doors", "house" to "House", "weather" to "Weather", "system" to "System").forEach { (k, label) ->
-                Text(label, Modifier.background(if (filter == k) SideCarColors.Cobalt else SideCarColors.Panel).clickable { filter = k }
+                Text(label, Modifier.background(if (filter == k) SideCarColors.Cobalt else SideCarColors.Panel).clickable { setFilter(k) }
                     .padding(horizontal = 10.dp, vertical = 8.dp), fontSize = 13.sp)
             }
         }
         Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Clear", Modifier.background(SideCarColors.Crimson).clickable { history = false; onClear() }
+            Text("Clear", Modifier.background(SideCarColors.Crimson).clickable { setHistory(false); onClear() }
                 .padding(horizontal = 16.dp, vertical = 10.dp), fontSize = 15.sp)
             Text(if (history) "History: on" else "History", Modifier.background(if (history) SideCarColors.Amber else SideCarColors.Panel)
-                .clickable { history = !history }.padding(horizontal = 16.dp, vertical = 10.dp), fontSize = 15.sp)
+                .clickable { setHistory(!history) }.padding(horizontal = 16.dp, vertical = 10.dp), fontSize = 15.sp)
             val hidden = all.count { it.cleared }
             if (hidden > 0) Text("$hidden cleared", Modifier.padding(top = 10.dp), color = SideCarColors.Muted, fontSize = 13.sp)
         }
         if (items.isEmpty()) Text(if (all.isEmpty()) "No activity yet" else "All clear", Modifier.padding(16.dp), color = SideCarColors.Muted)
         LazyColumn(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(items, key = { it.id.ifBlank { it.start + it.camera } }) { a ->
-                Row(Modifier.fillMaxWidth().background(if (a.active || a.alert) SideCarColors.Crimson else SideCarColors.Panel)
-                    .clickable { selected = a }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().background(if (a.active || a.alert) SideCarColors.Crimson else if (a.id == selectedId) SideCarColors.PanelBorder else SideCarColors.Panel)
+                    .clickable { onSelect(a) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("${a.kind} \u00B7 ${a.camera}", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                         Text("${eventTime(a.start)} \u00B7 ${a.duration}", color = Color.White.copy(alpha = 0.75f), fontSize = 14.sp)

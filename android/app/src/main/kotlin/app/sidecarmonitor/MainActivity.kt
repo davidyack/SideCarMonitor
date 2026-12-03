@@ -11,6 +11,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -99,39 +105,68 @@ class MainActivity : ComponentActivity() {
                             else -> screen = Screen.Home
                         }
                     }
+                    val wide = app.sidecarmonitor.ui.isWide()
+                    val twoPane = app.sidecarmonitor.ui.isTwoPane()
                     Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                        @Composable
+                        fun taskDetail(onBack: () -> Unit) =
+                            TaskDetailScreen(state, vm::taskAction, dictate = { vm.dictate(state.openTask?.row?.id) }, stopDictate = vm::stopDictation, onBack = onBack)
+                        @Composable
+                        fun taskList() = when (screen) {
+                            Screen.Tasks -> TasksScreen(state, onOpen = vm::openTask, onAdd = vm::addTask,
+                                onWeek = { vm.loadWeek(0); screen = Screen.Week }, onDismissBrief = vm::dismissTaskBrief, initialTab = tasksTab) { vm.loadWeek(); screen = Screen.Week }
+                            else -> WeekScreen(state.week, state.taskMessage, onOrder = vm::orderDay, onToggleDone = vm::toggleDone,
+                                onOpen = vm::openTask, onWeek = vm::shiftWeek,
+                                needsMe = state.tasks?.views?.needsMe?.size ?: 0,
+                                onList = { tab -> tasksTab = tab; screen = Screen.Tasks },
+                                onAdd = { title -> vm.addTask(title, true); vm.loadWeek() }) { screen = Screen.Home }
+                        }
+                        val closeTask = { vm.closeTask(); if (screen == Screen.Week) vm.loadWeek() }
                         when (screen) {
                             Screen.Home -> HomeScreen(state, vm, onOpen = { if (it == Screen.Week) vm.loadWeek(0); screen = it }, onTalk = { vm.openAssistant(startListening = false) })
-                            Screen.Cameras -> CamerasScreen(state, vm::snapshot) { screen = Screen.Home }
-                            Screen.Weather -> WeatherScreen(state, vm) { screen = Screen.Home }
+                            // Tablet: the week (or list) on the left and the open to-do on the right.
+                            Screen.Tasks, Screen.Week ->
+                                if (twoPane) Row(Modifier.fillMaxSize()) {
+                                    Box(Modifier.weight(1.1f)) { taskList() }
+                                    Box(Modifier.weight(1f).fillMaxSize().background(SideCarColors.Panel)) {
+                                        if (state.openTask != null) taskDetail(closeTask)
+                                        else Text("Tap a to-do to open it here.", Modifier.padding(24.dp), color = SideCarColors.Muted)
+                                    }
+                                }
+                                else if (state.openTask != null) taskDetail(closeTask)
+                                else taskList()
                             Screen.Activity -> ActivityScreen(state, vm::snapshot, vm::eventSnapshot, vm::clearActivity) { screen = Screen.Home }
-                            Screen.Tasks ->
-                                if (state.openTask != null) TaskDetailScreen(state, vm::taskAction, dictate = { vm.dictate(state.openTask?.row?.id) }, stopDictate = vm::stopDictation) { vm.closeTask() }
-                                else TasksScreen(state, onOpen = vm::openTask, onAdd = vm::addTask,
-                                    onWeek = { vm.loadWeek(0); screen = Screen.Week }, onDismissBrief = vm::dismissTaskBrief, initialTab = tasksTab) { vm.loadWeek(); screen = Screen.Week }
-                            Screen.Week ->
-                                if (state.openTask != null) TaskDetailScreen(state, vm::taskAction, dictate = { vm.dictate(state.openTask?.row?.id) }, stopDictate = vm::stopDictation) { vm.closeTask(); vm.loadWeek() }
-                                else WeekScreen(state.week, state.taskMessage, onOrder = vm::orderDay, onToggleDone = vm::toggleDone,
-                                    onOpen = vm::openTask, onWeek = vm::shiftWeek,
-                                    needsMe = state.tasks?.views?.needsMe?.size ?: 0,
-                                    onList = { tab -> tasksTab = tab; screen = Screen.Tasks },
-                                    onAdd = { title -> vm.addTask(title, true); vm.loadWeek() }) { screen = Screen.Home }
-                            Screen.House -> HouseScreen(vm) { screen = Screen.Home }
-                    Screen.X -> app.sidecarmonitor.ui.XScreen(vm) { screen = Screen.Home }
-                    Screen.Day -> app.sidecarmonitor.ui.DayScreen(vm) { screen = Screen.Home }
-                    Screen.Ideas -> app.sidecarmonitor.ui.IdeasScreen(vm) { screen = Screen.Home }
-                    Screen.Mail -> app.sidecarmonitor.ui.MailScreen(vm) { screen = Screen.Home }
-                    Screen.Car -> app.sidecarmonitor.ui.CarScreen(vm) { screen = Screen.Home }
-                    Screen.LinkedIn -> LinkedInScreen(vm) { screen = Screen.Home }
-                    Screen.Settings -> SettingsScreen(state, onScan = ::scan, onUnpair = vm::unpair) { screen = Screen.Home }
+                            // The rest are single pages: kept to a readable width on a tablet.
+                            else -> app.sidecarmonitor.ui.Readable(if (screen == Screen.Cameras || screen == Screen.Mail) 1400.dp else 1000.dp) {
+                                when (screen) {
+                                    Screen.Cameras -> CamerasScreen(state, vm::snapshot) { screen = Screen.Home }
+                                    Screen.Weather -> WeatherScreen(state, vm) { screen = Screen.Home }
+                                    Screen.House -> HouseScreen(vm) { screen = Screen.Home }
+                                    Screen.X -> app.sidecarmonitor.ui.XScreen(vm) { screen = Screen.Home }
+                                    Screen.Day -> app.sidecarmonitor.ui.DayScreen(vm) { screen = Screen.Home }
+                                    Screen.Ideas -> app.sidecarmonitor.ui.IdeasScreen(vm) { screen = Screen.Home }
+                                    Screen.Mail -> app.sidecarmonitor.ui.MailScreen(vm) { screen = Screen.Home }
+                                    Screen.Car -> app.sidecarmonitor.ui.CarScreen(vm) { screen = Screen.Home }
+                                    Screen.LinkedIn -> LinkedInScreen(vm) { screen = Screen.Home }
+                                    Screen.Settings -> SettingsScreen(state, onScan = ::scan, onUnpair = vm::unpair) { screen = Screen.Home }
+                                    else -> {}
+                                }
+                            }
                         }
                         if (!state.assistantOpen && screen != Screen.Car) MicFab({ vm.openAssistant(startListening = false) }, Modifier.align(Alignment.BottomEnd).padding(20.dp))
                     }
                     if (state.assistantOpen) {
-                        app.sidecarmonitor.ui.ChatScreen(state, onSend = vm::sendText,
-                            onVoice = { on -> if (on) talk() else vm.setVoiceMode(false) },
-                            onStop = { vm.stopTurn() }, onNewChat = vm::newChat, onClose = vm::closeAssistant,
-                            onApprove = vm::approveOutbox, onDiscard = vm::discardOutbox)
+                        val chat = @Composable {
+                            app.sidecarmonitor.ui.ChatScreen(state, onSend = vm::sendText,
+                                onVoice = { on -> if (on) talk() else vm.setVoiceMode(false) },
+                                onStop = { vm.stopTurn() }, onNewChat = vm::newChat, onClose = vm::closeAssistant,
+                                onApprove = vm::approveOutbox, onDiscard = vm::discardOutbox)
+                        }
+                        // Tablet: chat slides in as a side panel; tapping the dimmed page closes it.
+                        if (wide) Box(Modifier.fillMaxSize()) {
+                            Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f)).clickable { vm.closeAssistant() })
+                            Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(560.dp)) { chat() }
+                        } else chat()
                     }
                 }
               }

@@ -1,7 +1,6 @@
 package app.sidecarmonitor.data
 
 import android.content.Context
-import android.media.MediaPlayer
 
 /**
  * Remembers where you were in a briefing (LinkedIn, X, morning/evening brief) so reopening the app or the screen
@@ -11,7 +10,7 @@ object PlaybackMemory {
     private fun prefs(context: Context) = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
 
     /** Seeks a freshly prepared player to the saved spot (a few seconds back); returns that position in ms, or 0. */
-    fun resume(context: Context, key: String, player: MediaPlayer): Int {
+    fun resume(context: Context, key: String, player: BriefingPlayer): Int {
         val at = prefs(context).getInt(key, 0)
         if (at < 5_000 || at > player.duration - 5_000) return 0
         val to = (at - 3_000).coerceAtLeast(0)

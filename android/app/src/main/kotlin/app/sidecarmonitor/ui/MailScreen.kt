@@ -60,7 +60,7 @@ fun MailScreen(vm: AppViewModel, onBack: () -> Unit) {
     var undoAll by remember { mutableStateOf<List<String>?>(null) }
     val opened = remember { mutableStateListOf<String>() }
     val archived = remember { mutableStateListOf<String>() }
-    var player by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var player by remember { mutableStateOf<app.sidecarmonitor.data.BriefingPlayer?>(null) }
     var playingId by remember { mutableStateOf<String?>(null) }
     var playing by remember { mutableStateOf(false) }
     var position by remember { mutableStateOf(0) }
@@ -90,10 +90,9 @@ fun MailScreen(vm: AppViewModel, onBack: () -> Unit) {
             loadingId = null
             if (bytes == null) { note = "Couldn't download the digest audio"; return@launch }
             val file = java.io.File(context.cacheDir, "mail-digest.wav").apply { writeBytes(bytes) }
-            val mp = android.media.MediaPlayer().apply {
-                setDataSource(file.absolutePath); prepare()
-                setOnCompletionListener { PlaybackMemory.forget(context, "mail:${d.id}"); stop() }
-            }
+            val mp = runCatching { app.sidecarmonitor.data.BriefingPlayer.open(context, file) }
+                .getOrElse { note = "Couldn't play the digest: ${it.message}"; return@launch }
+            mp.setOnCompletionListener { PlaybackMemory.forget(context, "mail:${d.id}"); stop() }
             val at = PlaybackMemory.resume(context, "mail:${d.id}", mp)
             if (at > 0) note = "Picking up where you left off (${PlaybackMemory.format(at)})"
             mp.start()

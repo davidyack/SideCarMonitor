@@ -75,7 +75,7 @@ private data class DropZone(val key: String, val accepts: Boolean)
  */
 @Composable
 fun WeekScreen(
-    week: WeekPlan?,
+    liveWeek: WeekPlan?,
     message: String?,
     onOrder: (date: String?, ids: List<String>) -> Unit,
     onToggleDone: (TaskRow) -> Unit,
@@ -95,27 +95,54 @@ fun WeekScreen(
     var finger by remember { mutableStateOf(Offset.Zero) }      // the finger, in screen (root) coordinates
     var touchInRow by remember { mutableStateOf(Offset.Zero) }  // where on the row you grabbed it
     var expanded by remember { mutableStateOf<String?>(null) }    // the day opened while dragging
+    var expandedAt by remember { mutableStateOf(Offset.Zero) }  // where the finger was when a day last opened (or the drag began)
+    var heldTop by remember { mutableStateOf<Float?>(null) }    // the held row's top on screen when the drag began
+    // The plan as it was when the drag started: a refresh landing mid-drag would move rows and cancel the drag.
+    var frozen by remember { mutableStateOf<WeekPlan?>(null) }
+    val week = if (dragging != null) frozen ?: liveWeek else liveWeek
     // Tracked directly in screen coordinates on every move, so it stays under the finger while days collapse and open.
     val pointer = finger
-    val hovered = dragging?.let { zones.entries.firstOrNull { it.value.contains(pointer) }?.key }
+    val hovered = dragging?.let {
+        zones.entries.firstOrNull { it.value.contains(pointer) }?.key
+            // In the gap between two days: the nearest one, so a drop there still lands somewhere.
+            ?: zones.entries.filter { it.value.height > 0f && pointer.x in it.value.left..it.value.right }
+                .minByOrNull { minOf(kotlin.math.abs(it.value.top - pointer.y), kotlin.math.abs(it.value.bottom - pointer.y)) }
+                ?.takeIf { minOf(kotlin.math.abs(it.value.top - pointer.y), kotlin.math.abs(it.value.bottom - pointer.y)) < 48f }?.key
+    }
 
-    // Hold over a day for a moment: open it so you can pick the exact spot.
-    LaunchedEffect(hovered, dragging) {
+    // Hold over a day for a moment: open it so you can pick the exact spot. Opening one day closes the last, which
+    // moves the days under a still finger; only a real move switches days again (otherwise it flips back and forth).
+    LaunchedEffect(hovered, dragging, (finger.y / 40f).toInt()) {
         if (dragging != null && hovered != null && hovered.accepts && hovered.key != expanded) {
+            if (kotlin.math.abs(finger.y - expandedAt.y) < 40f) return@LaunchedEffect
             delay(350)
-            expanded = hovered.key
+            val before = zones[hovered]?.top
+            expanded = hovered.key; expandedAt = finger
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            // Keep the opened day's header where it was, under the finger.
+            delay(32)
+            val after = zones[hovered]?.top
+            if (before != null && after != null && after != before) scroll.scrollBy(after - before)
         }
     }
 
     // Scroll while dragging near the top or bottom edge.
     var viewport by remember { mutableStateOf(Rect.Zero) }
     LaunchedEffect(dragging) {
+        // When the drag begins every day folds up, so a task from further down (Wednesday, say) would jump far up
+        // the screen, or the list would snap to the top. Scroll so the held row stays under the finger first.
+        val id = dragging?.id
+        val before = heldTop
+        if (id != null && before != null) {
+            delay(32)
+            rows[id]?.top?.let { after -> if (after != before) scroll.scrollBy(after - before) }
+        }
         while (dragging != null) {
             val edge = 160f
+            // finger (the state), not pointer: this loop must see every move, not the spot where the drag began.
             val step = when {
-                pointer.y < viewport.top + edge -> -24f
-                pointer.y > viewport.bottom - edge -> 24f
+                finger.y < viewport.top + edge -> -24f
+                finger.y > viewport.bottom - edge -> 24f
                 else -> 0f
             }
             if (step != 0f) scroll.scrollBy(step)
@@ -136,13 +163,18 @@ fun WeekScreen(
     }
 
     val startDrag: (TaskRow, Offset, Offset) -> Unit = { row, rootTouch, touch ->
-        dragging = row; finger = rootTouch; touchInRow = touch; expanded = null
+        heldTop = rows[row.id]?.top
+        frozen = liveWeek; dragging = row; finger = rootTouch; touchInRow = touch; expanded = null; expandedAt = rootTouch
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
     }
+    // Cancelled (the system took the gesture): put it back where it was rather than drop it somewhere unintended.
+    val cancelDrag: () -> Unit = { dragging = null; expanded = null }
     val endDrag: () -> Unit = {
         val r = dragging
         val z = hovered
-        if (r != null && z != null && z.accepts) {
+        // Back on its own day without opening it: leave it where it was (not moved to the end).
+        val home = r != null && z != null && expanded != z.key && tasksOf(z.key).any { it.id == r.id }
+        if (r != null && z != null && z.accepts && !home) {
             val others = tasksOf(z.key).filter { it.id != r.id }.map { it.id }.toMutableList()
             others.add(insertIndex(z.key).coerceIn(0, others.size), r.id)
             val before = tasksOf(z.key).map { it.id }
@@ -165,7 +197,7 @@ fun WeekScreen(
             val held = t.id == dragging?.id
             if (!held && shown == dropAt) DropLine()
             key(t.id) {
-                if (open || held) TaskLine(t, dragging, onToggleDone, onOpen, startDrag, { finger = it }, endDrag) { id, b -> rows[id] = b }
+                if (open || held) TaskLine(t, dragging, onToggleDone, onOpen, startDrag, { finger = it }, endDrag, cancelDrag) { id, b -> rows[id] = b }
             }
             if (!held) shown++
         }
@@ -234,7 +266,8 @@ fun WeekScreen(
                     Text("Earlier this week", Modifier.padding(top = 8.dp), color = SideCarColors.Muted, fontSize = 14.sp)
                     past.forEach { DaySection(it) }
                 }
-                Spacer(Modifier.height(96.dp))
+                // While dragging, room below the last day so the folded list can stay scrolled where your finger is.
+                Spacer(Modifier.height(if (dragging != null) with(androidx.compose.ui.platform.LocalDensity.current) { viewport.height.toDp() } else 96.dp))
             }
 
             // The task being dragged floats under your finger.
@@ -301,6 +334,7 @@ private fun TaskLine(
     onDragStart: (TaskRow, Offset, Offset) -> Unit,
     onDrag: (Offset) -> Unit,
     onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
     onBounds: (String, Rect) -> Unit,
 ) {
     var coords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
@@ -309,18 +343,20 @@ private fun TaskLine(
     val startNow by rememberUpdatedState(onDragStart)
     val dragNow by rememberUpdatedState(onDrag)
     val endNow by rememberUpdatedState(onDragEnd)
+    val cancelNow by rememberUpdatedState(onDragCancel)
     val done = t.status == "Done"
     val locked = done // hard deadlines can still be reordered within their day (the kiosk refuses a day change)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp)
-            .onGloballyPositioned { coords = it; onBounds(t.id, it.boundsInRoot()) }
+            // Unclipped (not boundsInRoot): a row scrolled out of view still reports where it really is.
+            .onGloballyPositioned { coords = it; onBounds(t.id, Rect(it.positionInRoot(), androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat()))) }
             .graphicsLayer { alpha = if (dragging?.id == t.id) 0.3f else 1f }
             .then(if (locked) Modifier else Modifier.pointerInput(t.id) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = { touch -> startNow(t, coords?.localToRoot(touch) ?: touch, touch) },
                     onDrag = { change, _ -> change.consume(); coords?.takeIf { it.isAttached }?.let { dragNow(it.localToRoot(change.position)) } },
                     onDragEnd = { endNow() },
-                    onDragCancel = { endNow() },
+                    onDragCancel = { cancelNow() },
                 )
             })
             .clickable { onOpen(t.id) },

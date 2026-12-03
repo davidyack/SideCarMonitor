@@ -240,7 +240,7 @@ fun BriefingBarFor(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var player by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var player by remember { mutableStateOf<app.sidecarmonitor.data.BriefingPlayer?>(null) }
     var loadedFor by remember { mutableStateOf<String?>(null) }
     var playing by remember { mutableStateOf(false) }
     var position by remember { mutableStateOf(0) }
@@ -259,17 +259,14 @@ fun BriefingBarFor(
     DisposableEffect(Unit) { onDispose { onNow(emptyList()) } }
     val ready = podcast.status == "ready" && !podcast.cleared
 
-    suspend fun load(): android.media.MediaPlayer? {
+    suspend fun load(): app.sidecarmonitor.data.BriefingPlayer? {
         if (player != null && loadedFor == podcast.at) return player
         note = "Downloading the briefing…"
         val bytes = runCatching { audio() }.getOrNull() ?: run { note = "Couldn't download the briefing"; return null }
         val file = java.io.File(context.cacheDir, "briefing-${podcast.at.hashCode()}.wav").apply { writeBytes(bytes) }
-        player?.release()
-        val mp = android.media.MediaPlayer().apply {
-            setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build())
-            setDataSource(file.absolutePath); prepare(); setOnCompletionListener { playing = false; app.sidecarmonitor.data.PlaybackMemory.forget(context, memoryKey) }
-        }
+        player?.release(); player = null
+        val mp = runCatching { app.sidecarmonitor.data.BriefingPlayer.open(context, file) }.getOrElse { note = "Couldn't play the briefing: ${it.message}"; return null }
+        mp.setOnCompletionListener { playing = false; app.sidecarmonitor.data.PlaybackMemory.forget(context, memoryKey) }
         player = mp; loadedFor = podcast.at; duration = mp.duration; note = ""
         val from = app.sidecarmonitor.data.PlaybackMemory.resume(context, memoryKey, mp)
         if (from > 0) { position = from; note = "Picking up where you left off (${app.sidecarmonitor.data.PlaybackMemory.format(from)})" }

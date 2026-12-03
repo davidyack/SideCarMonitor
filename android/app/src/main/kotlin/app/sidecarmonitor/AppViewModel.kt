@@ -291,6 +291,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val c = client ?: return@launch
             val error = c.taskOrder(date, ids)
             _state.update { it.copy(taskMessage = error) }
+            // Still waiting in the outbox: a reload now would show the saved (old) plan and undo the drop on screen.
+            if (error == null && app.sidecarmonitor.data.Outbox.items.value.any { it.path == "/api/tasks/order" }) return@launch
             loadWeek()
             runCatching { c.tasks() }.getOrNull()?.let { t -> _state.update { it.copy(tasks = t) } }
         }

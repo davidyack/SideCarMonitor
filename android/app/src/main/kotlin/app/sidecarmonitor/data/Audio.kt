@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
-import android.media.MediaPlayer
 import android.media.MediaRecorder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -77,7 +76,7 @@ class VoiceRecorder {
 
 /** Plays the kiosk's MAI-voice WAV replies as speech on the media volume, with transient audio focus. */
 class VoicePlayer(private val context: Context) {
-    private var player: MediaPlayer? = null
+    @Volatile private var player: BriefingPlayer? = null
     private val audio = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
     private val attributes = android.media.AudioAttributes.Builder()
         .setUsage(android.media.AudioAttributes.USAGE_MEDIA) // follows the media volume
@@ -99,24 +98,21 @@ class VoicePlayer(private val context: Context) {
         }
     }
 
-    private suspend fun playFile(file: File) {
-        suspendCancellableCoroutine { cont ->
-            val mp = MediaPlayer().apply {
-                setAudioAttributes(attributes)
-                setDataSource(file.absolutePath)
-                setOnCompletionListener { if (cont.isActive) cont.resume(Unit) }
-                setOnErrorListener { _, _, _ -> if (cont.isActive) cont.resume(Unit); true }
-                prepare()
-                start()
+    // ExoPlayer (via BriefingPlayer), on the main thread: some tablets' MediaPlayer won't play the kiosk's WAVs.
+    private suspend fun playFile(file: File) = withContext(Dispatchers.Main) {
+        val p = BriefingPlayer.open(context, file)
+        player = p
+        try {
+            suspendCancellableCoroutine { cont ->
+                p.setOnCompletionListener { if (cont.isActive) cont.resume(Unit) }
+                p.start()
             }
-            player = mp
-            cont.invokeOnCancellation { stop() }
-        }
-        stop()
+        } finally { stop() }
     }
 
     fun stop() {
-        player?.runCatching { stop(); release() }
+        val p = player ?: return
         player = null
+        android.os.Handler(android.os.Looper.getMainLooper()).post { runCatching { p.release() } }
     }
 }

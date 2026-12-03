@@ -150,7 +150,7 @@ fun BriefCard(vm: AppViewModel) {
     val scope = rememberCoroutineScope()
     var brief by remember { mutableStateOf<BriefInfo?>(null) }
     var expanded by remember { mutableStateOf(false) }
-    var player by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var player by remember { mutableStateOf<app.sidecarmonitor.data.BriefingPlayer?>(null) }
     var status by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         // The kiosk connection may not be ready yet at launch: retry soon, then refresh every few minutes.
@@ -180,9 +180,9 @@ fun BriefCard(vm: AppViewModel) {
                     status = "Preparing audio…"
                     val bytes = runCatching { vm.kiosk?.briefAudio() }.getOrNull() ?: run { status = "Couldn't get the audio"; return@launch }
                     val f = java.io.File(context.cacheDir, "brief.wav").apply { writeBytes(bytes) }
-                    player = android.media.MediaPlayer().apply {
-                        setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build())
-                        setDataSource(f.absolutePath); prepare()
+                    val opened = runCatching { app.sidecarmonitor.data.BriefingPlayer.open(context, f) }
+                        .getOrElse { status = "Couldn't play the audio: ${it.message}"; return@launch }
+                    player = opened.apply {
                         val from = app.sidecarmonitor.data.PlaybackMemory.resume(context, memoryKey, this)
                         status = if (from > 0) "Picking up at ${app.sidecarmonitor.data.PlaybackMemory.format(from)}" else ""
                         start(); setOnCompletionListener { status = ""; app.sidecarmonitor.data.PlaybackMemory.forget(context, memoryKey) }
