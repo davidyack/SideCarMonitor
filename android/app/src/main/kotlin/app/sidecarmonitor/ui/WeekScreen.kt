@@ -97,6 +97,8 @@ fun WeekScreen(
     var expanded by remember { mutableStateOf<String?>(null) }    // the day opened while dragging
     var expandedAt by remember { mutableStateOf(Offset.Zero) }  // where the finger was when a day last opened (or the drag began)
     var heldTop by remember { mutableStateOf<Float?>(null) }    // the held row's top on screen when the drag began
+    var refused by remember { mutableStateOf<String?>(null) }   // why the last drop didn't move anything
+    LaunchedEffect(refused) { if (refused != null) { delay(6_000); refused = null } }
     // The plan as it was when the drag started: a refresh landing mid-drag would move rows and cancel the drag.
     var frozen by remember { mutableStateOf<WeekPlan?>(null) }
     val week = if (dragging != null) frozen ?: liveWeek else liveWeek
@@ -164,7 +166,7 @@ fun WeekScreen(
 
     val startDrag: (TaskRow, Offset, Offset) -> Unit = { row, rootTouch, touch ->
         heldTop = rows[row.id]?.top
-        frozen = liveWeek; dragging = row; finger = rootTouch; touchInRow = touch; expanded = null; expandedAt = rootTouch
+        refused = null; frozen = liveWeek; dragging = row; finger = rootTouch; touchInRow = touch; expanded = null; expandedAt = rootTouch
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
     }
     // Cancelled (the system took the gesture): put it back where it was rather than drop it somewhere unintended.
@@ -174,6 +176,10 @@ fun WeekScreen(
         val z = hovered
         // Back on its own day without opening it: leave it where it was (not moved to the end).
         val home = r != null && z != null && expanded != z.key && tasksOf(z.key).any { it.id == r.id }
+        // A day that's already gone (or the overdue list) doesn't take drops: say so instead of silently doing nothing.
+        if (r != null && z != null && !z.accepts && !home)
+            refused = if (z.key == "earlier") "Overdue to-dos can't be dropped onto. Pick today or a later day."
+                      else "That day has passed. Drop on today or a later day (› for next week)."
         if (r != null && z != null && z.accepts && !home) {
             val others = tasksOf(z.key).filter { it.id != r.id }.map { it.id }.toMutableList()
             others.add(insertIndex(z.key).coerceIn(0, others.size), r.id)
@@ -236,7 +242,7 @@ fun WeekScreen(
         Text(if (dragging == null) "Press and hold a task to drag it. Unfinished to-dos roll to the next day at midnight."
              else "Hold over a day to open it, then drop where it belongs.",
             Modifier.padding(horizontal = 16.dp), color = SideCarColors.Muted, fontSize = 13.sp)
-        message?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = SideCarColors.Alert, fontSize = 14.sp) }
+        (refused ?: message)?.let { Text(it, Modifier.padding(horizontal = 16.dp), color = SideCarColors.Alert, fontSize = 14.sp) }
 
         Box(Modifier.weight(1f).onGloballyPositioned { viewport = it.boundsInRoot() }) {
             Column(Modifier.verticalScroll(scroll, enabled = dragging == null).padding(12.dp),
