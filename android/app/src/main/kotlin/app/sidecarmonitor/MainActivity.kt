@@ -161,7 +161,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        if (!state.assistantOpen && screen != Screen.Car && screen != Screen.LinkedIn && screen != Screen.X) MicFab({ vm.openAssistant(startListening = false) }, Modifier.align(Alignment.BottomEnd).padding(20.dp))
+                        if (!state.assistantOpen && screen != Screen.Car && screen != Screen.LinkedIn && screen != Screen.X && !app.sidecarmonitor.ui.watchingCameraLive) MicFab({ vm.openAssistant(startListening = false) }, Modifier.align(Alignment.BottomEnd).padding(20.dp))
                     }
                     if (state.assistantOpen) {
                         val chat = @Composable {

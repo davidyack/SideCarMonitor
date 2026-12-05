@@ -42,8 +42,8 @@ private val RainBlue = Color(0xFF6CB4FF)
 private val CardShape = RoundedCornerShape(12.dp)
 
 /**
- * Weather, laid out like the kiosk's: now (your Tempest), the next 24 hours as a strip, 10 days with a low-high bar on
- * one shared scale, and the station details as a grid.
+ * Weather, with the kiosk's and desk's tabs: Now (your Tempest, what's coming, the station details), Hourly (each
+ * hour with conditions, rain and wind) and 10 days (a low-high bar on one shared scale).
  */
 @Composable
 fun WeatherScreen(state: UiState, vm: AppViewModel, onBack: () -> Unit) {
@@ -52,10 +52,15 @@ fun WeatherScreen(state: UiState, vm: AppViewModel, onBack: () -> Unit) {
     var f by remember { mutableStateOf<ForecastInfo?>(null) }
     LaunchedEffect(Unit) { f = runCatching { vm.kiosk?.forecast() }.getOrNull() }
     val today = f?.daily?.firstOrNull()
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("now") }
 
     Column(Modifier.fillMaxSize()) {
         PageHeader("Weather", onBack)
+        Box(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp)) {
+            Segmented(listOf("now" to "Now", "hourly" to "Hourly", "days" to "10 days"), tab) { tab = it }
+        }
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          if (tab == "now") {
             // Now
             Row(Modifier.fillMaxWidth().clip(CardShape).background(SideCarColors.Panel).padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -81,20 +86,26 @@ fun WeatherScreen(state: UiState, vm: AppViewModel, onBack: () -> Unit) {
                 }
             }
 
-            // Next 24 hours
-            if (!f?.hourly.isNullOrEmpty()) Section("Next 24 hours") {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    f!!.hourly.forEach { h ->
-                        Column(Modifier.width(58.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(h.time, fontSize = 12.sp, color = SideCarColors.Muted)
-                            Text(h.icon, fontSize = 24.sp)
-                            Text(h.temp, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                            Text(h.rain.ifBlank { " " }, fontSize = 12.sp, color = RainBlue)
+          }
+          if (tab == "hourly") {
+            // Each hour: time, icon, temperature, conditions, rain chance, wind.
+            if (f?.hourly.isNullOrEmpty()) Text(if (f == null) "Loading the forecast…" else "No hourly forecast yet.", color = SideCarColors.Muted, fontSize = 15.sp)
+            else Section("Next ${f!!.hourly.size} hours") {
+                f!!.hourly.forEach { h ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(h.time, Modifier.width(64.dp), fontSize = 15.sp, color = SideCarColors.Muted)
+                        Text(h.icon, Modifier.width(40.dp), fontSize = 24.sp)
+                        Text(h.temp, Modifier.width(56.dp), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                        Column(Modifier.weight(1f)) {
+                            Text(h.conditions, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (h.wind.isNotBlank()) Text(h.wind, fontSize = 12.sp, color = SideCarColors.Muted, maxLines = 1)
                         }
+                        Text(h.rain, fontSize = 14.sp, color = RainBlue)
                     }
                 }
             }
-
+          }
+          if (tab == "days") {
             // 10 days, one shared temperature scale
             if (!f?.daily.isNullOrEmpty()) Section("10 days") {
                 val days = f!!.daily
@@ -127,7 +138,9 @@ fun WeatherScreen(state: UiState, vm: AppViewModel, onBack: () -> Unit) {
                             modifier = Modifier.padding(top = 4.dp))
                 }
             }
-
+            if (f?.daily.isNullOrEmpty()) Text(if (f == null) "Loading the forecast…" else "No 10-day forecast yet.", color = SideCarColors.Muted, fontSize = 15.sp)
+          }
+          if (tab == "now") {
             // Station details
             Section("At your station") {
                 val cells = listOf(
@@ -154,6 +167,7 @@ fun WeatherScreen(state: UiState, vm: AppViewModel, onBack: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                 }
             }
+          }
             Spacer(Modifier.height(96.dp))
         }
     }

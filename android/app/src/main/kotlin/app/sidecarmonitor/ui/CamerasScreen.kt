@@ -74,6 +74,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.format.DateTimeFormatter
 
+/** True while live camera video is on screen (the chat button hides so it doesn't cover the picture). */
+var watchingCameraLive by mutableStateOf(false)
+    private set
+
 /**
  * The Cameras tile: a grid of pictures (small thumbnails from the kiosk's shared cache; wired cameras refresh every
  * 10 s, battery cameras show their last picture and are never woken by this page). Tap a camera for live video.
@@ -192,7 +196,11 @@ private fun CameraLive(cam: CameraInfo, kiosk: SideCarClient, onBack: () -> Unit
     }
     // Leaving a battery camera: it's awake now, so refresh its picture for the grid.
     DisposableEffect(Unit) {
-        onDispose { if (cam.battery) CoroutineScope(Dispatchers.IO).launch { runCatching { kiosk.cameraPicture(cam.index, thumb = true, fresh = true) } } }
+        watchingCameraLive = true
+        onDispose {
+            watchingCameraLive = false
+            if (cam.battery) CoroutineScope(Dispatchers.IO).launch { runCatching { kiosk.cameraPicture(cam.index, thumb = true, fresh = true) } }
+        }
     }
 
     Column(Modifier.fillMaxSize().background(Color.Black)) {
