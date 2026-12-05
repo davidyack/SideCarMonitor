@@ -101,8 +101,8 @@ fun NotesScreen(onBack: () -> Unit) {
     val syncChanges by NoteSync.changes.collectAsState()
     val syncMoved by NoteSync.moved.collectAsState()
     val syncMessage by NoteSync.message.collectAsState()
-    // Sync when Notes opens, then every 2 minutes while it's open.
-    LaunchedEffect(Unit) { while (true) { NoteSync.syncSoon(context, 0); kotlinx.coroutines.delay(120_000) } }
+    // Sync when Notes opens, then whenever the kiosk says something changed, while it's open.
+    LaunchedEffect(Unit) { NoteSync.syncSoon(context, 0); NoteSync.watch(context) }
     LaunchedEffect(syncChanges) { if (syncChanges > 0) version++ }
     LaunchedEffect(syncMoved) {
         val (from, to) = syncMoved ?: return@LaunchedEffect

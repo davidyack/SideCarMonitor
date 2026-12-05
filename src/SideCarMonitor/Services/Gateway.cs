@@ -207,6 +207,11 @@ public sealed class Gateway : IAsyncDisposable
                 });
             });
         });
+        // Long poll: answers { stamp } as soon as anything in the notes changes (or after 25 s), so the desk and phone
+        // sync right away instead of polling. Pass the last stamp seen; 0 answers at once.
+        app.MapGet("/api/notes/wait", async (long? since, CancellationToken ct) => Notes is not { } s
+            ? Results.NotFound()
+            : Results.Json(new { stamp = await s.WaitForChangeAsync(since ?? 0, TimeSpan.FromSeconds(25), ct) }));
         app.MapGet("/api/notes/file", (string path) =>
             Notes?.FilePath(path) is { } f
                 ? Results.File(File.ReadAllBytes(f), Path.GetExtension(f).ToLowerInvariant() switch

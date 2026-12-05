@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -98,6 +99,36 @@ object NoteSync {
     }
 
     fun clearMessage() { _message.value = null }
+
+    /**
+     * While the Notes screen is open: waits on the kiosk (`/api/notes/wait`, a long poll answered as soon as anything
+     * in its notes changes) and syncs right away, so edits from the desk or another PC show up within a second or two.
+     * Runs until the calling coroutine is cancelled.
+     */
+    suspend fun watch(context: Context) = withContext(Dispatchers.IO) {
+        val pairing = PairingStore(context).load() ?: return@withContext
+        val client = SideCarClient(pairing)
+        var seen = 0L
+        var connected = false
+        while (true) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive() // left the Notes screen: stop
+            try {
+                if (!connected) { connected = client.connect(); if (!connected) { kotlinx.coroutines.delay(15_000); continue } }
+                // Interruptible, so leaving the screen ends the wait at once.
+                val (code, text) = kotlinx.coroutines.runInterruptible { client.live("GET", "/api/notes/wait?since=$seen") }
+                val stamp = if (code < 400) runCatching { JSONObject(text).getLong("stamp") }.getOrNull() else null
+                if (stamp == null) { kotlinx.coroutines.delay(60_000); continue } // an older kiosk: sync on open only
+                if (stamp != seen) {
+                    val first = seen == 0L
+                    seen = stamp
+                    if (!first) sync(context, client)
+                }
+            } catch (e: IOException) {
+                connected = false
+                kotlinx.coroutines.delay(15_000)
+            }
+        }
+    }
 
     private fun ago(iso: String): String = runCatching {
         val at = LocalDateTime.parse(iso)

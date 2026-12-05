@@ -85,7 +85,40 @@ public sealed class NoteSync : IDisposable
         _watcher.Renamed += (s, e) => changed(s, e);
         _watcher.EnableRaisingEvents = true;
         _soon = new System.Threading.Timer(_ => _ = SyncAsync());
-        _timer = new System.Threading.Timer(_ => _ = SyncAsync(), null, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(2));
+        // A fallback: changes on the kiosk normally arrive through WatchKioskAsync within a second or two.
+        _timer = new System.Threading.Timer(_ => _ = SyncAsync(), null, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(10));
+        _ = Task.Run(() => WatchKioskAsync(_stop.Token));
+    }
+
+    private readonly CancellationTokenSource _stop = new();
+
+    /// <summary>
+    /// Waits on the kiosk (<c>/api/notes/wait</c>, a long poll answered as soon as anything in its notes changes)
+    /// and syncs right away, so edits from the phone or another PC show up here within a second or two.
+    /// </summary>
+    private async Task WatchKioskAsync(CancellationToken ct)
+    {
+        long seen = 0;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var (status, node) = await _client.SendLiveAsync(HttpMethod.Get, $"/api/notes/wait?since={seen}", ct: ct);
+                if (status >= 400 || node?["stamp"] is not JsonValue v || !v.TryGetValue<long>(out var stamp))
+                {
+                    await Task.Delay(TimeSpan.FromMinutes(1), ct); // an older kiosk without it: the timer still syncs
+                    continue;
+                }
+                if (stamp != seen)
+                {
+                    var first = seen == 0;
+                    seen = stamp;
+                    if (!first) await SyncAsync();
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception) { await Task.Delay(TimeSpan.FromSeconds(15), ct).ContinueWith(_ => { }); }
+        }
     }
 
     /// <summary>Syncs in a few seconds (typing keeps pushing it back).</summary>
@@ -93,6 +126,7 @@ public sealed class NoteSync : IDisposable
 
     public void Dispose()
     {
+        _stop.Cancel();
         _watcher.Dispose();
         _timer.Dispose();
         _soon.Dispose();

@@ -46,6 +46,46 @@ public sealed class NoteStore
     {
         Root = System.IO.Path.GetFullPath(root);
         Directory.CreateDirectory(Root);
+        _bumpSoon = new System.Threading.Timer(_ => Bump());
+        // Any change in the folder (through the API, or Dropbox bringing an edit from another PC) bumps the stamp.
+        _watcher = new FileSystemWatcher(Root) { IncludeSubdirectories = true, InternalBufferSize = 64 * 1024 };
+        FileSystemEventHandler changed = (_, e) =>
+        {
+            var rel = e.FullPath[Math.Min(e.FullPath.Length, Root.Length)..];
+            if (rel.Contains($"\\{History}") || rel.Contains("\\~$")) return; // history copies and temp files aren't changes
+            _bumpSoon.Change(400, Timeout.Infinite); // a burst of events (one save is several) counts once
+        };
+        _watcher.Created += changed;
+        _watcher.Changed += changed;
+        _watcher.Deleted += changed;
+        _watcher.Renamed += (s, e) => changed(s, e);
+        _watcher.Error += (_, _) => Bump();
+        _watcher.EnableRaisingEvents = true;
+    }
+
+    // ---- Change stamp (clients wait on it instead of polling) ----
+
+    private readonly FileSystemWatcher _watcher;
+    private readonly System.Threading.Timer _bumpSoon;
+    private long _stamp = DateTime.UtcNow.Ticks; // differs after a kiosk restart, so clients resync then
+    private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Changes whenever anything in the notes folder changes.</summary>
+    public long Stamp => Interlocked.Read(ref _stamp);
+
+    private void Bump()
+    {
+        Interlocked.Increment(ref _stamp);
+        Interlocked.Exchange(ref _changed, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+    }
+
+    /// <summary>Returns the stamp as soon as it differs from <paramref name="since"/>, or after <paramref name="timeout"/>.</summary>
+    public async Task<long> WaitForChangeAsync(long since, TimeSpan timeout, CancellationToken ct)
+    {
+        var changed = Volatile.Read(ref _changed).Task; // taken before the check, so a change in between isn't missed
+        if (Stamp != since) return Stamp;
+        try { await changed.WaitAsync(timeout, ct); } catch (TimeoutException) { } catch (OperationCanceledException) { }
+        return Stamp;
     }
 
     // ---- Listing ----
@@ -199,7 +239,7 @@ public sealed class NoteStore
                     var last = Get(c.Header, "updatedBy");
                     var merged = SideCarTasks.TextMerge.Merge(Parse(old).Body, c.Body, body,
                         last is null ? "earlier elsewhere" : $"on the {last}", $"on the {who}");
-                    Stamp(c.Header, who);
+                    MarkUpdatedBy(c.Header, who);
                     Write(path, c.Header, merged.Text);
                     return new SaveResult(Info(path, isPrivate), false, null, Merged: true, Conflicts: merged.Conflicts);
                 }
@@ -207,7 +247,7 @@ public sealed class NoteStore
                 Write(copy, [new("id", NewId()), new("created", DateTime.UtcNow.ToString("o")), new("conflictOf", id)], body);
                 return new SaveResult(current, true, Info(copy, isPrivate));
             }
-            Stamp(c.Header, who);
+            MarkUpdatedBy(c.Header, who);
             Write(path, c.Header, body);
             return new SaveResult(Info(path, isPrivate), false, null);
         }
@@ -420,7 +460,7 @@ public sealed class NoteStore
     }
 
     /// <summary>Records which device saved last (named in merge markers).</summary>
-    private static void Stamp(List<KeyValuePair<string, string>> header, string who)
+    private static void MarkUpdatedBy(List<KeyValuePair<string, string>> header, string who)
     {
         var i = header.FindIndex(h => h.Key == "updatedBy");
         if (i >= 0) header[i] = new("updatedBy", who); else header.Add(new("updatedBy", who));
