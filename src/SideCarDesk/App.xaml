@@ -30,6 +30,7 @@
             <SolidColorBrush x:Key="TileInk" Color="#2F3640" />
             <SolidColorBrush x:Key="TileMauve" Color="#76608A" />
             <SolidColorBrush x:Key="TileSteel" Color="#647687" />
+            <SolidColorBrush x:Key="TileIndigo" Color="#6A00FF" />
 
             <!-- Tile sizes for a desk window (the kiosk scales its own for the touchscreen) -->
             <Thickness x:Key="TilePadding">14</Thickness>

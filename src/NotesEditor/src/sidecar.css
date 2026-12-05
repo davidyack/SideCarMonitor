@@ -1,0 +1,23 @@
+/* SideCar's palette over Crepe's dark frame theme. */
+html, body { margin: 0; height: 100%; background: #0B0D10; }
+#editor { min-height: 100%; }
+.milkdown {
+  --crepe-color-background: #0B0D10;
+  --crepe-color-on-background: #E8ECF0;
+  --crepe-color-surface: #14181D;
+  --crepe-color-surface-low: #14181D;
+  --crepe-color-on-surface: #D6DCE2;
+  --crepe-color-on-surface-variant: #8A96A3;
+  --crepe-color-outline: #3A444E;
+  --crepe-color-primary: #6CB4FF;
+  --crepe-color-secondary: #1C2A3A;
+  --crepe-color-on-secondary: #E8ECF0;
+  --crepe-color-hover: #1A2027;
+  --crepe-color-selected: #0A3D73;
+  --crepe-color-inline-area: #1A2027;
+  --crepe-font-title: 'Segoe UI Variable Display', 'Segoe UI', Roboto, sans-serif;
+  --crepe-font-default: 'Segoe UI Variable Text', 'Segoe UI', Roboto, sans-serif;
+  --crepe-font-code: 'Cascadia Code', Consolas, 'Roboto Mono', monospace;
+}
+.milkdown .ProseMirror { padding: 24px 64px 120px 88px; }
+@media (max-width: 600px) { .milkdown .ProseMirror { padding: 12px 16px 96px 40px; } }

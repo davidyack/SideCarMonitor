@@ -107,7 +107,9 @@ class MainActivity : ComponentActivity() {
                     }
                     val wide = app.sidecarmonitor.ui.isWide()
                     val twoPane = app.sidecarmonitor.ui.isTwoPane()
-                    Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    // Tablet: the chat docks on the right and the page keeps working beside it.
+                    val chatDocked = wide && state.assistantOpen
+                    Box(Modifier.fillMaxSize().padding(end = if (chatDocked) 460.dp else 0.dp).safeDrawingPadding()) {
                         @Composable
                         fun taskDetail(onBack: () -> Unit) =
                             TaskDetailScreen(state, vm::taskAction, dictate = { vm.dictate(state.openTask?.row?.id) }, stopDictate = vm::stopDictation, onBack = onBack)
@@ -141,6 +143,7 @@ class MainActivity : ComponentActivity() {
                                 else if (state.openTask != null) taskDetail(closeTask)
                                 else taskList()
                             Screen.Activity -> ActivityScreen(state, vm::snapshot, vm::eventSnapshot, vm::clearActivity) { screen = Screen.Home }
+                            Screen.Notes -> app.sidecarmonitor.ui.NotesScreen { screen = Screen.Home }
                             // The rest are single pages: kept to a readable width on a tablet.
                             else -> app.sidecarmonitor.ui.Readable(if (screen == Screen.Cameras || screen == Screen.Mail) 1400.dp else 1000.dp) {
                                 when (screen) {
@@ -158,7 +161,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        if (!state.assistantOpen && screen != Screen.Car) MicFab({ vm.openAssistant(startListening = false) }, Modifier.align(Alignment.BottomEnd).padding(20.dp))
+                        if (!state.assistantOpen && screen != Screen.Car && screen != Screen.LinkedIn && screen != Screen.X) MicFab({ vm.openAssistant(startListening = false) }, Modifier.align(Alignment.BottomEnd).padding(20.dp))
                     }
                     if (state.assistantOpen) {
                         val chat = @Composable {
@@ -167,11 +170,8 @@ class MainActivity : ComponentActivity() {
                                 onStop = { vm.stopTurn() }, onNewChat = vm::newChat, onClose = vm::closeAssistant,
                                 onApprove = vm::approveOutbox, onDiscard = vm::discardOutbox)
                         }
-                        // Tablet: chat slides in as a side panel; tapping the dimmed page closes it.
-                        if (wide) Box(Modifier.fillMaxSize()) {
-                            Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f)).clickable { vm.closeAssistant() })
-                            Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(560.dp)) { chat() }
-                        } else chat()
+                        if (chatDocked) Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(460.dp).background(SideCarColors.Panel).safeDrawingPadding()) { chat() }
+                        else chat()
                     }
                 }
               }

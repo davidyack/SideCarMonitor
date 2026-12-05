@@ -178,17 +178,35 @@
                     </Grid>
                 </Button>
 
-                <Button Grid.Row="1" Grid.Column="3" Style="{StaticResource MetroTile}" Background="{StaticResource TileMauve}"
-                        Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="Ideas" AutomationProperties.Name="Ideas">
-                    <Grid>
-                        <FontIcon Glyph="&#xEA80;" FontSize="{StaticResource TileIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
-                        <TextBlock x:Name="IdeasValue" Text="--" FontSize="{StaticResource TileValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
-                        <StackPanel VerticalAlignment="Bottom">
-                            <TextBlock x:Name="IdeasDetail" Text="Reading your feeds" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="Ideas" FontSize="{StaticResource TileLabel}" />
-                        </StackPanel>
-                    </Grid>
-                </Button>
+                <!-- Ideas above Notes -->
+                <Grid Grid.Row="1" Grid.Column="3" RowSpacing="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Button Style="{StaticResource MetroTile}" Background="{StaticResource TileMauve}"
+                            Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="Ideas" AutomationProperties.Name="Ideas">
+                        <Grid>
+                            <FontIcon Glyph="&#xEA80;" FontSize="{StaticResource TileSmallIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                            <TextBlock x:Name="IdeasValue" Text="--" FontSize="{StaticResource TileSmallValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                            <StackPanel VerticalAlignment="Bottom">
+                                <TextBlock x:Name="IdeasDetail" Text="Reading your feeds" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="Ideas" FontSize="{StaticResource TileLabel}" />
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                    <Button Grid.Row="1" Style="{StaticResource MetroTile}" Background="{StaticResource TileIndigo}"
+                            Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="Notes" AutomationProperties.Name="Notes">
+                        <Grid>
+                            <FontIcon Glyph="&#xE70B;" FontSize="{StaticResource TileSmallIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                            <TextBlock x:Name="NotesValue" Text="--" FontSize="{StaticResource TileSmallValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                            <StackPanel VerticalAlignment="Bottom">
+                                <TextBlock x:Name="NotesDetail" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="Notes" FontSize="{StaticResource TileLabel}" />
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                </Grid>
 
                 <!-- Mail above a short Settings tile -->
                 <Grid Grid.Row="1" Grid.Column="4" RowSpacing="12">
@@ -265,16 +283,28 @@
             </Button>
         </Grid>
 
-        <!-- Chat with the assistant -->
-        <Grid x:Name="ChatPage" Grid.Row="1" Visibility="Collapsed" MaxWidth="1000" Padding="24,4,24,20">
+        <!-- Chat with the assistant: docked on the right, beside whatever page is open -->
+        <Grid x:Name="ChatPage" Grid.Row="1" Visibility="Collapsed" HorizontalAlignment="Right" Width="460" Padding="16,4,16,16"
+              Background="{StaticResource PanelBackground}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1,0,0,0">
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-            <ScrollViewer x:Name="ChatScroll">
+            <Grid>
+                <TextBlock Text="SideCar" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="4">
+                    <Button Content="New chat" Click="NewChat_Click" />
+                    <Button Click="ChatClose_Click" ToolTipService.ToolTip="Close the chat" AutomationProperties.Name="Close the chat"
+                            Background="Transparent" BorderThickness="0">
+                        <FontIcon Glyph="&#xE711;" FontSize="14" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+            <ScrollViewer x:Name="ChatScroll" Grid.Row="1">
                 <StackPanel x:Name="ChatList" Spacing="10" Padding="0,8" />
             </ScrollViewer>
-            <Grid Grid.Row="1" ColumnSpacing="8" RowSpacing="6" Margin="0,12,0,0">
+            <Grid Grid.Row="2" ColumnSpacing="8" RowSpacing="6" Margin="0,12,0,0">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
@@ -296,8 +326,7 @@
                         ToolTipService.ToolTip="Talk (replies are spoken)" AutomationProperties.Name="Talk">
                     <FontIcon x:Name="MicIcon" Glyph="&#xE720;" FontSize="16" />
                 </Button>
-                <Button x:Name="SendButton" Grid.Row="1" Grid.Column="2" Content="Send" Click="Send_Click" Style="{StaticResource AccentButtonStyle}" VerticalAlignment="Bottom" MinWidth="80" />
-                <Button Grid.Row="1" Grid.Column="3" Content="New chat" Click="NewChat_Click" VerticalAlignment="Bottom" />
+                <Button x:Name="SendButton" Grid.Row="1" Grid.Column="2" Content="Send" Click="Send_Click" Style="{StaticResource AccentButtonStyle}" VerticalAlignment="Bottom" MinWidth="70" />
             </Grid>
         </Grid>
 

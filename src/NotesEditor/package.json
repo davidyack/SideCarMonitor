@@ -1,0 +1,14 @@
+{
+  "name": "sidecar-notes-editor",
+  "private": true,
+  "description": "The Notes editor shared by the desk app (WebView2) and the phone app (WebView): Milkdown Crepe, built into one offline HTML file.",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@milkdown/crepe": "7.23.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

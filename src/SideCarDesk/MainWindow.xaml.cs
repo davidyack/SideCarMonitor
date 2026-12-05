@@ -26,8 +26,9 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<string, DeskPage> _pages = [];
     private DeskPage? _current;
 
-    /// <summary>The page showing: "" for home, "Chat", or a tile's name.</summary>
+    /// <summary>The page showing: "" for home, or a tile's name.</summary>
     private string _page = "";
+    private bool _chatOpen;
 
     // Chat: one assistant bubble per turn, like the phone; "message" replaces the streamed text.
     private ChatConnection? _chat;
@@ -50,7 +51,7 @@ public sealed partial class MainWindow : Window
         _clockTimer.Start();
         ShowClock();
         _player.Changed += () => DispatcherQueue.TryEnqueue(ShowPlayer);
-        Activated += async (_, e) => { if (e.WindowActivationState != WindowActivationState.Deactivated && _page != "Chat") await RefreshAsync(); };
+        Activated += async (_, e) => { if (e.WindowActivationState != WindowActivationState.Deactivated && !_chatOpen) await RefreshAsync(); };
         Closed += async (_, _) => { _alerts?.Unregister(); _player.Dispose(); if (_chat is not null) await _chat.DisposeAsync(); _client?.Dispose(); };
 
         if (PairingStore.Load() is { } pairing) StartWith(pairing);
@@ -62,7 +63,8 @@ public sealed partial class MainWindow : Window
     private void ShowPairing()
     {
         PairingPage.Visibility = Visibility.Visible;
-        HomePage.Visibility = PageHost.Visibility = ChatPage.Visibility = ChatFab.Visibility = Visibility.Collapsed;
+        ShowChat(false);
+        HomePage.Visibility = PageHost.Visibility = ChatFab.Visibility = Visibility.Collapsed;
         BackButton.Visibility = RefreshButton.Visibility = Visibility.Collapsed;
         PageTitle.Text = "SideCar";
         SetLinkLine("Not paired", "MutedText");
@@ -144,7 +146,7 @@ public sealed partial class MainWindow : Window
         {
             case Link.Home: SetLinkLine("Connected · home", "OkBrush"); break;
             case Link.Tailscale: SetLinkLine("Connected · Tailscale", "OkBrush"); break;
-            case Link.Offline: SetLinkLine(_lastGood is { } at ? $"Kiosk out of reach · showing saved data from {at:h:mm tt}" : "Kiosk out of reach · showing saved data", "AlertBrush"); break;
+            case Link.Offline: SetLinkLine(ReadCache.OfflineLine(_lastGood ?? ReadCache.NewestAt()), "AlertBrush"); break;
         }
         if (_client.Outbox.Count is var waiting and > 0) LinkText.Text += $" · {waiting} waiting to send";
     }
@@ -170,6 +172,7 @@ public sealed partial class MainWindow : Window
             "LinkedIn" => new LinkedInPage(_desk),
             "X" => new XPage(_desk),
             "Ideas" => new IdeasPage(_desk),
+            "Notes" => new NotesPage(_desk),
             "Calendar" => new CalendarPage(_desk),
             "House" => new HousePage(_desk),
             "Cameras" => new CamerasPage(_desk),
@@ -181,21 +184,20 @@ public sealed partial class MainWindow : Window
         return page;
     }
 
-    /// <summary>Shows home (""), the chat ("Chat"), or a tile's page.</summary>
+    /// <summary>Shows home (""), or a tile's page; "Chat" opens the chat beside the page.</summary>
     private void Show(string page)
     {
-        var next = page is "" or "Chat" ? null : PageFor(page);
-        if (page is not ("" or "Chat") && next is null) page = "";
+        if (page == "Chat") { ShowChat(true); return; }
+        var next = page == "" ? null : PageFor(page);
+        if (page != "" && next is null) page = "";
         if (_current is not null && _current != next) _current.Hidden();
         _current = next;
         _page = page;
         HomePage.Visibility = page == "" ? Visibility.Visible : Visibility.Collapsed;
-        ChatPage.Visibility = page == "Chat" ? Visibility.Visible : Visibility.Collapsed;
         PageHost.Visibility = next is not null ? Visibility.Visible : Visibility.Collapsed;
-        ChatFab.Visibility = page == "Chat" ? Visibility.Collapsed : Visibility.Visible;
+        ChatFab.Visibility = Visibility.Visible;
         BackButton.Visibility = page == "" ? Visibility.Collapsed : Visibility.Visible;
         PageTitle.Text = next?.Title ?? (page == "" ? "SideCar" : page);
-        if (page == "Chat") ChatInput.Focus(FocusState.Programmatic);
         if (next is not null)
         {
             PageHost.Content = next.View;
@@ -216,7 +218,19 @@ public sealed partial class MainWindow : Window
 
     private void Tile_Click(object sender, RoutedEventArgs e) => Show((string)((FrameworkElement)sender).Tag);
     private void Back_Click(object sender, RoutedEventArgs e) => Show("");
-    private void ChatFab_Click(object sender, RoutedEventArgs e) => Show("Chat");
+    private void ChatFab_Click(object sender, RoutedEventArgs e) => ShowChat(!_chatOpen);
+    private void ChatClose_Click(object sender, RoutedEventArgs e) => ShowChat(false);
+
+    /// <summary>The chat docks on the right; the page (or home) keeps working beside it.</summary>
+    private void ShowChat(bool open)
+    {
+        _chatOpen = open;
+        ChatPage.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        var side = new Thickness(0, 0, open ? ChatPage.Width : 0, 0);
+        HomePage.Margin = side;
+        PageHost.Margin = side;
+        if (open) ChatInput.Focus(FocusState.Programmatic);
+    }
 
     private async void Refresh_Click(object sender, RoutedEventArgs e)
     {
@@ -326,10 +340,23 @@ public sealed partial class MainWindow : Window
     private static DateTime? When(JsonNode? n, string key) => Str(n, key) is { } s && DateTime.TryParse(s, out var d) ? d : null;
     private static IEnumerable<JsonNode?> Arr(JsonNode? n, string key) => n?[key] as JsonArray ?? [];
 
+    // Notes are on this PC (until the kiosk keeps them): count them and show the last one edited.
+    private void DrawNotesTile()
+    {
+        try
+        {
+            var notes = NoteStore.AllNotes(new NoteStore().Tree()).Select(n => new FileInfo(n.Path)).ToList();
+            NotesValue.Text = notes.Count.ToString();
+            NotesDetail.Text = notes.MaxBy(f => f.LastWriteTimeUtc) is { } last ? Path.GetFileNameWithoutExtension(last.Name) : "No notes yet";
+        }
+        catch { NotesValue.Text = "--"; }
+    }
+
     // ---- Tiles (same values as the kiosk's) -----------------------------------------------------
 
     private void DrawTiles()
     {
+        DrawNotesTile();
         // Weather: "28° Night · 1 mph SSE" → value + detail, and the look-ahead line.
         if (Str(_status, "weatherSummary") is { Length: > 0 } wx)
         {
@@ -734,7 +761,7 @@ public sealed partial class MainWindow : Window
             CornerRadius = new CornerRadius(10),
             MaxWidth = 760,
             HorizontalAlignment = fromUser ? HorizontalAlignment.Right : HorizontalAlignment.Left,
-            Background = (Brush)Application.Current.Resources[fromUser ? "UserBubble" : "PanelBackground"],
+            Background = (Brush)Application.Current.Resources[fromUser ? "UserBubble" : "DeskBackground"],
         });
         ScrollChatToEnd();
         return (body, tools);

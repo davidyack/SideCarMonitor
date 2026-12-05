@@ -28,6 +28,24 @@ public static class ReadCache
         }
     }
 
+    /// <summary>When the kiosk last answered (the newest saved copy), or null if nothing is saved.</summary>
+    public static DateTime? NewestAt()
+    {
+        lock (Gate)
+            return Directory.Exists(Folder) ? new DirectoryInfo(Folder).GetFiles("*.json").Select(f => (DateTime?)f.LastWriteTime).Max() : null;
+    }
+
+    /// <summary>"Kiosk offline · 72 hours old" (minutes under an hour, days from 4 days).</summary>
+    public static string OfflineLine(DateTime? savedAt)
+    {
+        if (savedAt is not { } at) return "Kiosk offline · nothing saved yet";
+        var age = DateTime.Now - at;
+        var old = age.TotalMinutes < 60 ? $"{Math.Max(1, (int)age.TotalMinutes)} min old"
+            : age.TotalHours < 96 ? $"{(int)age.TotalHours} {((int)age.TotalHours == 1 ? "hour" : "hours")} old"
+            : $"{(int)age.TotalDays} days old";
+        return $"Kiosk offline · {old}";
+    }
+
     public static void Put(string path, string text)
     {
         lock (Gate)

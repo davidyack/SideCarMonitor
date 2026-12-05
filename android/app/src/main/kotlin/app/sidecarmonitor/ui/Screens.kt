@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Close
@@ -82,7 +83,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
-enum class Screen { Home, Cameras, Weather, Activity, Tasks, Week, House, LinkedIn, X, Day, Ideas, Mail, Car, Settings }
+enum class Screen { Home, Cameras, Weather, Activity, Tasks, Week, House, LinkedIn, X, Day, Ideas, Mail, Car, Notes, Settings }
 
 private fun JsonObject?.str(key: String): String? =
     this?.get(key)?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }?.takeIf { it != "null" }
@@ -211,12 +212,25 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
             icon = androidx.compose.material.icons.Icons.Filled.Lightbulb, value = (ideas?.ideas?.count { it.status == "new" } ?: 0).toString(),
             detail = ideas?.ideas?.firstOrNull()?.title ?: "Reading your feeds", label = "Ideas")
     }
+    // Notes are on this device (until the kiosk keeps them): how many, and the last one edited.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val notes = remember(state.connected, now.minute) { runCatching { app.sidecarmonitor.data.NoteStore(context).let { it.allNotes() } }.getOrDefault(emptyList()) }
+    val notesTile: @Composable (Modifier) -> Unit = { m ->
+        Tile(Color(0xFF6A00FF), m, onClick = { onOpen(Screen.Notes) },
+            icon = Icons.Filled.EditNote, value = notes.size.toString(),
+            detail = notes.maxByOrNull { it.file.lastModified() }?.name ?: "No notes yet", label = "Notes")
+    }
     val banners: @Composable () -> Unit = {
         // Short outage: say the data is a saved copy (and from when), instead of going blank.
         val savedAt by app.sidecarmonitor.data.OfflineCache.staleSince.collectAsState()
         savedAt?.let { at ->
-            val time = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("h:mm a"))
-            Text("Kiosk out of reach · showing saved data from $time", Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(12.dp),
+            val minutes = remember(at, now.minute) { ((System.currentTimeMillis() - at) / 60_000).coerceAtLeast(1) }
+            val old = when {
+                minutes < 60 -> "$minutes min old"
+                minutes < 96 * 60 -> "${minutes / 60} ${if (minutes / 60 == 1L) "hour" else "hours"} old"
+                else -> "${minutes / 1440} days old"
+            }
+            Text("Kiosk offline · $old", Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(12.dp),
                 fontSize = 14.sp, color = SideCarColors.Amber)
         }
         OutboxBanner(state.outbox, onRetry = vm::flushOutbox, onApprove = vm::approveOutbox, onDiscard = vm::discardOutbox)
@@ -230,13 +244,13 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
         val rows: List<List<Pair<Float, @Composable (Modifier) -> Unit>>> = if (config.screenWidthDp > config.screenHeightDp) listOf(
             listOf(1.4f to clockTile, 1f to weatherTile, 1.4f to camerasTile, 1f to houseTile),
             listOf(1.4f to todoTile, 1f to activityTile, 1f to linkedInTile, 1f to xTile),
-            listOfNotNull(mailTile?.let { 1f to it }, ideasTile?.let { 1f to it }, 1f to carTile, 0.7f to settingsTile),
+            listOfNotNull(mailTile?.let { 1f to it }, ideasTile?.let { 1f to it }, 1f to notesTile, 1f to carTile, 0.7f to settingsTile),
         ) else listOf(
             listOf(1.2f to clockTile, 1f to weatherTile),
             listOf(1.4f to camerasTile, 1f to houseTile),
             listOf(1.4f to todoTile, 1f to activityTile),
             listOf(1f to linkedInTile, 1f to xTile, 1f to carTile),
-            listOfNotNull(mailTile?.let { 1f to it }, ideasTile?.let { 1f to it }, 0.7f to settingsTile),
+            listOfNotNull(mailTile?.let { 1f to it }, ideasTile?.let { 1f to it }, 1f to notesTile, 0.7f to settingsTile),
         )
         Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.heightIn(max = 360.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),
@@ -273,6 +287,7 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             mailTile?.invoke(Modifier.weight(1f).height(110.dp))
             ideasTile?.invoke(Modifier.weight(1f).height(110.dp))
+            notesTile(Modifier.weight(1f).height(110.dp))
         }
     }
 }

@@ -23,4 +23,9 @@
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="11.0.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The Notes editor, built by src/NotesEditor (npm run build). -->
+    <Content Include="Assets\notes-editor.html" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

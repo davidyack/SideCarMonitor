@@ -6,14 +6,20 @@ using static SideCarDesk.Pages.Ui;
 namespace SideCarDesk.Pages;
 
 /// <summary>
-/// LinkedIn as read and sorted by the kiosk (like the phone's screen): Signal / Noise / Digest / Sources / Ideas,
-/// Noise / Not noise on each post (that's how it learns), people's profiles, Run now, and the briefing.
+/// LinkedIn as read and sorted by the kiosk, in the Fluent layout shared with X and the phone: the top card says what's
+/// worth your attention (the digest's topics) with Play briefing as the main action; posts lead with what was said and
+/// show their actions on hover (Not useful / Useful is how it learns); a side card shows how clean the feed is and
+/// who to mute. Tabs: Signal, Noise, Digest, Sources, Ideas.
 /// </summary>
 public sealed class LinkedInPage : DeskPage
 {
-    private readonly StackPanel _header = new() { Spacing = 10 };
-    private readonly StackPanel _list = new() { Spacing = 10 };
+    private readonly ContentControl _hero = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    private readonly ContentControl _tabs = new();
+    private readonly StackPanel _list = new() { Spacing = 12 };
+    private readonly StackPanel _rail = new() { Spacing = 16 };
+    private readonly Grid _columns = new() { ColumnSpacing = 32, RowSpacing = 24 };
     private readonly FeedParts.NowDiscussing _now;
+    private readonly FeedParts.Hero _top = new();
     private ScrollViewer _scroll = null!;
     private readonly IdeasList _ideas;
     private readonly FeedParts.Poller _poll;
@@ -29,10 +35,30 @@ public sealed class LinkedInPage : DeskPage
 
     public override string Title => "LinkedIn";
 
-    protected override UIElement Build() => _scroll = new ScrollViewer
+    protected override UIElement Build()
     {
-        Content = new StackPanel { Margin = new Thickness(24, 8, 24, 24), MaxWidth = 1100, Spacing = 12, Children = { _header, _now.View, _list } },
-    };
+        _columns.ColumnDefinitions.Add(new ColumnDefinition());
+        _columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(320) });
+        _columns.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _columns.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _columns.Children.Add(new StackPanel { Spacing = 16, Children = { _tabs, _now.View, _list } });
+        _columns.Children.Add(_rail);
+        Grid.SetColumn(_rail, 1);
+        _scroll = new ScrollViewer
+        {
+            Background = Fluent.Page,
+            Content = new StackPanel { Margin = new Thickness(40, 16, 40, 56), MaxWidth = 1200, Spacing = 24, Children = { _hero, _columns } },
+        };
+        // Narrow window: the side card moves under the posts.
+        _scroll.SizeChanged += (_, e) =>
+        {
+            var wide = e.NewSize.Width >= 1000;
+            _columns.ColumnDefinitions[1].Width = wide ? new GridLength(320) : new GridLength(0);
+            Grid.SetColumn(_rail, wide ? 1 : 0);
+            Grid.SetRow(_rail, wide ? 0 : 1);
+        };
+        return _scroll;
+    }
 
     public override async Task LoadAsync()
     {
@@ -45,44 +71,25 @@ public sealed class LinkedInPage : DeskPage
 
     public override void Hidden() { _poll.Stop(); _now.Stop(); }
 
+    private async Task UpdateAsync()
+    {
+        if ((await Desk.Send("/api/linkedin/run", null, "Update", "Reading your LinkedIn feed…")).Accepted) { await LoadAsync(); _poll.Update(true, TimeSpan.FromSeconds(20)); }
+    }
+
     private void DrawHeader()
     {
-        _header.Children.Clear();
         var i = _info;
-        if (!Flag(i, "available")) { _header.Children.Add(Muted("LinkedIn isn't set up on the kiosk.")); return; }
+        var running = Flag(i, "running");
+        _hero.Content = _top.Build(Desk, "linkedin", "LinkedIn", i?["podcast"],
+            !Flag(i, "available") ? "LinkedIn isn't set up on the kiosk" : Flag(i, "needsAttention") ? "LinkedIn needs a sign-in on the kiosk" : null,
+            running, When(i, "lastRun"), Str(i, "lastRunResult") ?? "", FeedParts.DigestTopics(Str(i, "digest")), LoadAsync, UpdateAsync, "Next read tomorrow around 7:00 AM");
 
-        var status = Flag(i, "needsAttention") ? "LinkedIn needs a sign-in on the kiosk"
-            : Flag(i, "running") ? "Reading your feed…"
-            : Str(i, "lastRunResult") is { Length: > 0 } r ? r : "Not read yet: Run now";
-        var top = new Grid { ColumnSpacing = 12 };
-        top.ColumnDefinitions.Add(new ColumnDefinition());
-        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var lines = Stack(2,
-            new TextBlock { Text = status, TextWrapping = TextWrapping.Wrap, Foreground = Res(Flag(i, "needsAttention") ? "AlertBrush" : "AccentText") },
-            Muted(When(i, "lastRun") is { } at ? $"Last read {at:ddd h:mm tt}" : "", 13));
-        if (Str(i, "health") is { Length: > 0 } health) lines.Children.Add(Muted(health, 13));
-        top.Children.Add(lines);
-        var run = Btn(Flag(i, "running") ? "Reading…" : "Run now", async () =>
-        {
-            if ((await Desk.Send("/api/linkedin/run", null, "Run now", "Reading your LinkedIn feed…")).Accepted) await LoadAsync();
-        }, glyph: "", background: "TileSky");
-        run.IsEnabled = !Flag(i, "running");
-        run.VerticalAlignment = VerticalAlignment.Top;
-        Grid.SetColumn(run, 1);
-        top.Children.Add(run);
-        _header.Children.Add(top);
-
-        _header.Children.Add(FeedParts.Briefing(Desk, i?["podcast"], "linkedin", "LinkedIn", LoadAsync));
-
-        var signal = Arr(i, "signal").Count();
-        var noise = Arr(i, "noise").Count();
         var sources = Arr(i, "sources").Count(s => !Flag(s, "suppressed"));
-        var labels = new[] { $"Signal {signal}", $"Noise {noise}", "Digest", $"Sources {sources}", "Ideas" };
-        _header.Children.Add(Tabs(labels, labels.First(l => l.StartsWith(_tab)), async label =>
-        {
-            _tab = label.Split(' ')[0];
-            await DrawListAsync();
-        }));
+        _tabs.Content = Fluent.Segmented([("Signal", $"Signal {Arr(i, "signal").Count()}"), ("Noise", $"Noise {Arr(i, "noise").Count()}"), ("Digest", "Digest"),
+            ("Sources", $"Sources {sources}"), ("Ideas", "Ideas")], _tab, async key => { _tab = key; DrawHeader(); await DrawListAsync(); });
+
+        _rail.Children.Clear();
+        if (FeedParts.Health(Str(i, "health"), sources, async () => { _tab = "Sources"; DrawHeader(); await DrawListAsync(); }) is { } health) _rail.Children.Add(health);
     }
 
     private async Task DrawListAsync()
@@ -98,23 +105,18 @@ public sealed class LinkedInPage : DeskPage
                 return;
             case "Digest":
                 if (Str(i, "digest") is { Length: > 0 } digest)
-                {
-                    _list.Children.Add(Muted(When(i, "digestAt") is { } at ? $"Written {at:ddd h:mm tt}" : ""));
-                    _list.Children.Add(Card(Body(digest)));
-                }
-                else _list.Children.Add(Muted("No digest yet: it's written after each read."));
+                    _list.Children.Add(Fluent.FCard(Stack(10, Fluent.Small(When(i, "digestAt") is { } at ? $"Written {at:ddd h:mm tt}" : ""), Fluent.Body(digest, 16)), 24));
+                else _list.Children.Add(Fluent.Small("No digest yet: it's written after each read.", Fluent.Text2));
                 return;
             case "Sources":
-                _list.Children.Add(Muted("People whose posts are mostly noise (last 30 days). Suppressing someone keeps them out of Signal and every briefing; their posts still show under Noise."));
+                _list.Children.Add(Fluent.Small("People whose posts are mostly noise (last 30 days). Muting keeps them out of Signal and every briefing; their posts stay under Noise.", Fluent.Text2));
                 var any = false;
                 foreach (var s in Arr(i, "sources")) { _list.Children.Add(SourceCard(s)); any = true; }
-                if (!any) _list.Children.Add(Muted("No noisy sources yet."));
+                if (!any) _list.Children.Add(Fluent.Small("No noisy people yet.", Fluent.Text2));
                 return;
             default:
                 var posts = Arr(i, _tab == "Signal" ? "signal" : "noise").ToList();
-                if (_tab == "Signal" && Str(i, "digest") is { Length: > 0 } d)
-                    _list.Children.Add(Card(new TextBlock { Text = d, TextWrapping = TextWrapping.Wrap, Foreground = Res("AccentText"), MaxLines = 6, TextTrimming = TextTrimming.WordEllipsis }));
-                if (posts.Count == 0) _list.Children.Add(Muted(_tab == "Signal" ? "No signal right now." : "No noise right now."));
+                if (posts.Count == 0) _list.Children.Add(Fluent.Small(_tab == "Signal" ? "No signal right now." : "No noise right now.", Fluent.Text2));
                 foreach (var p in posts) _list.Children.Add(PostCard(p));
                 return;
         }
@@ -123,66 +125,50 @@ public sealed class LinkedInPage : DeskPage
     private Border PostCard(JsonNode? p)
     {
         var id = Str(p, "id") ?? "";
-        var panel = new StackPanel { Spacing = 4 };
-
-        var who = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var author = Str(p, "author") ?? "";
-        if (Str(p, "authorUrl") is { Length: > 0 } url)
-        {
-            var b = new HyperlinkButton { Content = author, Padding = new Thickness(0), FontSize = 16 };
-            b.Click += async (_, _) => await ShowPersonAsync(url, author);
-            who.Children.Add(b);
-        }
-        else who.Children.Add(Heading(author, 16));
-        if (Flag(p, "promoted")) who.Children.Add(new TextBlock { Text = "Promoted", FontSize = 12, Foreground = Res("WarnBrush"), VerticalAlignment = VerticalAlignment.Center });
-        panel.Children.Add(who);
-
-        var meta = string.Join(" · ", new[] { Str(p, "headline"), Str(p, "age"), Str(p, "context") }.Where(s => !string.IsNullOrWhiteSpace(s)));
-        if (meta.Length > 0) panel.Children.Add(new TextBlock { Text = meta, FontSize = 12, Foreground = Res("MutedText"), TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis });
-        panel.Children.Add(FeedParts.PostText(Str(p, "text") ?? ""));
-
-        var yours = Str(p, "yours");
         var signal = Flag(p, "signal");
-        var label = yours is null ? $"score {Dbl(p, "score"):0.00}" : $"you marked it {(yours == "signal" ? "Not noise" : "Noise")}";
-        var actions = new List<UIElement>
+        var tags = new List<Border>();
+        if (Flag(p, "promoted")) tags.Add(Fluent.Tag("Promoted", Fluent.Caution, Fluent.Hex(0x1AFCE100)));
+        if (Str(p, "context") is { Length: > 0 } context) tags.Add(Fluent.Tag(context));
+        if (Str(p, "yours") is { } yours) tags.Add(Fluent.Tag(yours == "signal" ? "You marked it useful" : "You marked it noise"));
+
+        var actions = new List<Button>
         {
-            Btn(signal ? "Noise" : "Not noise", async () =>
+            Fluent.Quiet(signal ? "Not useful" : "Useful", async () =>
             {
-                if ((await Desk.Send("/api/linkedin/label", new JsonObject { ["id"] = id, ["signal"] = !signal }, signal ? "Noise" : "Not noise")).Accepted) await LoadAsync();
-            }, glyph: signal ? "" : "", background: signal ? "TileSteel" : "TileEmerald"),
+                if ((await Desk.Send("/api/linkedin/label", new JsonObject { ["id"] = id, ["signal"] = !signal }, signal ? "Not useful" : "Useful")).Accepted) await LoadAsync();
+            }, signal ? "" : ""),
         };
-        if (Str(p, "link") is { Length: > 0 } link) actions.Add(Btn("Open", () => Desk.OpenUrl(link), glyph: ""));
-        actions.Add(new TextBlock { Text = label, FontSize = 12, Foreground = Res("MutedText"), VerticalAlignment = VerticalAlignment.Center });
-        panel.Children.Add(Actions(actions.ToArray()));
-        return Card(panel);
+        if (Str(p, "authorUrl") is { Length: > 0 } url) actions.Add(Fluent.Quiet("See profile", async () => await ShowPersonAsync(url, author), ""));
+        if (Str(p, "link") is { Length: > 0 } link) actions.Add(Fluent.Quiet("Open on LinkedIn", () => Desk.OpenUrl(link), ""));
+
+        var meta = string.Join(" · ", new[] { Str(p, "age"), Str(p, "headline") }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        return FeedParts.Post(tags, Str(p, "text") ?? "", author, meta, actions);
     }
 
     private Border SourceCard(JsonNode? s)
     {
         var author = Str(s, "author") ?? "";
         var suppressed = Flag(s, "suppressed");
-        var grid = new Grid { ColumnSpacing = 12 };
+        var posts = Int(s, "posts");
+        var grid = new Grid { ColumnSpacing = 14 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var posts = Int(s, "posts");
+        grid.Children.Add(Fluent.Avatar(author, 36));
         var info = Stack(2,
-            Heading(author + (suppressed ? "  ·  suppressed" : ""), 16),
-            Muted(Str(s, "headline") ?? "", 12),
-            new TextBlock
-            {
-                Text = posts == 0 ? "No posts lately" : $"{Int(s, "signal")} of {posts} posts were signal" + (Int(s, "ads") > 0 ? $" · {Int(s, "ads")} ads" : ""),
-                FontSize = 13, Foreground = Res(Int(s, "signal") == 0 ? "AlertBrush" : "AccentText"),
-            });
+            new TextBlock { Text = author, FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Fluent.Text },
+            Fluent.Small(suppressed ? "Muted" : posts == 0 ? "No posts lately" : $"{Int(s, "signal")} of {posts} posts were signal" + (Int(s, "ads") > 0 ? $" · {Int(s, "ads")} ads" : ""), Fluent.Text2));
+        Grid.SetColumn(info, 1);
         grid.Children.Add(info);
-        var b = Btn(suppressed ? "Unsuppress" : "Suppress", async () =>
+        var b = Fluent.Secondary(suppressed ? "Unmute" : "Mute", async () =>
         {
-            if ((await Desk.Send("/api/linkedin/suppress", new JsonObject { ["author"] = author, ["suppressed"] = !suppressed }, suppressed ? "Unsuppress" : "Suppress")).Accepted)
+            if ((await Desk.Send("/api/linkedin/suppress", new JsonObject { ["author"] = author, ["suppressed"] = !suppressed }, suppressed ? "Unmute" : "Mute")).Accepted)
                 await LoadAsync();
-        }, background: suppressed ? "TileEmerald" : "TileCrimson");
-        b.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(b, 1);
+        });
+        Grid.SetColumn(b, 2);
         grid.Children.Add(b);
-        return Card(grid);
+        return Fluent.FCard(grid, 16);
     }
 
     /// <summary>A person's profile: who they are (summarized by the assistant on the kiosk) and their recent posts.</summary>
