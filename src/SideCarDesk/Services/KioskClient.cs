@@ -171,6 +171,20 @@ public sealed class KioskClient : IDisposable
         return bytes;
     }
 
+    /// <summary>
+    /// A request whose answer must be live (no read cache, no outbox), for note sync. Returns the status and
+    /// JSON body; throws <see cref="KioskOfflineException"/> when the kiosk can't be reached.
+    /// </summary>
+    public async Task<(int Status, JsonNode? Body)> SendLiveAsync(HttpMethod method, string path, Func<HttpContent>? content = null, CancellationToken ct = default)
+    {
+        using var r = await SendCoreAsync(b => new HttpRequestMessage(method, b + path) { Content = content?.Invoke() }, ct);
+        if (r.StatusCode == HttpStatusCode.Unauthorized) throw new UnauthorizedAccessException("The kiosk no longer accepts this pairing (it was reset).");
+        var text = await r.Content.ReadAsStringAsync(ct);
+        JsonNode? node = null;
+        try { node = text.Length > 0 ? JsonNode.Parse(text) : null; } catch (JsonException) { }
+        return ((int)r.StatusCode, node);
+    }
+
     // ---- Writes: sent once (Idempotency-Key), queued in the outbox when the kiosk is out of reach ----
 
     public Outbox Outbox { get; } = new();

@@ -202,7 +202,7 @@ public sealed class Gateway : IAsyncDisposable
                 return Results.Json(new
                 {
                     available = true,
-                    folders = folders.Select(f => new { path = f.Path, @private = f.Private }),
+                    folders = folders.Select(f => new { path = f.Path, @private = f.Private, own = f.Private && s.OwnPrivateFlag(f.Path) }),
                     notes = notes.Select(NoteJson),
                 });
             });
@@ -223,7 +223,7 @@ public sealed class Gateway : IAsyncDisposable
             Results.Json(new { note = NoteJson(s.Create(S(b, "folder"), Opt(b, "title") ?? "Untitled", S(b, "body"), Opt(b, "id"), Opt(b, "created"))) })));
         app.MapPost("/api/notes/{id}/save", (string id, JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
             s.Save(id, S(b, "body"), Opt(b, "baseVersion"), Opt(b, "device")) is { } r
-                ? Results.Json(new { note = NoteJson(r.Note), conflict = r.Conflict, conflictCopy = r.ConflictCopy is { } c ? NoteJson(c) : null })
+                ? Results.Json(new { note = NoteJson(r.Note), merged = r.Merged, conflicts = r.Conflicts, conflict = r.Conflict, conflictCopy = r.ConflictCopy is { } c ? NoteJson(c) : null })
                 : Results.NotFound()));
         app.MapPost("/api/notes/{id}/rename", (string id, JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
             s.Rename(id, S(b, "title")) is { } n ? Results.Json(new { note = NoteJson(n) }) : Results.NotFound()));
@@ -243,14 +243,18 @@ public sealed class Gateway : IAsyncDisposable
                 ? Results.Json(new { link }) : Results.NotFound());
         });
 
+        // { parent, name } makes a new folder (a unique name); { path, ensure: true } makes sure that folder exists.
         app.MapPost("/api/notes/folder/new", (JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
-            Results.Json(new { path = s.NewFolder(S(b, "parent"), Opt(b, "name") ?? "New folder") })));
+            Results.Json(new
+            {
+                path = b["ensure"]?.GetValue<bool>() == true ? s.EnsureFolder(S(b, "path")) : s.NewFolder(S(b, "parent"), Opt(b, "name") ?? "New folder"),
+            })));
         app.MapPost("/api/notes/folder/rename", (JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
             Results.Json(new { path = s.RenameFolder(S(b, "path"), S(b, "name")) })));
         app.MapPost("/api/notes/folder/move", (JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
             Results.Json(new { path = s.MoveFolder(S(b, "path"), S(b, "into")) })));
         app.MapPost("/api/notes/folder/delete", (JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
-        { s.DeleteFolder(S(b, "path")); return Results.Ok(new { ok = true }); }));
+            Results.Json(new { ok = true, deleted = s.DeleteFolder(S(b, "path"), b["onlyIfEmpty"]?.GetValue<bool>() == true) })));
         app.MapPost("/api/notes/folder/private", (JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
         { s.SetPrivate(S(b, "path"), b["private"]?.GetValue<bool>() ?? true); return Results.Ok(new { ok = true }); }));
     }

@@ -26,22 +26,37 @@ public sealed class NoteFile
     public required string Body { get; set; }
     /// <summary>The file's write time when we last read or wrote it (to notice edits made outside the app).</summary>
     public DateTime WrittenUtc { get; set; }
+    /// <summary>The file had no id yet (made outside the app); <see cref="Id"/> is new and not on disk until saved.</summary>
+    public bool IdIsNew { get; init; }
 }
 
 /// <summary>
-/// Notes as plain Markdown files in real folders (any depth) under <see cref="Root"/>, so they also open in any
-/// editor. Each note starts with a short header (id, created) that keeps its identity through renames and moves,
-/// for syncing with the kiosk later. A folder is private when it (or a folder above it) has
-/// <c>.folder.json</c> with <c>"private": true</c>; the assistant won't see private notes. Deleted items go to
-/// <c>.trash</c>; pasted images go in an <c>assets</c> folder next to the note.
+/// The desk's working copy of the notes: plain Markdown files in real folders (any depth) under <see cref="Root"/>
+/// (%LOCALAPPDATA%\SideCarDesk\notes). The master copy is on the kiosk; <see cref="NoteSync"/> keeps the two in step.
+/// Each note starts with a short header (id, created) that keeps its identity through renames and moves.
+/// A folder is private when it (or a folder above it) has <c>.folder.json</c> with <c>"private": true</c>; the
+/// assistant won't see private notes. Deleted items go to <c>.trash</c>; pasted images go in an <c>assets</c>
+/// folder next to the note.
 /// </summary>
 public sealed class NoteStore
 {
     public const string Trash = ".trash", Assets = "assets", FolderMeta = ".folder.json";
 
-    public string Root { get; } = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "SideCar Notes");
+    public static string DefaultRoot { get; } = System.IO.Path.Combine(PairingStore.Folder, "notes");
 
-    public NoteStore() => Directory.CreateDirectory(Root);
+    /// <summary>Where notes were kept before they synced with the kiosk (copied in once, then left alone).</summary>
+    public static string OldRoot { get; } = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "SideCar Notes");
+
+    public string Root { get; }
+
+    public NoteStore(string? root = null)
+    {
+        Root = root ?? DefaultRoot;
+        Directory.CreateDirectory(Root);
+    }
+
+    /// <summary>The same hash the kiosk uses as a note's version (first 16 hex of SHA-256 of the file).</summary>
+    public static string Hash(byte[] data) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data))[..16].ToLowerInvariant();
 
     /// <summary>The whole tree: folders first, then notes, each by name.</summary>
     public NoteItem Tree() => ReadFolder(Root, false);
@@ -113,7 +128,7 @@ public sealed class NoteStore
             body = text[m.Length..];
         }
         var id = header.FirstOrDefault(h => h.Key == "id").Value;
-        var note = new NoteFile { Path = path, Id = id ?? NewId(), Header = header, Body = body, WrittenUtc = File.GetLastWriteTimeUtc(path) };
+        var note = new NoteFile { Path = path, Id = id ?? NewId(), Header = header, Body = body, WrittenUtc = File.GetLastWriteTimeUtc(path), IdIsNew = id is null };
         if (id is null) // a file made outside the app: give it an identity
         {
             header.Insert(0, new("id", note.Id));

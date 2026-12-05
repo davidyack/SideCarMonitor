@@ -13,6 +13,8 @@ public sealed class Desk(KioskClient client, AudioPlayer player, DispatcherQueue
     public KioskClient Client { get; } = client;
     public AudioPlayer Player { get; } = player;
     public DispatcherQueue Ui { get; } = ui;
+    /// <summary>The notes working copy and its sync with the kiosk (runs while the app is open).</summary>
+    public NoteSync? Notes { get; set; }
 
     /// <summary>A short message at the top of the window (errors stay until closed).</summary>
     public void Say(string text, bool error = false) => say(text, error);

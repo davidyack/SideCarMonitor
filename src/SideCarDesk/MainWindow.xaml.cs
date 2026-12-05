@@ -13,6 +13,7 @@ namespace SideCarDesk;
 public sealed partial class MainWindow : Window
 {
     private KioskClient? _client;
+    private NoteSync? _notes;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _refreshTimer;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _clockTimer;
     private bool _loading;
@@ -104,6 +105,8 @@ public sealed partial class MainWindow : Window
     {
         _refreshTimer.Stop();
         if (_chat is not null) { await _chat.DisposeAsync(); _chat = null; }
+        _notes?.Dispose();
+        _notes = null;
         _client?.Dispose();
         _client = null;
         PairingStore.Clear();
@@ -113,7 +116,7 @@ public sealed partial class MainWindow : Window
     private void StartWith(Pairing pairing)
     {
         _client = new KioskClient(pairing);
-        _client.LinkChanged += () => DispatcherQueue.TryEnqueue(() => { ShowLink(); if (_client?.Link is Link.Home or Link.Tailscale) _ = _client.FlushOutboxAsync(); });
+        _client.LinkChanged += () => DispatcherQueue.TryEnqueue(() => { ShowLink(); if (_client?.Link is Link.Home or Link.Tailscale) { _ = _client.FlushOutboxAsync(); _notes?.SyncSoon(); } });
         _client.Outbox.Changed += () => DispatcherQueue.TryEnqueue(ShowLink);
         _client.Sent += (item, r) => DispatcherQueue.TryEnqueue(() =>
         {
@@ -122,6 +125,9 @@ public sealed partial class MainWindow : Window
         });
         _pages.Clear();
         _desk = new Desk(_client, _player, DispatcherQueue, () => Content.XamlRoot, Say, Show);
+        _notes?.Dispose();
+        try { _notes = new NoteSync(_client); _desk.Notes = _notes; }
+        catch (Exception ex) { Say($"Notes: couldn't start syncing ({ex.Message})", true); }
         PairingPage.Visibility = Visibility.Collapsed;
         RefreshButton.Visibility = Visibility.Visible;
         Show("");

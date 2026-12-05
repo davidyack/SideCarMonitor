@@ -12,14 +12,17 @@ namespace SideCarDesk.Pages;
 
 /// <summary>
 /// The Notes tile: folders and notes on the left, the open note on the right in the Notion-style editor
-/// (Milkdown Crepe, <c>Assets/notes-editor.html</c>, shared with the phone) hosted in WebView2. Notes are local
-/// Markdown files (<see cref="NoteStore"/>); edits save as you type, and edits made outside the app show up.
+/// (Milkdown Crepe, <c>Assets/notes-editor.html</c>, shared with the phone) hosted in WebView2. Notes are a local
+/// working copy of Markdown files (<see cref="NoteStore"/>) that <see cref="NoteSync"/> keeps in step with the
+/// kiosk's master copy; edits save as you type, and changes from the kiosk (or other devices) show up.
 /// </summary>
 public sealed class NotesPage(Desk desk) : DeskPage(desk)
 {
     private const string EditorHost = "editor.sidecar", NotesHost = "notes.sidecar";
 
-    private readonly NoteStore _store = new();
+    private readonly NoteStore _store = desk.Notes?.Store ?? new NoteStore();
+    private readonly TextBlock _sync = Muted("", 12);
+    private bool _hooked;
     private readonly TreeView _tree = new() { SelectionMode = TreeViewSelectionMode.Single, CanDragItems = true, AllowDrop = true, CanReorderItems = true };
     private readonly TextBox _search = new() { PlaceholderText = "Search notes" };
     private readonly TextBox _title = new() { FontSize = 28, BorderThickness = new Thickness(0), Background = null, PlaceholderText = "Untitled", Padding = new Thickness(88, 16, 24, 4) };
@@ -56,6 +59,7 @@ public sealed class NotesPage(Desk desk) : DeskPage(desk)
         left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         left.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         // The ‹ button folds the panel away for a wide editor; › at the editor's top left brings it back.
         var top = new Grid();
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -71,6 +75,9 @@ public sealed class NotesPage(Desk desk) : DeskPage(desk)
         var treeScroll = new ScrollViewer { Content = _tree };
         Grid.SetRow(treeScroll, 2);
         left.Children.Add(treeScroll);
+        _sync.TextWrapping = TextWrapping.Wrap;
+        Grid.SetRow(_sync, 3);
+        left.Children.Add(_sync);
 
         _editorPane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _editorPane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -115,6 +122,8 @@ public sealed class NotesPage(Desk desk) : DeskPage(desk)
     public override Task LoadAsync()
     {
         if (!_drawn) { Draw(); Watch(); _drawn = true; }
+        HookSync();
+        _ = Desk.Notes?.SyncAsync();
         return Task.CompletedTask;
     }
 
@@ -282,7 +291,7 @@ public sealed class NotesPage(Desk desk) : DeskPage(desk)
     private async Task DeleteAsync(NoteItem item)
     {
         var what = item.IsFolder ? $"the folder \"{item.Name}\" and everything in it" : $"\"{item.Name}\"";
-        if (!await Desk.ConfirmAsync("Delete", $"Move {what} to the trash? (It's kept in SideCar Notes\\{NoteStore.Trash}.)", "Delete")) return;
+        if (!await Desk.ConfirmAsync("Delete", $"Move {what} to the trash? (The kiosk keeps it in its notes {NoteStore.Trash} folder.)", "Delete")) return;
         var closing = _note is not null && (SamePath(_note.Path, item.Path) || _note.Path.StartsWith(item.Path + "\\", StringComparison.OrdinalIgnoreCase));
         if (closing) Close();
         if (Try(() => _store.Delete(item.Path, item.IsFolder))) Desk.Say($"Moved {item.Name} to the trash.");
@@ -430,6 +439,27 @@ public sealed class NotesPage(Desk desk) : DeskPage(desk)
     private void Post(JsonObject msg)
     {
         if (_editorReady) _web.CoreWebView2?.PostWebMessageAsJson(msg.ToJsonString());
+    }
+
+    // ---- Sync with the kiosk ----
+
+    private void HookSync()
+    {
+        if (_hooked || Desk.Notes is not { } sync) return;
+        _hooked = true;
+        _sync.Text = sync.Status;
+        sync.StatusChanged += () => Desk.Ui.TryEnqueue(() => _sync.Text = sync.Status);
+        sync.Changed += () => Desk.Ui.TryEnqueue(OutsideChange);
+        sync.Conflict += message => Desk.Ui.TryEnqueue(() => Desk.Say(message, error: true));
+        // Renamed or moved by a sync: keep the open note open at its new place.
+        sync.Moved += (from, to) => Desk.Ui.TryEnqueue(() =>
+        {
+            foreach (var n in _recent.Values.Where(n => SamePath(n.Path, from))) n.Path = to;
+            if (_note is null || !SamePath(_note.Path, from)) return;
+            _note.Path = to;
+            _title.Text = Path.GetFileNameWithoutExtension(to);
+            _status.Text = Folder(to);
+        });
     }
 
     // ---- Changes made outside the app (File Explorer, another editor) ----

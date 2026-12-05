@@ -22,15 +22,18 @@ namespace SideCarMonitor.Services;
 /// </summary>
 public sealed class NoteStore
 {
-    public const string Trash = ".trash", Assets = "assets", FolderMeta = ".folder.json";
+    public const string Trash = ".trash", Assets = "assets", FolderMeta = ".folder.json", History = ".history";
+    private const int HistoryKept = 50;
 
     public sealed record NoteInfo(string Id, string Path, string Folder, string Title, string Version,
         DateTime Modified, string? Created, bool Private, long Size);
 
     public sealed record NoteContent(NoteInfo Info, List<KeyValuePair<string, string>> Header, string Body);
 
-    /// <summary>The outcome of a save: saved over the note, or kept as a conflict copy.</summary>
-    public sealed record SaveResult(NoteInfo Note, bool Conflict, NoteInfo? ConflictCopy);
+    /// <summary>The outcome of a save: saved, merged with changes made since its base version (Conflicts = places
+    /// where both versions are kept in the note for you to pick), or, if that base version is unknown, kept as a
+    /// separate conflict copy.</summary>
+    public sealed record SaveResult(NoteInfo Note, bool Conflict, NoteInfo? ConflictCopy, bool Merged = false, int Conflicts = 0);
 
     private sealed record Cached(DateTime Mtime, long Size, string Id, string Version, string? Created);
 
@@ -118,16 +121,18 @@ public sealed class NoteStore
         {
             var raw = File.ReadAllBytes(path);
             var (header, body) = Parse(Encoding.UTF8.GetString(raw));
-            if (Get(header, "id") is null)
+            if (Get(header, "id") is not { } hid || !ValidId(hid)) // made outside the app, or an odd hand-typed id
             {
+                header.RemoveAll(h => h.Key == "id");
                 header.Insert(0, new("id", NewId()));
-                header.Insert(1, new("created", fi.CreationTimeUtc.ToString("o")));
+                if (Get(header, "created") is null) header.Insert(1, new("created", fi.CreationTimeUtc.ToString("o")));
                 Write(path, header, body);
                 fi.Refresh();
                 raw = File.ReadAllBytes(path);
             }
             c = new Cached(fi.LastWriteTimeUtc, fi.Length, Get(header, "id")!, Hash(raw), Get(header, "created"));
             _cache[path] = c;
+            KeepVersion(c.Id, c.Version, raw);
         }
         return new NoteInfo(c.Id, Rel(path), Rel(System.IO.Path.GetDirectoryName(path)!),
             System.IO.Path.GetFileNameWithoutExtension(path), c.Version, c.Mtime, c.Created, isPrivate, c.Size);
@@ -169,8 +174,13 @@ public sealed class NoteStore
         }
     }
 
-    /// <summary>Saves a note's body. If the note changed since <paramref name="baseVersion"/>, the new text goes into
-    /// a separate "Title (conflict from device)" note next to it, and the note itself is left as it is.</summary>
+    /// <summary>
+    /// Saves a note's body. If the note changed since <paramref name="baseVersion"/>, the two are merged
+    /// (<see cref="SideCarTasks.TextMerge"/>, using that version from <c>.history</c>): changes to different
+    /// paragraphs or words both stay, and only the same words changed two ways are kept side by side in the note.
+    /// If the base version isn't in the history (a first sync), the new text goes into a separate
+    /// "Title (conflict from device)" note and the note itself is left as it is.
+    /// </summary>
     public SaveResult? Save(string id, string body, string? baseVersion, string? device)
     {
         lock (_gate)
@@ -181,13 +191,23 @@ public sealed class NoteStore
             var current = Info(path, isPrivate);
             var c = ReadFile(path);
             if (c.Body == body) return new SaveResult(current, false, null);
+            var who = string.IsNullOrWhiteSpace(device) ? "another device" : device.Trim();
             if (baseVersion is not null && baseVersion != current.Version)
             {
-                var who = string.IsNullOrWhiteSpace(device) ? "another device" : device.Trim();
+                if (OldVersion(id, baseVersion) is { } old)
+                {
+                    var last = Get(c.Header, "updatedBy");
+                    var merged = SideCarTasks.TextMerge.Merge(Parse(old).Body, c.Body, body,
+                        last is null ? "earlier elsewhere" : $"on the {last}", $"on the {who}");
+                    Stamp(c.Header, who);
+                    Write(path, c.Header, merged.Text);
+                    return new SaveResult(Info(path, isPrivate), false, null, Merged: true, Conflicts: merged.Conflicts);
+                }
                 var copy = Unique(dir, Clean($"{current.Title} (conflict from {who})"), ".md");
                 Write(copy, [new("id", NewId()), new("created", DateTime.UtcNow.ToString("o")), new("conflictOf", id)], body);
                 return new SaveResult(current, true, Info(copy, isPrivate));
             }
+            Stamp(c.Header, who);
             Write(path, c.Header, body);
             return new SaveResult(Info(path, isPrivate), false, null);
         }
@@ -252,6 +272,19 @@ public sealed class NoteStore
         }
     }
 
+    /// <summary>Makes sure a folder (and the ones above it) exists, for a client syncing its own folders.</summary>
+    public string EnsureFolder(string folder)
+    {
+        lock (_gate)
+        {
+            var path = Abs(folder, mustExist: false, notRoot: true);
+            if (Rel(path).Split('/').Any(p => p.Equals(Assets, StringComparison.OrdinalIgnoreCase)))
+                throw new ArgumentException("That's an images folder, not a notes folder.");
+            Directory.CreateDirectory(path);
+            return Rel(path);
+        }
+    }
+
     public string RenameFolder(string folder, string name)
     {
         lock (_gate)
@@ -281,10 +314,22 @@ public sealed class NoteStore
         }
     }
 
-    public void DeleteFolder(string folder)
+    /// <summary>Moves a folder to <c>.trash</c>. With <paramref name="onlyIfEmpty"/> it's left alone (false) when
+    /// it still holds notes, so a sync never throws away notes it hasn't seen. A folder already gone is fine.</summary>
+    public bool DeleteFolder(string folder, bool onlyIfEmpty = false)
     {
-        lock (_gate) ToTrash(Abs(folder, mustExist: true, notRoot: true), isFolder: true);
+        lock (_gate)
+        {
+            var path = Abs(folder, mustExist: false, notRoot: true);
+            if (!Directory.Exists(path)) return true;
+            if (onlyIfEmpty && Directory.EnumerateFiles(path, "*.md", SearchOption.AllDirectories).Any()) return false;
+            ToTrash(path, isFolder: true);
+            return true;
+        }
     }
+
+    /// <summary>The folder's own private flag (not inherited from a folder above).</summary>
+    public bool OwnPrivateFlag(string folder) => OwnPrivate(Abs(folder, mustExist: false));
 
     public void SetPrivate(string folder, bool value)
     {
@@ -329,7 +374,7 @@ public sealed class NoteStore
             var final = System.IO.Path.Combine(dir, file);
             var tmp = System.IO.Path.Combine(dir, $"~${file}.tmp");
             File.WriteAllBytes(tmp, data);
-            File.Move(tmp, final, overwrite: true);
+            MoveItem(tmp, final, false);
             return $"{Assets}/{file}";
         }
     }
@@ -345,6 +390,40 @@ public sealed class NoteStore
             return File.Exists(path) ? path : null;
         }
         catch (ArgumentException) { return null; }
+    }
+
+    // ---- Version history (.history/<id>/<version>.md) ----
+
+    /// <summary>Keeps a copy of each version of a note, so a save based on an older version can be merged.</summary>
+    private void KeepVersion(string id, string version, byte[] raw)
+    {
+        try
+        {
+            var dir = System.IO.Path.Combine(Root, History, id);
+            var file = System.IO.Path.Combine(dir, version + ".md");
+            if (File.Exists(file)) return;
+            Directory.CreateDirectory(dir);
+            var top = System.IO.Path.Combine(Root, History);
+            File.SetAttributes(top, File.GetAttributes(top) | FileAttributes.Hidden);
+            File.WriteAllBytes(file, raw);
+            foreach (var old in new DirectoryInfo(dir).GetFiles("*.md").OrderByDescending(f => f.LastWriteTimeUtc).Skip(HistoryKept))
+                old.Delete();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* history is a help, not required */ }
+    }
+
+    private string? OldVersion(string id, string version)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(version, "^[0-9a-f]{16}$")) return null;
+        var file = System.IO.Path.Combine(Root, History, id, version + ".md");
+        try { return File.Exists(file) ? File.ReadAllText(file) : null; } catch (IOException) { return null; }
+    }
+
+    /// <summary>Records which device saved last (named in merge markers).</summary>
+    private static void Stamp(List<KeyValuePair<string, string>> header, string who)
+    {
+        var i = header.FindIndex(h => h.Key == "updatedBy");
+        if (i >= 0) header[i] = new("updatedBy", who); else header.Add(new("updatedBy", who));
     }
 
     // ---- Helpers ----
@@ -428,7 +507,20 @@ public sealed class NoteStore
         sb.Append("---\n").Append(body);
         var tmp = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path)!, $"~${System.IO.Path.GetFileName(path)}.tmp");
         File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
-        File.Move(tmp, path, overwrite: true);
+        // Dropbox briefly holds a file it's uploading: retry the swap for a few seconds, and never leave the temp file.
+        for (var attempt = 1; ; attempt++)
+        {
+            try { File.Move(tmp, path, overwrite: true); return; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt >= 10)
+                {
+                    try { File.Delete(tmp); } catch { }
+                    throw;
+                }
+                Thread.Sleep(500);
+            }
+        }
     }
 
     private static string Hash(byte[] data) => Convert.ToHexString(SHA256.HashData(data))[..16].ToLowerInvariant();
