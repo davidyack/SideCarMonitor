@@ -170,6 +170,8 @@ public sealed class Gateway : IAsyncDisposable
     public SideCarMonitor.Mail.MailTriage? Mail { get; set; }
 
     public NoteStore? Notes { get; set; }
+    /// <summary>Camera pictures (cached, thumbnails, battery-aware) and live video.</summary>
+    public CameraFeed? Cameras { get; set; }
 
     private static object NoteJson(NoteStore.NoteInfo n) => new
     {
@@ -575,8 +577,28 @@ public sealed class Gateway : IAsyncDisposable
 
         app.MapGet("/api/status", async () => Results.Json(await OnUiAsync(_deps.Status)));
 
-        app.MapGet("/api/cameras/{index:int}/snapshot", async (int index, CancellationToken ct) =>
-            await _deps.Snapshot(index, ct) is { } jpeg ? Results.File(jpeg, "image/jpeg") : Results.NotFound());
+        // A camera's picture. ?size=thumb gives ~640 px for grids. Battery cameras answer with their last picture
+        // unless ?fresh=1 (a wake); X-Snapshot-At says when it was taken. See CameraFeed.
+        app.MapGet("/api/cameras/{index:int}/snapshot", async (int index, string? size, int? fresh, HttpResponse response, CancellationToken ct) =>
+        {
+            if (Cameras is not { } feed)
+                return await _deps.Snapshot(index, ct) is { } jpeg ? Results.File(jpeg, "image/jpeg") : Results.NotFound();
+            if (await feed.GetAsync(index, fresh == 1, ct) is not { } shot) return Results.NotFound();
+            response.Headers["X-Snapshot-At"] = new DateTimeOffset(shot.At).ToString("o");
+            response.Headers.CacheControl = "no-store";
+            return Results.File(size == "thumb" ? shot.Thumb : shot.Full, "image/jpeg");
+        });
+        // Live video (FLV) passed through from the hub until the viewer leaves; ?hd=1 for the main stream.
+        // Battery cameras wake for it (a few seconds) and it stops after 10 minutes.
+        app.MapGet("/api/cameras/{index:int}/live", async (int index, int? hd, HttpContext http) =>
+        {
+            if (Cameras is not { } feed || index < 0 || index >= feed.Count) { http.Response.StatusCode = 404; return; }
+            try { await feed.StreamLiveAsync(index, hd == 1, http.Response, http.RequestAborted); }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+            {
+                if (!http.Response.HasStarted) { http.Response.StatusCode = 502; await http.Response.WriteAsJsonAsync(new { error = "The camera's video couldn't be started." }); }
+            }
+        });
 
         // Pictures taken when an activity event happened (see EventStore).
         app.MapGet("/api/events/{id}/snapshot/{n:int}", (string id, int n) =>

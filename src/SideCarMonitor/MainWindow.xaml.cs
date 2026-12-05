@@ -294,6 +294,7 @@ public sealed partial class MainWindow : Window
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             if (await SnapshotAsync(ev.CameraIndex, cts.Token) is not { Length: > 0 } jpeg) return;
             await EventStore.SaveSnapshotAsync(ev.Id, n, jpeg);
+            _gateway?.Cameras?.Offer(ev.CameraIndex, jpeg); // the camera's latest picture for the phone and desk
             ev.AddSnapshot(n); // back on the UI thread after the awaits
             SaveEvents();
             ShowEventPopup(ev); // shows the picture now; the analysis fills in below when it arrives
@@ -1918,6 +1919,7 @@ public sealed partial class MainWindow : Window
             _gateway.MeetingPrep = _meetingPrep;
             _gateway.Ideas = _ideas;
             _gateway.Mail = _mail;
+            _gateway.Cameras = new CameraFeed(() => _cameraConfigs);
             try { _gateway.Notes = new NoteStore(_settings.Notes.Folder); }
             catch (Exception ex) { SystemEvents.Report("Notes folder unavailable", $"{_settings.Notes.Folder}: {ex.Message}", alert: true); }
             _gateway.Forecast = WeatherForPhone;
@@ -1943,7 +1945,7 @@ public sealed partial class MainWindow : Window
         time = DateTime.Now,
         weather = _tempest is null ? null : LocalWeatherForAgent(),
         weatherSummary = $"{WeatherTileValue.Text} {WeatherTileDetail.Text}".Trim(),
-        cameras = _cameraConfigs.Select((c, i) => new { index = i, name = c.Name, live = i < _tiles.Count && _tiles[i].IsPlaying }),
+        cameras = _cameraConfigs.Select((c, i) => new { index = i, name = c.Name, live = i < _tiles.Count && _tiles[i].IsPlaying, battery = c.StreamOnMotionOnly }),
         activity = _events.Take(80).Select(e => new
         {
             id = e.Id, camera = e.CameraName, kind = e.Label, start = e.Start, active = e.IsActive, duration = e.DurationText,
