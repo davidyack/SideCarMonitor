@@ -466,14 +466,28 @@
                     </StackPanel>
                 </Grid>
             </Button>
+            <!-- Notes (the master copy in Dropbox) beside a small Settings tile -->
+            <Grid Grid.Row="1" ColumnSpacing="{StaticResource Gap}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="2*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+            <Button x:Name="NotesTile" Style="{StaticResource MetroTile}"
+                    Background="{StaticResource TileMauve}" Padding="{StaticResource TilePadding}"
+                    Click="NotesTile_Click" AutomationProperties.Name="Notes">
+                <Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="{StaticResource Gap}" VerticalAlignment="Top">
+                        <FontIcon Glyph="&#xE70B;" FontSize="{StaticResource FontIcon}" />
+                        <TextBlock x:Name="NotesTileValue" Text="--" FontSize="{StaticResource FontBody}" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <TextBlock Text="Notes" FontSize="{StaticResource FontBody}" VerticalAlignment="Bottom" />
+                </Grid>
+            </Button>
             <!-- Settings -->
-            <Button Grid.Row="1" Style="{StaticResource MetroTile}"
+            <Button Grid.Column="1" Style="{StaticResource MetroTile}"
                     Background="{StaticResource TileSteel}" Padding="{StaticResource TilePadding}"
                     AutomationProperties.Name="Settings">
-                <StackPanel Orientation="Horizontal" Spacing="{StaticResource Gap}" VerticalAlignment="Center">
-                    <FontIcon Glyph="&#xE713;" FontSize="{StaticResource FontIcon}" />
-                    <TextBlock Text="Settings" FontSize="{StaticResource FontBody}" VerticalAlignment="Center" />
-                </StackPanel>
+                <FontIcon Glyph="&#xE713;" FontSize="{StaticResource FontIcon}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                 <Button.Flyout>
                     <Flyout x:Name="MenuFlyout" Placement="Top">
                         <StackPanel Spacing="{StaticResource Gap}">
@@ -506,6 +520,7 @@
                 </Button.Flyout>
             </Button>
             </Grid>
+            </Grid>
         </Grid>
 
         <!-- ===================== To-do ===================== -->
@@ -517,6 +532,7 @@
         <controls:XPage x:Name="XView" Visibility="Collapsed" />
         <controls:IdeasPage x:Name="IdeasView" Visibility="Collapsed" />
         <controls:MailPage x:Name="MailView" Visibility="Collapsed" />
+        <controls:NotesPage x:Name="NotesView" Visibility="Collapsed" />
 
         <!-- ===================== Pair phone (QR code) ===================== -->
         <Grid x:Name="PairingPage" Visibility="Collapsed" Background="{StaticResource KioskBackground}"

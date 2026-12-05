@@ -956,6 +956,52 @@ public sealed partial class MainWindow : Window
 
     private Window? _mailWindow;
 
+    // ---- Notes (the master copy in notes.folder; the page here, the gateway for the desk and phone) ----
+
+    private NoteStore? _notes;
+    private bool _notesTried;
+
+    /// <summary>The notes store, made on first use (null if the folder can't be used; reported once).</summary>
+    private NoteStore? Notes
+    {
+        get
+        {
+            if (_notesTried) return _notes;
+            _notesTried = true;
+            try { _notes = new NoteStore(_settings.Notes.Folder); }
+            catch (Exception ex) { SystemEvents.Report("Notes folder unavailable", $"{_settings.Notes.Folder}: {ex.Message}", alert: true); return null; }
+            NotesView.Initialize(_notes);
+            NotesView.HomeRequested += ShowHome;
+            _ = WatchNotesTileAsync(_notes);
+            return _notes;
+        }
+    }
+
+    private void NotesTile_Click(object sender, RoutedEventArgs e)
+    {
+        _ = Notes;
+        HideOverlayPages();
+        HomePage.Visibility = Visibility.Collapsed;
+        NotesView.Visibility = Visibility.Visible;
+        NotesView.Show();
+    }
+
+    /// <summary>Notes tile: how many notes, kept current as they change anywhere.</summary>
+    private async Task WatchNotesTileAsync(NoteStore store)
+    {
+        long seen = 0;
+        while (true)
+        {
+            try
+            {
+                var count = await Task.Run(() => store.List().Notes.Count);
+                DispatcherQueue.TryEnqueue(() => NotesTileValue.Text = count.ToString());
+                seen = await store.WaitForChangeAsync(seen == 0 ? store.Stamp : seen, TimeSpan.FromMinutes(5), CancellationToken.None);
+            }
+            catch (Exception) { await Task.Delay(TimeSpan.FromMinutes(1)); }
+        }
+    }
+
     /// <summary>
     /// Mail opens in its own window, maximized on the main display (not the kiosk's), sized for a desk monitor.
     /// With only the kiosk screen connected it opens as a page here.
@@ -1071,6 +1117,7 @@ public sealed partial class MainWindow : Window
         XView.Visibility = Visibility.Collapsed;
         IdeasView.Visibility = Visibility.Collapsed;
         MailView.Visibility = Visibility.Collapsed;
+        if (NotesView.Visibility == Visibility.Visible) { NotesView.Hide(); NotesView.Visibility = Visibility.Collapsed; }
     }
     private string _activityFilter = "all";
     private HomeEventStream? _houseEvents;
@@ -1243,6 +1290,7 @@ public sealed partial class MainWindow : Window
 
     private void ShowHome()
     {
+        if (NotesView.Visibility == Visibility.Visible) { NotesView.Hide(); NotesView.Visibility = Visibility.Collapsed; }
         XView.Visibility = Visibility.Collapsed;
         IdeasView.Visibility = Visibility.Collapsed;
         MailView.Visibility = Visibility.Collapsed;
@@ -1920,8 +1968,7 @@ public sealed partial class MainWindow : Window
             _gateway.Ideas = _ideas;
             _gateway.Mail = _mail;
             _gateway.Cameras = new CameraFeed(() => _cameraConfigs);
-            try { _gateway.Notes = new NoteStore(_settings.Notes.Folder); }
-            catch (Exception ex) { SystemEvents.Report("Notes folder unavailable", $"{_settings.Notes.Folder}: {ex.Message}", alert: true); }
+            _gateway.Notes = Notes;
             _gateway.Forecast = WeatherForPhone;
             _gateway.WeatherNext = () => NextWeatherChange(_wxCloud?.Outlook, DateTime.Now);
             if (_voice is { } voice) _gateway.Synthesize = text => voice.SynthesizeWavAsync(text, CancellationToken.None);

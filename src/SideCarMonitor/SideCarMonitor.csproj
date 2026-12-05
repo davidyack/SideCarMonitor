@@ -37,6 +37,8 @@
 
   <ItemGroup>
     <None Update="settings.sample.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The Notes editor (built by src/NotesEditor), shared with the desk app. -->
+    <Content Include="..\SideCarDesk\Assets\notes-editor.html" Link="Assets\notes-editor.html" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
