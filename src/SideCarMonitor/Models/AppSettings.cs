@@ -11,6 +11,7 @@ public sealed class AppSettings
     public WeatherSettings Weather { get; set; } = new();
     public AssistantSettings Assistant { get; set; } = new();
     public GatewaySettings Gateway { get; set; } = new();
+    public NotesSettings Notes { get; set; } = new();
     public List<CameraConfig> Cameras { get; set; } = [];
 
     public static string SettingsDirectory { get; } =
@@ -108,6 +109,13 @@ public sealed class GatewaySettings
 {
     public bool Enabled { get; set; } = true;
     public int Port { get; set; } = 8443;
+}
+
+/// <summary>The master copy of the notes the desk and phone apps sync with (see NoteStore).</summary>
+public sealed class NotesSettings
+{
+    /// <summary>Folder of Markdown notes; in Dropbox so it's backed up.</summary>
+    public string Folder { get; set; } = @"D:\Dropbox\SideCar\Notes";
 }
 
 public sealed class WeatherSettings

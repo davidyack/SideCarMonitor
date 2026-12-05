@@ -169,6 +169,92 @@ public sealed class Gateway : IAsyncDisposable
     public IdeaRadar? Ideas { get; set; }
     public SideCarMonitor.Mail.MailTriage? Mail { get; set; }
 
+    public NoteStore? Notes { get; set; }
+
+    private static object NoteJson(NoteStore.NoteInfo n) => new
+    {
+        id = n.Id, path = n.Path, folder = n.Folder, title = n.Title, version = n.Version,
+        modified = n.Modified, created = n.Created, @private = n.Private, size = n.Size,
+    };
+
+    /// <summary>
+    /// Notes: the kiosk keeps the master copy (NoteStore) and the desk and phone apps sync with it. Notes are named
+    /// by id, folders by path ("" is the top). Every write is a POST so the outbox's Idempotency-Key covers it.
+    /// A refused request (bad path, unknown folder) is a 400 with { error }.
+    /// </summary>
+    private void MapNotes(WebApplication app)
+    {
+        static IResult Try(Func<IResult> f)
+        {
+            try { return f(); }
+            catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException)
+            { return Results.Json(new { error = ex.Message }, statusCode: 400); }
+        }
+        static string S(JsonObject? b, string key) => b?[key]?.GetValue<string>() ?? "";
+        static string? Opt(JsonObject? b, string key) => b?[key]?.GetValue<string>();
+
+        app.MapGet("/api/notes", () =>
+        {
+            if (Notes is not { } s) return Results.Json(new { available = false });
+            return Try(() =>
+            {
+                var (folders, notes) = s.List();
+                return Results.Json(new
+                {
+                    available = true,
+                    folders = folders.Select(f => new { path = f.Path, @private = f.Private }),
+                    notes = notes.Select(NoteJson),
+                });
+            });
+        });
+        app.MapGet("/api/notes/file", (string path) =>
+            Notes?.FilePath(path) is { } f
+                ? Results.File(File.ReadAllBytes(f), Path.GetExtension(f).ToLowerInvariant() switch
+                {
+                    ".jpg" or ".jpeg" => "image/jpeg", ".gif" => "image/gif", ".webp" => "image/webp", ".svg" => "image/svg+xml", _ => "image/png",
+                })
+                : Results.NotFound());
+        app.MapGet("/api/notes/{id}", (string id) =>
+            Notes?.Read(id) is { } n
+                ? Results.Json(new { note = NoteJson(n.Info), header = n.Header.ToDictionary(h => h.Key, h => h.Value), body = n.Body })
+                : Results.NotFound());
+
+        app.MapPost("/api/notes", (JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
+            Results.Json(new { note = NoteJson(s.Create(S(b, "folder"), Opt(b, "title") ?? "Untitled", S(b, "body"), Opt(b, "id"), Opt(b, "created"))) })));
+        app.MapPost("/api/notes/{id}/save", (string id, JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
+            s.Save(id, S(b, "body"), Opt(b, "baseVersion"), Opt(b, "device")) is { } r
+                ? Results.Json(new { note = NoteJson(r.Note), conflict = r.Conflict, conflictCopy = r.ConflictCopy is { } c ? NoteJson(c) : null })
+                : Results.NotFound()));
+        app.MapPost("/api/notes/{id}/rename", (string id, JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
+            s.Rename(id, S(b, "title")) is { } n ? Results.Json(new { note = NoteJson(n) }) : Results.NotFound()));
+        app.MapPost("/api/notes/{id}/move", (string id, JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
+            s.Move(id, S(b, "folder")) is { } n ? Results.Json(new { note = NoteJson(n) }) : Results.NotFound()));
+        // Deleting a note that's already gone counts as done (a resend, or deleted on another device).
+        app.MapPost("/api/notes/{id}/delete", (string id) => Notes is not { } s ? Results.NotFound() : Try(() =>
+            Results.Json(new { ok = true, existed = s.Delete(id) })));
+        // Image bytes in the body; ?name= keeps the file name a client already put in the note's Markdown.
+        app.MapPost("/api/notes/{id}/image", async (string id, string? name, HttpRequest req) =>
+        {
+            if (Notes is not { } s) return Results.NotFound();
+            using var ms = new MemoryStream();
+            await req.Body.CopyToAsync(ms);
+            if (ms.Length is 0 or > 20_000_000) return Results.Json(new { error = "The image is empty or over 20 MB." }, statusCode: 400);
+            return Try(() => s.SaveImage(id, name, req.ContentType, ms.ToArray()) is { } link
+                ? Results.Json(new { link }) : Results.NotFound());
+        });
+
+        app.MapPost("/api/notes/folder/new", (JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
+            Results.Json(new { path = s.NewFolder(S(b, "parent"), Opt(b, "name") ?? "New folder") })));
+        app.MapPost("/api/notes/folder/rename", (JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
+            Results.Json(new { path = s.RenameFolder(S(b, "path"), S(b, "name")) })));
+        app.MapPost("/api/notes/folder/move", (JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
+            Results.Json(new { path = s.MoveFolder(S(b, "path"), S(b, "into")) })));
+        app.MapPost("/api/notes/folder/delete", (JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
+        { s.DeleteFolder(S(b, "path")); return Results.Ok(new { ok = true }); }));
+        app.MapPost("/api/notes/folder/private", (JsonObject b) => Notes is not { } s ? Results.NotFound() : Try(() =>
+        { s.SetPrivate(S(b, "path"), b["private"]?.GetValue<bool>() ?? true); return Results.Ok(new { ok = true }); }));
+    }
+
     /// <summary>Mail digests (one per hourly triage run): list, audio, archive a whole digest, Back to Inbox, run now.</summary>
     private void MapMail(WebApplication app)
     {
@@ -498,6 +584,7 @@ public sealed class Gateway : IAsyncDisposable
         MapBriefs(app);
         MapMeetingsAndWeather(app);
         MapMail(app);
+        MapNotes(app);
         // What the phone's home tiles show: unread signal and the newest one per feed, and the house at a glance.
         app.MapGet("/api/summary", async () =>
         {

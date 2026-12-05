@@ -1917,7 +1917,9 @@ public sealed partial class MainWindow : Window
             _gateway.Briefs = _briefs;
             _gateway.MeetingPrep = _meetingPrep;
             _gateway.Ideas = _ideas;
-        _gateway.Mail = _mail;
+            _gateway.Mail = _mail;
+            try { _gateway.Notes = new NoteStore(_settings.Notes.Folder); }
+            catch (Exception ex) { SystemEvents.Report("Notes folder unavailable", $"{_settings.Notes.Folder}: {ex.Message}", alert: true); }
             _gateway.Forecast = WeatherForPhone;
             _gateway.WeatherNext = () => NextWeatherChange(_wxCloud?.Outlook, DateTime.Now);
             if (_voice is { } voice) _gateway.Synthesize = text => voice.SynthesizeWavAsync(text, CancellationToken.None);
