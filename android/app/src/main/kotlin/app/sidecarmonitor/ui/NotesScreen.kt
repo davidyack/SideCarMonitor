@@ -74,13 +74,17 @@ import androidx.compose.ui.viewinterop.AndroidView
 import app.sidecarmonitor.data.NoteFile
 import app.sidecarmonitor.data.NoteItem
 import app.sidecarmonitor.data.NoteStore
+import app.sidecarmonitor.data.NoteSync
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import org.json.JSONObject
 import java.io.File
 
 /**
  * The Notes tile: folders and notes, and the open note in the Notion-style editor (`assets/notes-editor.html`,
  * the same one the desk app uses) in a WebView. Tablet: the tree beside the editor, foldable away with ‹ / ›.
- * Phone: the tree, then the note full screen. Notes are local Markdown files ([NoteStore]); edits save as you type.
+ * Phone: the tree, then the note full screen. Notes are a local working copy of Markdown files ([NoteStore]) that
+ * [NoteSync] keeps in step with the kiosk's master copy; edits save as you type and sync a few seconds later.
  */
 @Composable
 fun NotesScreen(onBack: () -> Unit) {
@@ -92,7 +96,19 @@ fun NotesScreen(onBack: () -> Unit) {
     var message by remember { mutableStateOf<String?>(null) }
     val expanded = rememberSaveable(saver = listSaver()) { mutableListOf<String>().toMutableStateList() }
     val twoPane = isTwoPane()
-    val refresh: () -> Unit = { version++ }
+    val refresh: () -> Unit = { version++; NoteSync.syncSoon(context) }
+    val syncStatus by NoteSync.status.collectAsState()
+    val syncChanges by NoteSync.changes.collectAsState()
+    val syncMoved by NoteSync.moved.collectAsState()
+    val syncMessage by NoteSync.message.collectAsState()
+    // Sync when Notes opens, then every 2 minutes while it's open.
+    LaunchedEffect(Unit) { while (true) { NoteSync.syncSoon(context, 0); kotlinx.coroutines.delay(120_000) } }
+    LaunchedEffect(syncChanges) { if (syncChanges > 0) version++ }
+    LaunchedEffect(syncMoved) {
+        val (from, to) = syncMoved ?: return@LaunchedEffect
+        if (openPath == from) openPath = to
+    }
+    LaunchedEffect(syncMessage) { syncMessage?.let { message = it; NoteSync.clearMessage() } }
     fun attempt(act: () -> Unit) = runCatching(act).onFailure { message = "Notes: ${it.message}" }.isSuccess
 
     val tree: @Composable (Modifier) -> Unit = { m ->
@@ -102,12 +118,12 @@ fun NotesScreen(onBack: () -> Unit) {
             onMoved = { from, to -> if (openPath == from.path) openPath = to.path else openPath?.let { if (it.startsWith(from.path + "/")) openPath = to.path + it.removePrefix(from.path) } },
             onDeleted = { f -> openPath?.let { if (it == f.path || it.startsWith(f.path + "/")) openPath = null } },
             onHide = if (twoPane) ({ showTree = false }) else null,
-            attempt = ::attempt)
+            attempt = ::attempt, syncStatus = syncStatus)
     }
     val editor: @Composable (Modifier) -> Unit = { m ->
         val path = openPath
         if (path == null) Text("Pick a note, or make a new one.", m.padding(32.dp), color = SideCarColors.Muted, fontSize = 16.sp)
-        else NoteEditor(store, File(path), m,
+        else NoteEditor(store, File(path), m, syncChanges,
             showTreeButton = twoPane && !showTree, onShowTree = { showTree = true },
             onBack = if (twoPane) null else ({ openPath = null }),
             onRenamed = { openPath = it.path; refresh() },
@@ -137,7 +153,7 @@ private fun listSaver() = androidx.compose.runtime.saveable.listSaver<SnapshotSt
 private fun NotesTree(
     store: NoteStore, version: Int, expanded: SnapshotStateList<String>, openPath: String?, modifier: Modifier,
     onOpen: (File) -> Unit, onChanged: () -> Unit, onMoved: (File, File) -> Unit, onDeleted: (File) -> Unit,
-    onHide: (() -> Unit)?, attempt: (() -> Unit) -> Boolean,
+    onHide: (() -> Unit)?, attempt: (() -> Unit) -> Boolean, syncStatus: String,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var menuFor by remember { mutableStateOf<NoteItem?>(null) }
@@ -170,7 +186,7 @@ private fun NotesTree(
         }
         if (rows.isEmpty()) Text(if (query.isBlank()) "No notes yet. Tap the note button to make one." else "Nothing matches.",
             Modifier.padding(16.dp), color = SideCarColors.Muted)
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
             items(rows, key = { it.first.file.path }) { (item, depth) ->
                 val open = item.file.path == openPath
                 Box {
@@ -212,6 +228,7 @@ private fun NotesTree(
                 }
             }
         }
+        Text(syncStatus, Modifier.padding(8.dp), color = SideCarColors.Muted, fontSize = 12.sp)
     }
 
     renaming?.let { item ->
@@ -312,14 +329,14 @@ private class EditorBridge(val store: NoteStore) {
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun NoteEditor(
-    store: NoteStore, file: File, modifier: Modifier, showTreeButton: Boolean, onShowTree: () -> Unit,
+    store: NoteStore, file: File, modifier: Modifier, syncChanges: Int, showTreeButton: Boolean, onShowTree: () -> Unit,
     onBack: (() -> Unit)?, onRenamed: (File) -> Unit, onOpenNote: (File) -> Unit, onMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val bridge = remember { EditorBridge(store) }
     var saved by remember { mutableStateOf<String?>(null) }
     var title by remember(file.path) { mutableStateOf(file.nameWithoutExtension) }
-    bridge.onSaved = { saved = it }
+    bridge.onSaved = { saved = it; NoteSync.syncSoon(context) }
     bridge.onMessage = onMessage
     bridge.onLink = { href ->
         val note = bridge.note
@@ -332,6 +349,11 @@ private fun NoteEditor(
     androidx.compose.runtime.LaunchedEffect(file.path) {
         if (bridge.note?.file?.path == file.path) return@LaunchedEffect
         runCatching { store.read(file) }.onSuccess { saved = null; bridge.load(it) }.onFailure { onMessage("Notes: ${it.message}") }
+    }
+    // A sync brought a newer version of the open note: show it.
+    LaunchedEffect(syncChanges) {
+        val n = bridge.note ?: return@LaunchedEffect
+        if (n.file.exists() && n.file.lastModified() != n.written) runCatching { store.read(n.file) }.onSuccess { bridge.load(it) }
     }
     DisposableEffect(Unit) {
         onDispose {

@@ -296,6 +296,24 @@ class SideCarClient(private val pairing: Pairing) {
         } catch (e: java.io.IOException) { Outbox.Result.Offline(e.message ?: "Can't reach the kiosk") }
     }
 
+    // Note sync needs the kiosk's live answers: no read cache (a saved copy would look like the kiosk's state).
+    private val liveClient: OkHttpClient by lazy {
+        client.newBuilder().apply { interceptors().remove(OfflineCache.interceptor) }.build()
+    }
+
+    /** A live request for note sync: (HTTP status, body text). Throws IOException when the kiosk can't be reached. */
+    fun live(method: String, path: String, body: okhttp3.RequestBody? = null): Pair<Int, String> {
+        val req = Request.Builder().url("$base$path").method(method, body).build()
+        liveClient.newCall(req).execute().use { r -> return r.code to r.body.string() }
+    }
+
+    /** Live raw bytes (a note's image), or null if the kiosk doesn't have it. Throws IOException when out of reach. */
+    fun liveBytes(path: String): ByteArray? {
+        liveClient.newCall(Request.Builder().url("$base$path").build()).execute().use { r ->
+            return if (r.isSuccessful) r.body.bytes() else null
+        }
+    }
+
     /** A queued chat message, answered as one turn (no live connection needed). Throws IOException to retry later. */
     suspend fun ask(text: String, key: String): String = withContext(Dispatchers.IO) {
         val body = buildJsonObject { put("text", text) }.toString()

@@ -14,12 +14,13 @@ data class NoteItem(val file: File, val isFolder: Boolean, val isPrivate: Boolea
 }
 
 /** An open note: its header fields (id, created, ...) and the Markdown body the editor shows. */
-class NoteFile(var file: File, val id: String, val header: MutableList<Pair<String, String>>, var body: String, var written: Long)
+/** [idIsNew]: the file had no id yet (made outside the app); [id] is new and not on disk until saved. */
+class NoteFile(var file: File, val id: String, val header: MutableList<Pair<String, String>>, var body: String, var written: Long, val idIsNew: Boolean = false)
 
 /**
- * Notes as Markdown files in real folders under the app's files (`notes/`), in the same format as the desk app:
- * a short header (id, created) at the top keeps a note's identity through renames and moves, for syncing with the
- * kiosk later. A folder with `.folder.json` `{"private": true}` (or inside one) is private: the assistant won't see
+ * The phone's working copy of the notes: Markdown files in real folders under the app's files (`notes/`), in the
+ * same format as the desk app and the kiosk's master copy, kept in step by [NoteSync]. A short header (id, created)
+ * at the top keeps a note's identity through renames and moves. A folder with `.folder.json` `{"private": true}` (or inside one) is private: the assistant won't see
  * it. Deleted items go to `.trash`; pasted images to an `assets` folder next to the note.
  */
 class NoteStore(context: Context) {
@@ -76,7 +77,7 @@ class NoteStore(context: Context) {
             body = text.substring(m.range.last + 1)
         }
         val id = header.firstOrNull { it.first == "id" }?.second
-        val note = NoteFile(file, id ?: newId(), header, body, file.lastModified())
+        val note = NoteFile(file, id ?: newId(), header, body, file.lastModified(), idIsNew = id == null)
         if (id == null) { // made outside the app: give it an identity
             header.add(0, "id" to note.id)
             header.add(1, "created" to Instant.ofEpochMilli(file.lastModified()).toString())
@@ -167,7 +168,11 @@ class NoteStore(context: Context) {
         const val ASSETS = "assets"
         const val FOLDER_META = ".folder.json"
 
-        private fun newId() = "n_" + UUID.randomUUID().toString().replace("-", "").take(12)
+        /** The same hash the kiosk uses as a note's version (first 16 hex of SHA-256 of the file). */
+        fun hash(data: ByteArray): String =
+            java.security.MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }.take(16)
+
+        fun newId() = "n_" + UUID.randomUUID().toString().replace("-", "").take(12)
 
         /** A name that's valid as a file name. */
         fun clean(name: String): String {

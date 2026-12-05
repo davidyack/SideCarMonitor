@@ -117,8 +117,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         })
     }
 
-    /** Sends whatever is waiting in the outbox (on network back, app open, Retry now). */
+    /** Sends whatever is waiting in the outbox (on network back, app open, Retry now), and syncs the notes. */
     fun flushOutbox() {
+        if (client != null) app.sidecarmonitor.data.NoteSync.syncSoon(getApplication(), 0)
         viewModelScope.launch {
             val c = client ?: return@launch
             if (Outbox.items.value.isEmpty()) return@launch
