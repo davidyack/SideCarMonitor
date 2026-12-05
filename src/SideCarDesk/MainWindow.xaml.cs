@@ -53,10 +53,75 @@ public sealed partial class MainWindow : Window
         ShowClock();
         _player.Changed += () => DispatcherQueue.TryEnqueue(ShowPlayer);
         Activated += async (_, e) => { if (e.WindowActivationState != WindowActivationState.Deactivated && !_chatOpen) await RefreshAsync(); };
-        Closed += async (_, _) => { _alerts?.Unregister(); _player.Dispose(); if (_chat is not null) await _chat.DisposeAsync(); _client?.Dispose(); };
+        Closed += async (_, _) => { _tray?.Dispose(); _alerts?.Unregister(); _player.Dispose(); if (_chat is not null) await _chat.DisposeAsync(); _client?.Dispose(); };
+        // Closing the window keeps SideCar running in the tray (reminders, meetings and alerts keep coming); Quit ends it.
+        _tray = new TrayIcon("SideCar");
+        _tray.OpenRequested += ShowFromTray;
+        _tray.QuitRequested += Quit;
+        AppWindow.Closing += (_, e) => { if (_quitting) return; e.Cancel = true; HideToTray(); };
+        StartWithWindowsItem.IsChecked = StartWithWindows;
 
         if (PairingStore.Load() is { } pairing) StartWith(pairing);
         else ShowPairing();
+    }
+
+    // ---- Tray and Start with Windows ----------------------------------------------------------
+
+    private TrayIcon? _tray;
+    private bool _quitting, _toldAboutTray;
+
+    /// <summary>Hides the window; SideCar keeps running in the tray. The first time, a notification says so.</summary>
+    public void HideToTray(bool quietly = false)
+    {
+        _current?.Hidden();
+        AppWindow.Hide();
+        if (quietly || _toldAboutTray) return;
+        _toldAboutTray = true;
+        try
+        {
+            Microsoft.Windows.AppNotifications.AppNotificationManager.Default.Show(new Microsoft.Windows.AppNotifications.Builder.AppNotificationBuilder()
+                .AddText("SideCar is still running").AddText("Reminders and alerts keep coming. Open it from the tray icon, or quit there.").BuildNotification());
+        }
+        catch (Exception) { }
+    }
+
+    public void ShowFromTray()
+    {
+        AppWindow.Show();
+        Activate();
+    }
+
+    private void Quit()
+    {
+        _quitting = true;
+        Close();
+        Application.Current.Exit();
+    }
+
+    private void Quit_Click(object sender, RoutedEventArgs e) => Quit();
+
+    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    /// <summary>Starts at sign-in, hidden in the tray (a per-user Run entry).</summary>
+    private static bool StartWithWindows
+    {
+        get
+        {
+            using var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey);
+            return k?.GetValue("SideCarDesk") is string;
+        }
+        set
+        {
+            using var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey);
+            if (value) k.SetValue("SideCarDesk", $"\"{Environment.ProcessPath}\" --background");
+            else k.DeleteValue("SideCarDesk", throwOnMissingValue: false);
+        }
+    }
+
+    private void StartWithWindows_Click(object sender, RoutedEventArgs e)
+    {
+        try { StartWithWindows = StartWithWindowsItem.IsChecked; }
+        catch (Exception ex) { Say($"Couldn't change Start with Windows: {ex.Message}", true); StartWithWindowsItem.IsChecked = StartWithWindows; }
     }
 
     // ---- Pairing ----------------------------------------------------------------------------
@@ -526,7 +591,7 @@ public sealed partial class MainWindow : Window
         _alerts ??= new Alerts();
         _alerts.Invoked += args => DispatcherQueue.TryEnqueue(async () =>
         {
-            Activate();
+            ShowFromTray();
             if (args.TryGetValue("reminder", out var id) && args.TryGetValue("action", out var action))
                 await ReminderAsync(id, action);
             else if (args.TryGetValue("page", out var page)) Show(page);

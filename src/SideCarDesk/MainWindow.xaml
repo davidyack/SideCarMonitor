@@ -237,6 +237,11 @@
                                 <MenuFlyoutItem Text="Unpair this PC" Click="Unpair_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8D8;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
+                                <MenuFlyoutSeparator />
+                                <ToggleMenuFlyoutItem x:Name="StartWithWindowsItem" Text="Start with Windows (in the tray)" Click="StartWithWindows_Click" />
+                                <MenuFlyoutItem Text="Quit SideCar" Click="Quit_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7E8;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
                             </MenuFlyout>
                         </Button.Flyout>
                     </Button>

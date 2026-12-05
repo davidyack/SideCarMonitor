@@ -5,7 +5,9 @@ namespace SideCarDesk;
 
 public partial class App : Application
 {
-    private Window? _window;
+    private MainWindow? _window;
+    private Mutex? _single;
+    private EventWaitHandle? _wake;
 
     public App() => InitializeComponent();
 
@@ -32,7 +34,17 @@ public partial class App : Application
             return;
         }
 
+        // One copy at a time: a second launch (Start menu, Start with Windows, a notification click) wakes the first.
+        _single = new Mutex(true, @"Local\SideCarDesk.Single", out var first);
+        _wake = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SideCarDesk.Wake");
+        if (!first) { _wake.Set(); Exit(); return; }
+
+        // "--background" (Start with Windows): start in the tray, window hidden.
+        var background = cl.Any(a => a.Equals("--background", StringComparison.OrdinalIgnoreCase));
         _window = new MainWindow();
         _window.Activate();
+        if (background) _window.HideToTray(quietly: true);
+        var ui = _window.DispatcherQueue;
+        new Thread(() => { while (_wake.WaitOne()) ui.TryEnqueue(() => _window.ShowFromTray()); }) { IsBackground = true }.Start();
     }
 }
