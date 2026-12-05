@@ -170,6 +170,19 @@ public sealed class CameraFeed
         var buffer = new byte[64 * 1024];
         try
         {
+            // The hub's FLV header claims neither audio nor video (flags byte 0), though the stream carries both
+            // (H.264 and AAC). Players that trust the header (the phone's ExoPlayer) then set up no tracks and wait
+            // forever, so set the flags right: byte 4 = 0x05 (audio + video).
+            var head = 0;
+            while (head < 9)
+            {
+                var r = await source.ReadAsync(buffer.AsMemory(head, 9 - head), cts.Token);
+                if (r == 0) return;
+                head += r;
+            }
+            if (buffer[0] == 'F' && buffer[1] == 'L' && buffer[2] == 'V') buffer[4] |= 0x05;
+            await response.Body.WriteAsync(buffer.AsMemory(0, head), cts.Token);
+
             int n;
             while ((n = await source.ReadAsync(buffer, cts.Token)) > 0)
             {

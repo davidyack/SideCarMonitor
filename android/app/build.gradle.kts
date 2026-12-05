@@ -84,6 +84,7 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.session)
+  implementation(libs.androidx.media3.datasource.okhttp) // live camera video over the pinned kiosk connection
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.play.services.code.scanner)

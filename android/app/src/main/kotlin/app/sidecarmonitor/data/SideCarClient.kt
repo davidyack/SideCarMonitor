@@ -38,7 +38,11 @@ data class KioskStatus(
 )
 
 @Serializable
-data class CameraInfo(val index: Int, val name: String, val live: Boolean)
+/** [battery]: a battery camera, woken only on request (a page left open never wakes it). */
+data class CameraInfo(val index: Int, val name: String, val live: Boolean, val battery: Boolean = false)
+
+/** A camera picture from the kiosk and when it was taken (battery cameras: possibly a while ago). */
+class CameraPicture(val bytes: ByteArray, val at: java.time.OffsetDateTime?)
 
 @Serializable
 data class ActivityItem(
@@ -306,6 +310,23 @@ class SideCarClient(private val pairing: Pairing) {
         val req = Request.Builder().url("$base$path").method(method, body).build()
         liveClient.newCall(req).execute().use { r -> return r.code to r.body.string() }
     }
+
+    /**
+     * A camera's picture: [thumb] ~640 px for grids. Battery cameras answer with their last picture unless [fresh]
+     * (which wakes them, a few seconds). Null when there's none yet. Throws IOException when the kiosk is out of reach.
+     */
+    suspend fun cameraPicture(index: Int, thumb: Boolean, fresh: Boolean = false): CameraPicture? = withContext(Dispatchers.IO) {
+        val url = "$base/api/cameras/$index/snapshot?size=${if (thumb) "thumb" else "full"}" + (if (fresh) "&fresh=1" else "")
+        liveClient.newCall(Request.Builder().url(url).build()).execute().use { r ->
+            if (!r.isSuccessful) return@withContext null
+            CameraPicture(r.body.bytes(), r.header("X-Snapshot-At")?.let { runCatching { java.time.OffsetDateTime.parse(it) }.getOrNull() })
+        }
+    }
+
+    /** Where a camera's live video (FLV) streams from, and a data source that reaches it through the pinned connection. */
+    fun cameraLiveUrl(index: Int, hd: Boolean): String = "$base/api/cameras/$index/live" + (if (hd) "?hd=1" else "")
+    fun videoDataSource(): androidx.media3.datasource.DataSource.Factory =
+        androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(liveClient)
 
     /** Live raw bytes (a note's image), or null if the kiosk doesn't have it. Throws IOException when out of reach. */
     fun liveBytes(path: String): ByteArray? {

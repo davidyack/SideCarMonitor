@@ -117,7 +117,8 @@ public sealed class KioskClient : IDisposable
     /// Sends a request on the address that last answered. On a network failure it looks for another
     /// address once, then reports the kiosk offline. The caller disposes the response.
     /// </summary>
-    private async Task<HttpResponseMessage> SendCoreAsync(Func<string, HttpRequestMessage> make, CancellationToken ct)
+    private async Task<HttpResponseMessage> SendCoreAsync(Func<string, HttpRequestMessage> make, CancellationToken ct,
+        HttpCompletionOption read = HttpCompletionOption.ResponseContentRead)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -125,7 +126,7 @@ public sealed class KioskClient : IDisposable
             try
             {
                 using var req = make(_base!);
-                return await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
+                return await _http.SendAsync(req, read, ct);
             }
             catch (HttpRequestException) when (attempt == 0) { _base = null; }
             catch (TaskCanceledException) when (attempt == 0 && !ct.IsCancellationRequested) { _base = null; }
@@ -161,6 +162,13 @@ public sealed class KioskClient : IDisposable
         if (!r.IsSuccessStatusCode) throw new InvalidOperationException(r.StatusCode == HttpStatusCode.NotFound ? "Not ready on the kiosk yet." : $"The kiosk returned HTTP {(int)r.StatusCode}");
         return await r.Content.ReadAsByteArrayAsync(ct);
     }
+
+    /// <summary>
+    /// A GET whose body is read as it arrives (live camera video): the caller reads <c>Content</c> as a stream and
+    /// disposes the response. Throws <see cref="KioskOfflineException"/> when the kiosk can't be reached.
+    /// </summary>
+    public Task<HttpResponseMessage> OpenStreamAsync(string path, CancellationToken ct) =>
+        SendCoreAsync(b => new HttpRequestMessage(HttpMethod.Get, b + path), ct, HttpCompletionOption.ResponseHeadersRead);
 
     /// <summary>POST with a body, returning the answer's bytes (speech: /api/listen, /api/speak).</summary>
     public async Task<byte[]> PostForBytesAsync(string path, Func<HttpContent> content, CancellationToken ct = default)

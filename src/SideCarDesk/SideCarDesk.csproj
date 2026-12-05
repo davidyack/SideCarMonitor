@@ -26,6 +26,10 @@
   <ItemGroup>
     <!-- The Notes editor, built by src/NotesEditor (npm run build). -->
     <Content Include="Assets\notes-editor.html" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Live camera video: a <video> page using mpegts.js 1.8.2 (Apache-2.0, vendored from npm) to play the kiosk's FLV stream. -->
+    <Content Include="Assets\camera-live.html" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\mpegts.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\mpegts.LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

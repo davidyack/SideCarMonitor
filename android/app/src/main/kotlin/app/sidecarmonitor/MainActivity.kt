@@ -147,7 +147,7 @@ class MainActivity : ComponentActivity() {
                             // The rest are single pages: kept to a readable width on a tablet.
                             else -> app.sidecarmonitor.ui.Readable(if (screen == Screen.Cameras || screen == Screen.Mail) 1400.dp else 1000.dp) {
                                 when (screen) {
-                                    Screen.Cameras -> CamerasScreen(state, vm::snapshot) { screen = Screen.Home }
+                                    Screen.Cameras -> CamerasScreen(state, vm.kiosk) { screen = Screen.Home }
                                     Screen.Weather -> WeatherScreen(state, vm) { screen = Screen.Home }
                                     Screen.House -> HouseScreen(vm) { screen = Screen.Home }
                                     Screen.X -> app.sidecarmonitor.ui.XScreen(vm) { screen = Screen.Home }

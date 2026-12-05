@@ -331,35 +331,6 @@ fun PageHeader(title: String, onBack: () -> Unit) {
 }
 
 @Composable
-fun CamerasScreen(state: UiState, snapshot: suspend (Int) -> ByteArray?, onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize()) {
-        PageHeader("Cameras", onBack)
-        LazyColumn(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(state.status?.cameras.orEmpty()) { cam ->
-                // Refresh each camera's still every 5 seconds while this screen is open.
-                val image by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, cam.index) {
-                    while (true) {
-                        snapshot(cam.index)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.let { value = it.asImageBitmap() }
-                        delay(5000)
-                    }
-                }
-                Column {
-                    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)).background(Color.Black)) {
-                        image?.let { Image(it, cam.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(10.dp).clip(CircleShape).background(if (cam.live) SideCarColors.Ok else SideCarColors.Muted))
-                        Spacer(Modifier.width(8.dp))
-                        Text(cam.name, fontSize = 18.sp)
-                    }
-                }
-            }
-        }
-    }
-}
-
-
-@Composable
 fun ActivityScreen(state: UiState, snapshot: suspend (Int) -> ByteArray?, eventSnapshot: suspend (String, Int) -> ByteArray?,
                    onClear: () -> Unit, onBack: () -> Unit) {
     var history by remember { mutableStateOf(false) }
