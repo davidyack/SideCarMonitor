@@ -134,9 +134,12 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
                     }, fontSize = 12.sp, color = if (meetingSoon) Color.White else SideCarColors.Muted)
                     Text(next.first.subject, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+                // Answers served from the saved copy mean the kiosk isn't really answering, whatever the last connect said.
+                val stale by app.sidecarmonitor.data.OfflineCache.staleSince.collectAsState()
+                val live = state.connected && stale == null
                 Text(
-                    if (state.connected) "Kiosk ${state.connectionLabel}" else (state.lastError ?: "Connecting…"),
-                    color = if (state.connected) SideCarColors.Ok else SideCarColors.Muted, fontSize = 13.sp,
+                    if (live) "Kiosk ${state.connectionLabel}" else if (state.connected) "Kiosk out of reach" else (state.lastError ?: "Connecting…"),
+                    color = if (live) SideCarColors.Ok else SideCarColors.Muted, fontSize = 13.sp,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
             }

@@ -113,7 +113,7 @@ fun BriefingDock(
     val active = player != null && loadedFor == podcast.at && ready
     val preparing = podcast.status == "preparing" || waiting
     val failed = podcast.status.startsWith("failed")
-    if (!active && !preparing && !failed && !ready && !podcast.text && podcast.candidates == 0) return // nothing to hear or read
+    if (!active && !preparing && !failed && !ready && !(podcast.text && !podcast.cleared) && podcast.candidates == 0) return // nothing to hear or read (a finished briefing's text doesn't count)
 
     fun clock(ms: Int) = "${ms / 60000}:${"%02d".format(ms / 1000 % 60)}"
     val minutes = (podcast.seconds / 60).toInt().coerceAtLeast(1)

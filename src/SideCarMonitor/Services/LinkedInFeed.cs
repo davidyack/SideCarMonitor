@@ -204,6 +204,10 @@ public sealed class LinkedInFeed
                 return ex.Message;
             }
 
+            // The feed always has posts; reading none means LinkedIn changed its page (the reader saved a screenshot).
+            if (read.Count == 0)
+                throw new InvalidOperationException("Read no posts: LinkedIn's page has probably changed (see linkedin-diag.png in the kiosk's LocalAppData folder)");
+
             var fresh = read.Where(p => !State.Posts.ContainsKey(p.Urn)).ToList();
             var n = 0;
             foreach (var p in fresh)

@@ -86,7 +86,8 @@ public static class LinkedInReader
             // The feed scrolls an inner panel, not the window: bring the last loaded post into view so more load.
             await page.EvaluateAsync("""
                 () => {
-                  const p = document.querySelectorAll('[data-view-name="feed-full-update"]');
+                  let p = document.querySelectorAll('[data-view-name="feed-full-update"]');
+                  if (!p.length) p = [...document.querySelectorAll('[data-testid="mainFeed"] > div')].filter(d => d.firstElementChild);
                   let sc = p.length ? p[p.length - 1] : null;
                   while (sc && !(sc.scrollHeight > sc.clientHeight + 50 && /(auto|scroll)/.test(getComputedStyle(sc).overflowY))) sc = sc.parentElement;
                   if (sc) sc.scrollTop += 1200 + Math.floor(Math.random() * 500); else window.scrollBy(0, 1200);
@@ -94,7 +95,42 @@ public static class LinkedInReader
                 """);
             await Task.Delay(random.Next(1800, 4200), ct);
         }
+        if (posts.Count == 0) await SaveDiagnosticsAsync(page);
         return posts.Values.Take(maxPosts).ToList();
+    }
+
+    /// <summary>Where an empty read leaves a screenshot and a page summary (URL, title, the markup's view names).</summary>
+    public static string DiagnosticsPath { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarMonitor", "linkedin-diag");
+
+    // A feed with no posts is almost always LinkedIn changing its page, not a quiet day: keep evidence to fix the reader.
+    private static async Task SaveDiagnosticsAsync(IPage page)
+    {
+        try
+        {
+            await page.ScreenshotAsync(new PageScreenshotOptions { Path = DiagnosticsPath + ".png" });
+            var summary = await page.EvaluateAsync<string>("""
+                () => {
+                  const names = {};
+                  for (const e of document.querySelectorAll('[data-view-name]')) { const n = e.getAttribute('data-view-name'); names[n] = (names[n] || 0) + 1; }
+                  const testids = {};
+                  for (const e of document.querySelectorAll('[data-testid]')) { const n = e.getAttribute('data-testid'); testids[n] = (testids[n] || 0) + 1; }
+                  const feed = document.querySelector('[data-testid="mainFeed"]');
+                  const attrs = e => [...e.attributes].map(a => a.name + '=' + a.value.slice(0, 80)).join(' ');
+                  const sample = feed ? [...feed.children].slice(0, 6).map(c => ({
+                    tag: c.tagName, attrs: attrs(c), depthChildren: c.children.length,
+                    links: [...c.querySelectorAll('a[href]')].slice(0, 12).map(a => (a.getAttribute('aria-label') || a.innerText || '').trim().slice(0, 60) + ' -> ' + a.getAttribute('href').slice(0, 120)),
+                    testids: [...c.querySelectorAll('[data-testid]')].map(e => e.getAttribute('data-testid')).slice(0, 20),
+                    componentkeys: [...c.querySelectorAll('[componentkey]')].map(e => e.getAttribute('componentkey').slice(0, 60)).slice(0, 8),
+                    text: (c.innerText || '').slice(0, 400) })) : [];
+                  return JSON.stringify({ sample, url: location.href, title: document.title, viewNames: names, testIds: testids,
+                    urns: document.querySelectorAll('[data-urn],[data-id^="urn:"]').length,
+                    text: (document.body.innerText || '').slice(0, 1500) }, null, 1);
+                }
+                """);
+            await File.WriteAllTextAsync(DiagnosticsPath + ".json", summary);
+        }
+        catch (Exception) { }
     }
 
     /// <summary>Reads a person's (or company's) recent posts from their activity page. Only when you tap Refresh.</summary>
@@ -160,6 +196,39 @@ public static class LinkedInReader
               promoted: /\bPromoted\b/.test(raw.slice(0, 400)),
               link: postLink,
               raw: raw.slice(0, 2000),
+            });
+          }
+          // LinkedIn's markup (Dec 2026): [data-testid="mainFeed"] > div cards whose text starts "Feed post";
+          // the post text is [data-testid="expandable-text-box"] (a second one is the reshared post), no view names.
+          const feed = document.querySelector('[data-testid="mainFeed"]');
+          const ctxRe = /(likes this|loves this|celebrates this|supports this|finds this|commented on this|reposted this|replied|^Followed by|^Suggested|^Recommended for you|insightful|funny|curious about this)/i;
+          const ageRe = /^(\d+(m|h|d|w|mo|yr))\b/;
+          for (const n of feed ? feed.children : []) {
+            const raw = txt(n);
+            if (!raw.startsWith('Feed post')) continue;
+            const lines = raw.split('\n').map(l => l.trim()).filter(l => l && l !== 'Feed post' && l !== '•');
+            let i = 0, context = '';
+            if (lines[0] && ctxRe.test(lines[0])) { context = lines[0]; i = 1; }
+            const author = (lines[i] || '').split(' • ')[0].trim();
+            const profiles = [...n.querySelectorAll('a[href]')].filter(a => /linkedin\.com\/(in|company|showcase|school)\//.test(a.href));
+            const authorLink = profiles.find(a => txt(a).startsWith(author) && author) || profiles.find(a => txt(a) && !/^View /.test(a.getAttribute('aria-label') || '')) || profiles[0];
+            const after = lines.slice(i + 1, i + 6).filter(l => !l.startsWith('•') && !ageRe.test(l) && !/followers$/.test(l)
+              && !/^(Follow|Following|Connect|Promoted|View my blog|View my services|Visit my website|Book an appointment|Premium)$/i.test(l));
+            const headline = after[0] || '';
+            const age = ((lines.find(l => ageRe.test(l)) || '').match(ageRe) || [''])[0];
+            const boxes = [...n.querySelectorAll('[data-testid="expandable-text-box"]')].map(txt).filter(Boolean);
+            let text = boxes[0] || '';
+            if (boxes.length > 1) text += '\n\nReshared: ' + boxes.slice(1).join('\n\n');
+            if (!text) { const ai = lines.findIndex(l => l === 'Connect' || l === 'Follow' || ageRe.test(l)); text = lines.slice(ai + 1).join('\n'); }
+            const postLink = [...n.querySelectorAll('a[href*="/feed/update/"], a[href*="/posts/"]')].map(a => a.href.split('?')[0])[0] || '';
+            out.push({
+              urn: hash(author + '|' + text.slice(0, 300)),
+              author, authorUrl: authorLink ? authorLink.href.split('?')[0] : '',
+              // Pages without a tagline: the "headline" found is just the post's first line.
+              headline: text.startsWith(headline.slice(0, 40)) ? '' : headline, age, text: text.slice(0, 4000), context,
+              // Sponsored cards carry "Promoted", or have no author profile and no age at all.
+              promoted: lines.slice(0, 8).includes('Promoted') || (!authorLink && !age),
+              link: postLink, raw: raw.slice(0, 2000),
             });
           }
           return out.filter(p => p.author || p.text);
