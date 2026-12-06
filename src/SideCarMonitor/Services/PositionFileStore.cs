@@ -30,17 +30,41 @@ public sealed class PositionFileStore
 
     public PositionFileStore(double defaultSensitivity = 1.0) => _defaultSensitivity = MonitorSignals.ClampSensitivity(defaultSensitivity);
 
+    /// <summary>
+    /// The account totals (total across portfolios, each portfolio's value) that must never show in a position file.
+    /// Everything the agent wrote is masked with them (<see cref="PositionFiles.Redact"/>) when a file is read, so the
+    /// kiosk page, the phone / desk (gateway) and the agent's own prompt never see one, whatever an older file holds.
+    /// </summary>
+    public Func<IReadOnlyList<decimal>>? Sensitive { get; set; }
+
+    private IReadOnlyList<decimal> _amounts = [];
+    private DateTime _amountsAt = DateTime.MinValue;
+
+    /// <summary>The totals, recomputed at most every 30 seconds (Get is called per holding in some lists).</summary>
+    private IReadOnlyList<decimal> Amounts()
+    {
+        if (Sensitive is null) return [];
+        if (DateTime.UtcNow - _amountsAt < TimeSpan.FromSeconds(30)) return _amounts;
+        try { _amounts = Sensitive(); } catch (Exception ex) when (ex is InvalidOperationException or ArgumentException) { }
+        _amountsAt = DateTime.UtcNow;
+        return _amounts;
+    }
+
     private static string? PathFor(string symbol) => PositionFiles.FileName(symbol) is { } name ? Path.Combine(Folder, name) : null;
 
-    /// <summary>The file for a symbol, or null when there's none yet.</summary>
+    /// <summary>The file for a symbol (account totals masked), or null when there's none yet.</summary>
     public PositionFile? Get(string symbol)
     {
         if (PathFor(symbol) is not { } path) return null;
+        var amounts = Amounts(); // outside the lock: it reads the stocks snapshot
+        PositionFile? f;
         lock (_lock)
         {
-            try { return File.Exists(path) ? JsonSerializer.Deserialize<PositionFile>(File.ReadAllText(path), Json) : null; }
+            try { f = File.Exists(path) ? JsonSerializer.Deserialize<PositionFile>(File.ReadAllText(path), Json) : null; }
             catch (Exception ex) when (ex is JsonException or IOException) { return null; }
         }
+        if (f is not null && amounts.Count > 0) PositionFiles.Redact(f, amounts);
+        return f;
     }
 
     /// <summary>The file for a symbol, a new empty one when there's none (not saved until changed).</summary>
@@ -52,11 +76,13 @@ public sealed class PositionFileStore
     {
         if (PathFor(symbol) is not { } path) throw new ArgumentException("Not a symbol");
         PositionFile f;
+        var amounts = Amounts();
         lock (_lock)
         {
             f = GetOrNew(symbol);
             change(f);
             PositionFiles.TrimLog(f);
+            if (amounts.Count > 0) PositionFiles.Redact(f, amounts); // saved masked, not only shown masked
             Directory.CreateDirectory(Folder);
             var tmp = path + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(f, Json));

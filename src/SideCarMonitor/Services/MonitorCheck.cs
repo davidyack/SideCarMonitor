@@ -36,13 +36,20 @@ public static class MonitorCheck
             quote = (await t.QuotesAsync([symbol])).FirstOrDefault();
             return quote is null ? null : new { quote.Last, quote.ChangePercent, quote.Volume, quote.AverageVolume };
         });
+        TimeOnly? close = null; // the day's close on an early-close day (13:00), from the market calendar
+        try
+        {
+            if (t.HasToken && (await t.CalendarDaysAsync(today.Year, today.Month)).FirstOrDefault(d => d.Date == today) is { Status: "open" } day)
+                close = MonitorSignals.ParseClose(day.OpenEnd);
+        }
+        catch (Tradier.TradierException) { }
         await Step("signals", () =>
         {
             var daily = bars.Where(b => b.Date < today).Select(b => new DailyBar(b.Date, b.Open, b.High, b.Low, b.Close, b.Volume)).ToList();
             var closes = daily.Select(b => b.Close).ToList();
             var q = quote;
             var et = TimeZoneInfo.ConvertTime(DateTime.Now, TimeZoneInfo.Local, TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time"));
-            var fraction = et.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ? null : MonitorSignals.SessionFraction(TimeOnly.FromDateTime(et));
+            var fraction = et.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ? null : MonitorSignals.SessionFraction(TimeOnly.FromDateTime(et), close);
             var live = new LiveQuote(q?.Last, q?.PrevClose, q?.Open, q?.High, q?.Low, q?.Volume, q?.AverageVolume);
             var normal = MonitorSignals.Evaluate(new MonitorInput(daily, live, fraction), 1.0);
             var sensitive = MonitorSignals.Evaluate(new MonitorInput(daily, live, fraction), 4.0);
@@ -51,7 +58,7 @@ public static class MonitorCheck
                 dailyVolatilityPct = MonitorSignals.Volatility(closes) is { } sd ? Math.Round(sd * 100, 2) : (double?)null,
                 atr14 = MonitorSignals.Atr(daily) is { } a ? Math.Round(a, 2) : (double?)null,
                 avgVolume20 = MonitorSignals.AverageVolume(daily),
-                sessionFraction = fraction,
+                sessionFraction = fraction, sessionClose = close?.ToString("HH:mm") ?? "16:00",
                 atSensitivity1 = normal.Select(s => new { s.Kind, s.Level, s.Threshold, s.Urgent }),
                 atSensitivity4 = sensitive.Select(s => new { s.Kind, s.Level, s.Threshold, s.Urgent }),
             });

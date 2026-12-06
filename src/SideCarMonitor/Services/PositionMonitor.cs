@@ -33,6 +33,10 @@ namespace SideCarMonitor.Services;
 public sealed class PositionMonitor
 {
     public const string TurnPrefix = "mon-";
+    /// <summary>Follow-up turns: still monitor turns (they start with <see cref="TurnPrefix"/>), held to one further follow-up.</summary>
+    public const string FollowUpTurnPrefix = "mon-fu-";
+    /// <summary>A monitor turn's time limit, counted from when the agent starts it (the agent aborts it then).</summary>
+    public static readonly TimeSpan TurnLimit = TimeSpan.FromMinutes(8);
     private const string Attribution = "SideCar > position monitor";
     public static string LogPath { get; } = Path.Combine(AppSettings.SettingsDirectory, "monitor.log");
     private static readonly string StatePath = Path.Combine(
@@ -70,9 +74,23 @@ public sealed class PositionMonitor
         _stocks.QuotesRefreshed += () => _ = Task.Run(CheckSignalsAsync);
         _stocks.MonitorChanged += (symbol, on) =>
         {
-            if (on) _ = Task.Run(() => { EnsureSetup(symbol); return RunQueueAsync(); });
-            else { lock (_lock) _state.Queue.RemoveAll(w => w.Symbols.Count == 1 && w.Symbols[0] == symbol); SaveState(); }
+            if (on)
+            {
+                // Only stocks / ETFs get a position file and a setup turn; a CD / bond is watched for maturity by the tick.
+                if (_stocks.MonitoredHoldings().Any(m => m.Holding.Symbol == symbol && m.Holding.KindOrStock == HoldingKinds.Stock))
+                    _ = Task.Run(() => { EnsureSetup(symbol); return RunQueueAsync(); });
+            }
+            else if (!_stocks.IsMonitored(symbol)) // another portfolio may still monitor the same symbol
+            {
+                lock (_lock)
+                {
+                    _state.Queue.RemoveAll(w => w.Symbols.Count == 1 && w.Symbols[0] == symbol);
+                    _state.Pending.RemoveAll(p => p.Symbol == symbol);
+                }
+                SaveState();
+            }
         };
+        _agent.TurnFinished += turn => { lock (_lock) _booked.Remove(turn); };
     }
 
     public bool Enabled => _settings.MonitorEnabled;
@@ -96,20 +114,6 @@ public sealed class PositionMonitor
     public void Stop() => _cts?.Cancel();
 
     // ---- State ----
-
-    public sealed class Work
-    {
-        public string Id { get; set; } = "";
-        /// <summary>signal, event, followup, setup, sweep, weekly, portfolio.</summary>
-        public string Kind { get; set; } = "";
-        public List<string> Symbols { get; set; } = [];
-        public List<string> Reasons { get; set; } = [];
-        public bool Urgent { get; set; }
-        public DateTime Created { get; set; }
-        /// <summary>Set when the budget pushed it to a later day.</summary>
-        public DateTime? DeferredAt { get; set; }
-        public int Attempts { get; set; }
-    }
 
     public sealed class FundCache
     {
@@ -139,24 +143,34 @@ public sealed class PositionMonitor
     {
         public Dictionary<string, int> Turns { get; set; } = [];
         public Dictionary<string, WakeMemory> Wakes { get; set; } = [];
-        public List<Work> Queue { get; set; } = [];
+        public List<MonitorWork> Queue { get; set; } = [];
+        /// <summary>Routine filings (Form 4s...) waiting for the next look at their symbol or the sweep (kept across restarts).</summary>
+        public List<PendingNote> Pending { get; set; } = [];
         public string LastSweep { get; set; } = "";
         public Dictionary<string, string> WeeklyDone { get; set; } = [];
         public string LastPortfolio { get; set; } = "";
         public Dictionary<string, List<string>> SeenFilings { get; set; } = [];
         public Dictionary<string, DateTime> FilingsChecked { get; set; } = [];
         public Dictionary<string, FundCache> Fundamentals { get; set; } = [];
-        public HashSet<string> EventsWoken { get; set; } = [];
+        /// <summary>Event keys already woken, oldest first (a list, so pruning drops the oldest).</summary>
+        public List<string> EventsWoken { get; set; } = [];
         public string BudgetNoteDay { get; set; } = "";
         public Dictionary<string, string> Calendar { get; set; } = [];
+        /// <summary>The regular session's close on early-close days ("13:00"), from the same calendar.</summary>
+        public Dictionary<string, string> CalendarClose { get; set; } = [];
+        /// <summary>1 once the cached calendar includes early closes (older caches are fetched again).</summary>
+        public int CalendarVersion { get; set; }
         public Dictionary<string, DateTime> SetupTried { get; set; } = [];
         public List<RunRecord> Runs { get; set; } = [];
     }
 
     private static State LoadState()
     {
-        try { return File.Exists(StatePath) ? JsonSerializer.Deserialize<State>(File.ReadAllText(StatePath), Json) ?? new State() : new State(); }
-        catch (Exception ex) when (ex is JsonException or IOException or NotSupportedException) { return new State(); }
+        State s;
+        try { s = File.Exists(StatePath) ? JsonSerializer.Deserialize<State>(File.ReadAllText(StatePath), Json) ?? new State() : new State(); }
+        catch (Exception ex) when (ex is JsonException or IOException or NotSupportedException) { s = new State(); }
+        if (s.CalendarVersion < 1) { s.Calendar.Clear(); s.CalendarClose.Clear(); s.CalendarVersion = 1; }
+        return s;
     }
 
     private void SaveState()
@@ -169,7 +183,8 @@ public sealed class PositionMonitor
             var monthAgo = DateOnly.FromDateTime(DateTime.Today.AddDays(-30));
             foreach (var k in _state.Wakes.Where(kv => kv.Value.Date < monthAgo).Select(kv => kv.Key).ToList()) _state.Wakes.Remove(k);
             foreach (var list in _state.SeenFilings.Values) if (list.Count > 200) list.RemoveRange(0, list.Count - 200);
-            if (_state.EventsWoken.Count > 500) _state.EventsWoken = _state.EventsWoken.TakeLast(300).ToHashSet();
+            if (_state.EventsWoken.Count > 500) _state.EventsWoken.RemoveRange(0, _state.EventsWoken.Count - 300); // the oldest go
+            MonitorQueue.Trim(_state.Queue);
             if (_state.Runs.Count > 60) _state.Runs.RemoveRange(0, _state.Runs.Count - 60);
             try
             {
@@ -187,7 +202,8 @@ public sealed class PositionMonitor
 
     public int TurnsToday { get { lock (_lock) return _state.Turns.GetValueOrDefault(Day(DateTime.Now)); } }
 
-    /// <summary>For the gateway / pages: budget, queue and the last runs (no content).</summary>
+    /// <summary>For the gateway / pages: budget, queue and the last runs (no content). A snapshot: every list is copied
+    /// under the lock, so serializing it later can't race the monitor changing the queue.</summary>
     public object Status()
     {
         lock (_lock)
@@ -195,18 +211,22 @@ public sealed class PositionMonitor
             {
                 enabled = Enabled, turnsToday = _state.Turns.GetValueOrDefault(Day(DateTime.Now)), dailyTurns = _settings.MonitorDailyTurns,
                 queued = _state.Queue.Count, deferred = _state.Queue.Count(w => w.DeferredAt is not null),
-                queue = _state.Queue.Select(w => new { kind = w.Kind, symbols = w.Symbols, urgent = w.Urgent, deferred = w.DeferredAt is not null }).ToList(),
+                queue = _state.Queue.Select(w => new { kind = w.Kind, symbols = w.Symbols.ToList(), urgent = w.Urgent, deferred = w.DeferredAt is not null }).ToList(),
+                pendingFilings = _state.Pending.Count,
                 lastSweep = _state.LastSweep.Length > 0 ? _state.LastSweep : null,
-                runs = _state.Runs.AsEnumerable().Reverse().Take(15).Select(r => new { at = r.At, kind = r.Kind, symbols = r.Symbols, result = r.Result, card = r.Card, title = r.Title }).ToList(),
+                runs = _state.Runs.AsEnumerable().Reverse().Take(15).Select(r => new { at = r.At, kind = r.Kind, symbols = r.Symbols.ToList(), result = r.Result, card = r.Card, title = r.Title }).ToList(),
             };
     }
+
+    /// <summary>A copy of a run record (callers outside the lock get their own lists).</summary>
+    private static RunRecord Copy(RunRecord r) => new() { At = r.At, Kind = r.Kind, Symbols = [.. r.Symbols], Result = r.Result, Card = r.Card, Title = r.Title };
 
     /// <summary>The latest runs that published something (newest first), for Insights' monitor highlights. Titles were
     /// masked for account totals when recorded.</summary>
     public List<RunRecord> RecentFindings(int count = 6, int days = 14)
     {
         var since = DateTime.Now.AddDays(-days);
-        lock (_lock) return _state.Runs.Where(r => r.At >= since && r.Card != "none" && r.Title.Length > 0).Reverse().Take(count).ToList();
+        lock (_lock) return _state.Runs.Where(r => r.At >= since && r.Card != "none" && r.Title.Length > 0).Reverse().Take(count).Select(Copy).ToList();
     }
 
     public int DailyTurns => _settings.MonitorDailyTurns;
@@ -214,7 +234,18 @@ public sealed class PositionMonitor
     /// <summary>The last runs that covered one symbol (for its holding page).</summary>
     public List<RunRecord> RunsFor(string symbol)
     {
-        lock (_lock) return _state.Runs.Where(r => r.Symbols.Contains(symbol)).Reverse().Take(10).ToList();
+        lock (_lock) return _state.Runs.Where(r => r.Symbols.Contains(symbol)).Reverse().Take(10).Select(Copy).ToList();
+    }
+
+    /// <summary>Adds an event key; false when it was already woken.</summary>
+    private bool MarkWoken(string key)
+    {
+        lock (_lock)
+        {
+            if (_state.EventsWoken.Contains(key)) return false;
+            _state.EventsWoken.Add(key);
+            return true;
+        }
     }
 
     // ---- Time and the market calendar ----
@@ -231,25 +262,41 @@ public sealed class PositionMonitor
         TimeOnly.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.None, out var t) ? t : fallback;
 
     /// <summary>Whether the US market is open on this (Eastern) date: Tradier's calendar, else Monday-Friday.</summary>
-    private async Task<bool> IsTradingDayAsync(DateOnly d)
+    private async Task<bool> IsTradingDayAsync(DateOnly d) => (await MarketDayAsync(d)).Open;
+
+    /// <summary>
+    /// The market calendar for an (Eastern) date: open or not, and the regular session's close (13:00 on an early-close
+    /// day; null = the usual 16:00). From Tradier's calendar (cached in the state), else Monday-Friday.
+    /// </summary>
+    private async Task<(bool Open, TimeOnly? Close)> MarketDayAsync(DateOnly d)
     {
         var key = d.ToString("yyyy-MM-dd");
-        lock (_lock) if (_state.Calendar.TryGetValue(key, out var status)) return status == "open";
+        (bool, TimeOnly?) Cached(string status) =>
+            (status == "open", status == "open" ? MonitorSignals.ParseClose(_state.CalendarClose.GetValueOrDefault(key)) : null);
+        lock (_lock) if (_state.Calendar.TryGetValue(key, out var status)) return Cached(status);
         if (_stocks.Client.HasToken)
         {
             try
             {
-                var month = await _stocks.Client.CalendarAsync(d.Year, d.Month);
+                var month = await _stocks.Client.CalendarDaysAsync(d.Year, d.Month);
                 lock (_lock)
                 {
-                    foreach (var k in _state.Calendar.Keys.Where(k => string.CompareOrdinal(k, Day(DateTime.Today.AddDays(-40))) < 0).ToList()) _state.Calendar.Remove(k);
-                    foreach (var (date, status) in month) _state.Calendar[date.ToString("yyyy-MM-dd")] = status;
-                    if (_state.Calendar.TryGetValue(key, out var st)) return st == "open";
+                    var old = Day(DateTime.Today.AddDays(-40));
+                    foreach (var k in _state.Calendar.Keys.Where(k => string.CompareOrdinal(k, old) < 0).ToList()) _state.Calendar.Remove(k);
+                    foreach (var k in _state.CalendarClose.Keys.Where(k => string.CompareOrdinal(k, old) < 0).ToList()) _state.CalendarClose.Remove(k);
+                    foreach (var day in month)
+                    {
+                        var k = day.Date.ToString("yyyy-MM-dd");
+                        _state.Calendar[k] = day.Status;
+                        if (MonitorSignals.ParseClose(day.OpenEnd) is { } close && close < MonitorSignals.RegularClose) _state.CalendarClose[k] = close.ToString("HH:mm");
+                        else _state.CalendarClose.Remove(k);
+                    }
+                    if (_state.Calendar.TryGetValue(key, out var st)) return Cached(st);
                 }
             }
             catch (Tradier.TradierException) { }
         }
-        return d.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday);
+        return (d.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday), null);
     }
 
     // ---- The minute tick ----
@@ -266,6 +313,7 @@ public sealed class PositionMonitor
                 // Drop queued work for names no longer monitored (the portfolio note stays).
                 _state.Queue.RemoveAll(w => w.Kind != "portfolio" && w.Symbols.Count > 0 && !w.Symbols.Any(symbols.Contains));
                 foreach (var w in _state.Queue) w.Symbols.RemoveAll(s => !symbols.Contains(s));
+                _state.Pending.RemoveAll(p => !symbols.Contains(p.Symbol));
             }
             if (symbols.Count == 0) { SaveState(); return; }
             foreach (var s in monitored.Where(m => m.Holding.KindOrStock == HoldingKinds.Stock).Select(m => m.Holding.Symbol).Distinct()) EnsureSetup(s);
@@ -280,31 +328,14 @@ public sealed class PositionMonitor
         finally { _checkGate.Release(); }
     }
 
+    /// <summary>
+    /// Queues work (<see cref="MonitorQueue.Add"/>): one item per kind and symbol (a signal + a filing for the same name
+    /// become one look), a sweep / portfolio note merges with an earlier one still waiting (no stale duplicates after a
+    /// deferral), waiting routine filings for the symbols join it, and the queue is capped.
+    /// </summary>
     private void Enqueue(string kind, IEnumerable<string> symbols, IEnumerable<string> reasons, bool urgent = false)
     {
-        var syms = symbols.Distinct().ToList();
-        var why = reasons.Where(r => r.Trim().Length > 0).ToList();
-        lock (_lock)
-        {
-            // One item per kind and symbol: new reasons join it (a signal + a filing for the same name become one look).
-            var mergeable = kind is "signal" or "event" or "followup" or "setup" or "weekly";
-            var existing = mergeable && syms.Count == 1
-                ? _state.Queue.FirstOrDefault(w => w.Symbols.Count == 1 && w.Symbols[0] == syms[0] && (w.Kind == kind || (w.Kind is "signal" or "event" or "followup" && kind is "signal" or "event" or "followup")))
-                : kind is "sweep" or "portfolio" ? _state.Queue.FirstOrDefault(w => w.Kind == kind && w.Created.Date == DateTime.Today) : null;
-            if (existing is not null)
-            {
-                foreach (var r in why) if (!existing.Reasons.Contains(r)) existing.Reasons.Add(r);
-                existing.Urgent |= urgent;
-                if (urgent) existing.DeferredAt = null; // an urgent wake can use the reserve today
-                // A signal outranks an event or follow-up in the same item.
-                if (MonitorRules.Rank(kind, false) < MonitorRules.Rank(existing.Kind, false)) existing.Kind = kind;
-            }
-            else
-                _state.Queue.Add(new Work
-                {
-                    Id = Guid.NewGuid().ToString("N")[..8], Kind = kind, Symbols = syms, Reasons = why, Urgent = urgent, Created = DateTime.Now,
-                });
-        }
+        lock (_lock) MonitorQueue.Add(_state.Queue, kind, symbols, reasons, urgent, DateTime.Now, _state.Pending);
     }
 
     /// <summary>A newly monitored stock without a position file gets a setup turn (written by the agent).</summary>
@@ -339,8 +370,11 @@ public sealed class PositionMonitor
         var et = NowEastern();
         var today = DateOnly.FromDateTime(et);
         double? fraction = null;
-        if (clock?.IsOpen == true) fraction = MonitorSignals.SessionFraction(TimeOnly.FromDateTime(et)) ?? 0;
-        else if (et.TimeOfDay >= TimeSpan.FromHours(16) && clock?.Date == today.ToString("yyyy-MM-dd") && await IsTradingDayAsync(today)) fraction = 1;
+        // Early-close days (13:00) end the session early: the session curve and "after the close" follow the calendar.
+        var (openToday, close) = await MarketDayAsync(today);
+        var closeAt = close ?? MonitorSignals.RegularClose;
+        if (clock?.IsOpen == true) fraction = MonitorSignals.SessionFraction(TimeOnly.FromDateTime(et), close) ?? 0;
+        else if (TimeOnly.FromDateTime(et) >= closeAt && clock?.Date == today.ToString("yyyy-MM-dd") && openToday) fraction = 1;
         var any = false;
         foreach (var symbol in _stocks.MonitoredHoldings().Where(m => m.Holding.KindOrStock == HoldingKinds.Stock).Select(m => m.Holding.Symbol).Distinct())
         {
@@ -377,7 +411,7 @@ public sealed class PositionMonitor
             var days = HoldingKinds.DaysToMaturity(m.Holding.Maturity, today)!.Value;
             if (MonitorRules.MaturityStage(days) is not { } stage) continue;
             var key = $"{m.Holding.Symbol}|maturity|{stage}";
-            lock (_lock) if (!_state.EventsWoken.Add(key)) continue;
+            if (!MarkWoken(key)) continue;
             var name = m.Holding.Name ?? m.Holding.Symbol;
             Enqueue("event", [m.Holding.Symbol], [stage == "matured"
                 ? $"{name} ({m.PortfolioName}) matured on {m.Holding.Maturity:yyyy-MM-dd}: what should happen to the proceeds (roll, ladder, cash)?"
@@ -417,7 +451,7 @@ public sealed class PositionMonitor
                     reason = $"Ex-dividend on {e.Date:yyyy-MM-dd} ({e.What}): any change to the payout or coverage?";
                 if (reason is null) continue;
                 var key = $"{symbol}|{e.Kind}|{e.Date:yyyy-MM-dd}";
-                lock (_lock) if (!_state.EventsWoken.Add(key)) continue;
+                if (!MarkWoken(key)) continue;
                 Enqueue("event", [symbol], [reason]);
             }
         }
@@ -445,6 +479,12 @@ public sealed class PositionMonitor
                 SystemEvents.Report("Position monitor: SEC check failed", ex.Message, dedupe: TimeSpan.FromHours(6));
                 continue;
             }
+            catch (Exception ex) when (ex is IOException or JsonException or HttpRequestException or InvalidOperationException or TaskCanceledException)
+            {
+                // One bad answer for one name mustn't abort the whole tick (the other names, the sweep, the queue).
+                SystemEvents.Report("Position monitor: SEC check failed", ex.GetType().Name, dedupe: TimeSpan.FromHours(6));
+                continue;
+            }
             List<SecEdgar.Filing> fresh;
             lock (_lock)
             {
@@ -463,19 +503,21 @@ public sealed class PositionMonitor
             if (own.Count > 0) Enqueue("event", [symbol], reasons);
             else
             {
-                // Insider / routine forms ride along with the next look at the name (or the sweep) instead of their own turn.
+                // Insider / routine forms ride along with the next look at the name (or the sweep) instead of their own
+                // turn. Kept in the state, so a restart doesn't lose them.
                 lock (_lock)
                 {
-                    if (_state.Queue.FirstOrDefault(w => w.Symbols.Contains(symbol)) is { } w) w.Reasons.AddRange(reasons.Where(r => !w.Reasons.Contains(r)));
-                    else _pendingNotes.AddRange(reasons.Select(r => (symbol, r)));
+                    if (_state.Queue.FirstOrDefault(w => w.Symbols.Contains(symbol)) is { } w)
+                    {
+                        w.Reasons.AddRange(reasons.Where(r => !w.Reasons.Contains(r)));
+                        if (w.Reasons.Count > MonitorQueue.MaxReasons) w.Reasons.RemoveRange(1, w.Reasons.Count - MonitorQueue.MaxReasons);
+                    }
+                    else MonitorQueue.AddPending(_state.Pending, symbol, reasons, DateTime.Now);
                 }
             }
             Log([symbol], "filings", $"{interesting.Count} new");
         }
     }
-
-    /// <summary>Routine filings (Form 4s...) waiting for the next sweep or look at the name.</summary>
-    private readonly List<(string Symbol, string Reason)> _pendingNotes = [];
 
     private async Task CheckScheduleAsync(IReadOnlyList<string> stockSymbols, bool anyMonitored)
     {
@@ -489,9 +531,8 @@ public sealed class PositionMonitor
             if (due)
             {
                 lock (_lock) _state.LastSweep = today.ToString("yyyy-MM-dd");
-                List<string> notes;
-                lock (_lock) { notes = _pendingNotes.Select(n => $"{n.Symbol}: {n.Reason}").ToList(); _pendingNotes.Clear(); }
-                Enqueue("sweep", stockSymbols, ["Daily sweep after the close: anything unusual today across the monitored names?", .. notes]);
+                // Waiting routine filings for these names join the sweep (MonitorQueue.Add takes them from the state).
+                Enqueue("sweep", stockSymbols, ["Daily sweep after the close: anything unusual today across the monitored names?"]);
             }
         }
         var days = MonitorRules.ParseDays(_settings.MonitorWeeklyDays);
@@ -529,7 +570,7 @@ public sealed class PositionMonitor
         {
             while (true)
             {
-                Work? next;
+                MonitorWork? next;
                 var today = Day(DateTime.Now);
                 lock (_lock)
                 {
@@ -559,7 +600,7 @@ public sealed class PositionMonitor
         finally { _runGate.Release(); }
     }
 
-    private async Task BudgetNoteAsync(int used, List<Work> deferred)
+    private async Task BudgetNoteAsync(int used, List<MonitorWork> deferred)
     {
         var list = string.Join("\n", deferred.Take(15).Select(w => $"- {w.Kind}" + (w.Symbols.Count is > 0 and <= 4 ? $" {string.Join(", ", w.Symbols)}" : w.Symbols.Count > 4 ? $" ({w.Symbols.Count} names)" : "")));
         var title = $"Monitoring budget used up today ({used} turns)";
@@ -573,13 +614,15 @@ public sealed class PositionMonitor
         AddActivity?.Invoke(title, body);
     }
 
-    private async Task RunOneAsync(Work work)
+    private async Task RunOneAsync(MonitorWork work)
     {
         var started = DateTime.Now;
         var record = new RunRecord { At = started, Kind = work.Kind, Symbols = [.. work.Symbols] };
         try
         {
-            var reply = await _agent.AskAsync(Prompt(work), TurnPrefix, TimeSpan.FromMinutes(8));
+            // Follow-up turns get their own prefix ("mon-fu-", still a monitor turn) so GuardTool can hold them to one
+            // further follow-up each. The 8 minutes count from when the agent starts the turn (AskAsync).
+            var reply = await _agent.AskAsync(Prompt(work), work.Kind == "followup" ? FollowUpTurnPrefix : TurnPrefix, TurnLimit);
             var env = MonitorEnvelope.Parse(reply, work.Symbols.Count == 1 ? $"{work.Symbols[0]}: position monitor" : "Position monitor");
             var card = env.Publish == "none" ? "none" : await PublishAsync(work, env);
             record.Result = "ok";
@@ -595,11 +638,13 @@ public sealed class PositionMonitor
             Log(work.Symbols, work.Kind, "error", null, why);
             SystemEvents.Report("Position monitor turn failed", $"{work.Kind} {string.Join(",", work.Symbols.Take(4))}: {why}", alert: true, dedupe: TimeSpan.FromMinutes(30));
             // One retry later in the day for event / signal / follow-up work; the scheduled kinds come round again anyway.
-            if (work.Attempts == 0 && work.Kind is "signal" or "event" or "followup" or "setup")
+            // Never after a timeout: the turn ran its full time (and the kiosk cancelled it), so a retry would spend
+            // another 8 minutes of budget on the same research and could publish twice.
+            if (work.Attempts == 0 && ex is not TimeoutException && work.Kind is "signal" or "event" or "followup" or "setup")
             {
                 work.Attempts++;
                 work.Created = DateTime.Now;
-                lock (_lock) _state.Queue.Add(work);
+                lock (_lock) { _state.Queue.Add(work); MonitorQueue.Trim(_state.Queue); }
             }
         }
         lock (_lock) _state.Runs.Add(record);
@@ -607,7 +652,7 @@ public sealed class PositionMonitor
     }
 
     /// <summary>Notes the run in each covered position file's log (what was looked at, whether anything was published).</summary>
-    private void RecordInFiles(Work work, MonitorEnvelope env, string card, DateTime started)
+    private void RecordInFiles(MonitorWork work, MonitorEnvelope env, string card, DateTime started)
     {
         foreach (var symbol in work.Symbols)
         {
@@ -641,15 +686,52 @@ public sealed class PositionMonitor
 
     /// <summary>The account totals (the total across portfolios and each portfolio's value), which must never reach a
     /// card. Gains / losses, today's change and per-holding values are allowed.</summary>
-    private List<decimal> SensitiveAmounts()
+    private List<decimal> SensitiveAmounts() => SensitiveAmounts(_stocks);
+
+    /// <summary>The account totals for any masking (cards, position files): the total and each portfolio's value.</summary>
+    public static List<decimal> SensitiveAmounts(StocksService stocks)
     {
-        var snap = _stocks.Snapshot();
+        var snap = stocks.Snapshot();
         var list = new List<decimal> { snap.Total.Value };
         foreach (var v in snap.Portfolios) list.Add(v.Figures.Value);
         return list;
     }
 
-    private async Task<string> PublishAsync(Work work, MonitorEnvelope env)
+    // ---- Follow-ups the monitor's turns book (schedule_task with a symbol), vetted before the scheduler sees them ----
+
+    /// <summary>Follow-ups booked per running monitor turn (cleared when the turn finishes).</summary>
+    private readonly Dictionary<string, int> _booked = [];
+
+    /// <summary>
+    /// <see cref="AgentHost.ToolGuard"/>: a monitor turn's schedule_task must be at least an hour ahead (a "now" or past
+    /// time would run at once and could loop) and within the per-turn cap (a follow-up turn may book one more, others
+    /// two; <see cref="MonitorRules.CheckFollowUpBooking"/>). The scheduler's own rules (monitored symbol, 3 waiting per
+    /// symbol, 120 days) still apply after this. Everything else passes.
+    /// </summary>
+    public object? GuardTool(AgentHost.ToolCall call)
+    {
+        if (call.Name != "schedule_task" || !call.Turn.StartsWith(TurnPrefix, StringComparison.Ordinal)) return null;
+        var a = call.Args as JsonObject ?? [];
+        var whenText = a["when"] is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : "";
+        DateTime? when = DateTime.TryParse(whenText, CultureInfo.CurrentCulture, DateTimeStyles.AssumeLocal | DateTimeStyles.AllowWhiteSpaces, out var w)
+            ? DateTime.SpecifyKind(w, DateTimeKind.Unspecified) : null;
+        var now = DateTime.Now;
+        var fromFollowUp = call.Turn.StartsWith(FollowUpTurnPrefix, StringComparison.Ordinal);
+        lock (_lock)
+        {
+            var booked = _booked.GetValueOrDefault(call.Turn);
+            if (MonitorRules.CheckFollowUpBooking(when, now, booked, fromFollowUp) is { } problem)
+            {
+                SystemEvents.Report("Refused a monitor follow-up", problem, dedupe: TimeSpan.FromMinutes(30));
+                return new { error = problem, now = now.ToString("dddd yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) };
+            }
+            if (_booked.Count > 50) _booked.Clear(); // turns that never reported finishing
+            if (when is not null) _booked[call.Turn] = booked + 1; // an unreadable time is refused by the scheduler, not counted
+        }
+        return null;
+    }
+
+    private async Task<string> PublishAsync(MonitorWork work, MonitorEnvelope env)
     {
         var amounts = SensitiveAmounts();
         string Clean(string s) => MonitorPrivacy.Redact(s, amounts);
@@ -689,7 +771,8 @@ public sealed class PositionMonitor
             {
                 ["topic"] = ScheduledJobRules.Short(title, 250),
                 ["context_blob"] = ScheduledJobRules.Short(body, 20_000) + footer,
-                ["sources"] = new JsonArray(env.Sources.Select(s => (JsonNode)new JsonObject { ["title"] = s.Title, ["url"] = s.Url }).ToArray()),
+                // Source titles are agent-written too ("Your $1.26M portfolio..."): masked like the rest.
+                ["sources"] = new JsonArray(env.Sources.Select(s => (JsonNode)new JsonObject { ["title"] = Clean(s.Title), ["url"] = s.Url }).ToArray()),
                 ["attribution"] = Attribution,
             }),
         };
@@ -702,7 +785,7 @@ public sealed class PositionMonitor
 
     // ---- The prompt ----
 
-    private string Prompt(Work work)
+    private string Prompt(MonitorWork work)
     {
         var now = DateTime.Now;
         var et = NowEastern();
@@ -739,9 +822,9 @@ public sealed class PositionMonitor
             lower it for a noisy one, and say why in sensitivityWhy), reviewed (what you looked at), nextCheck, and log (one
             line on what you found). Always respect "The user's notes" in a position file: they override your assumptions.
             Set your own cadence: for a specific later check (the day after an earnings date, a filing due, an ex-dividend date,
-            a CD maturity), book it with schedule_task(when, instructions, symbol) for that monitored symbol (one-time; it comes
-            back to you as a follow-up and counts against the daily budget). Don't book what the daily sweep or weekly review
-            already covers.
+            a CD maturity), book it with schedule_task(when, instructions, symbol) for that monitored symbol (one-time, at least
+            an hour ahead; it comes back to you as a follow-up and counts against the daily budget). At most two per look, and
+            a follow-up may book only one more. Don't book what the daily sweep or weekly review already covers.
 
             Rules:
             - NEVER state the account's total value or a portfolio's total value (not even worked out from shares × price).
@@ -774,7 +857,7 @@ public sealed class PositionMonitor
     };
 
     /// <summary>The holdings involved: position files, weights and per-share context (never total values).</summary>
-    private string HoldingsContext(Work work, StocksService.StocksSnapshot snap)
+    private string HoldingsContext(MonitorWork work, StocksService.StocksSnapshot snap)
     {
         var sb = new StringBuilder();
         var monitored = _stocks.MonitoredHoldings();

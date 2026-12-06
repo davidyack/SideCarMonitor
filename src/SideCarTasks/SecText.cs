@@ -174,8 +174,19 @@ public static class SecText
         return $"{digits[..10]}-{digits[10..12]}-{digits[12..]}";
     }
 
-    /// <summary>True for an https URL on sec.gov (www.sec.gov or sec.gov), the only place filing text is fetched from.</summary>
-    public static bool IsSecUrl(string? url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme == "https" && u.Host is "www.sec.gov" or "sec.gov" && u.Port == 443
-        && u.AbsolutePath.StartsWith("/Archives/edgar/data/", StringComparison.OrdinalIgnoreCase);
+    /// <summary>True for an https sec.gov archive URL (www.sec.gov, or bare sec.gov which <see cref="CanonicalSecUrl"/>
+    /// rewrites to www), the only place filing text is fetched from.</summary>
+    public static bool IsSecUrl(string? url) => CanonicalSecUrl(url) is not null;
+
+    /// <summary>
+    /// The URL as the kiosk fetches it: an https archive URL on www.sec.gov (bare sec.gov is rewritten to www.sec.gov,
+    /// the host the fetcher allows; it never follows redirects), or null for anything else.
+    /// </summary>
+    public static string? CanonicalSecUrl(string? url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || u.Scheme != "https" || u.Port != 443 || u.Host is not ("www.sec.gov" or "sec.gov")
+            || !u.AbsolutePath.StartsWith("/Archives/edgar/data/", StringComparison.OrdinalIgnoreCase) || u.UserInfo.Length > 0)
+            return null;
+        return new UriBuilder(u) { Host = "www.sec.gov", Port = -1 }.Uri.AbsoluteUri;
+    }
 }

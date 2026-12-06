@@ -80,8 +80,23 @@ public sealed class SecEdgar
             return ms.ToArray();
         }
         catch (HttpRequestException) { throw new SecException("Can't reach sec.gov"); }
+        // A connection dropped mid-body (HttpIOException is an IOException) or a broken stream.
+        catch (IOException) { throw new SecException("The connection to sec.gov broke off"); }
         catch (TaskCanceledException) when (!ct.IsCancellationRequested) { throw new SecException("sec.gov didn't answer in time"); }
         finally { _gate.Release(); }
+    }
+
+    /// <summary>Parses SEC JSON; a broken or truncated answer is a <see cref="SecException"/>, not a crash.</summary>
+    private static JsonNode? ParseJson(byte[] bytes)
+    {
+        try { return JsonNode.Parse(bytes); }
+        catch (JsonException) { throw new SecException("SEC sent an unreadable answer"); }
+    }
+
+    private static JsonNode? ParseJson(string text)
+    {
+        try { return JsonNode.Parse(text); }
+        catch (JsonException) { throw new SecException("SEC sent an unreadable answer"); }
     }
 
     // ---- Ticker → CIK ----
@@ -98,30 +113,45 @@ public sealed class SecEdgar
     private async Task EnsureTickersAsync(CancellationToken ct)
     {
         if (_tickers is not null && DateTime.Now - _tickersAt < TimeSpan.FromDays(7)) return;
-        string? text = null;
+        JsonNode? parsed = null;
         var fresh = File.Exists(TickersPath) && DateTime.Now - File.GetLastWriteTime(TickersPath) < TimeSpan.FromDays(7);
-        if (fresh) text = await File.ReadAllTextAsync(TickersPath, ct);
-        else
+        if (fresh) parsed = TryReadCache(TickersPath);
+        if (parsed is null)
         {
             try
             {
-                text = Encoding.UTF8.GetString(await GetAsync("https://www.sec.gov/files/company_tickers.json", ct, 20 * 1024 * 1024));
-                Directory.CreateDirectory(Dir);
-                await File.WriteAllTextAsync(TickersPath + ".tmp", text, ct);
-                File.Move(TickersPath + ".tmp", TickersPath, overwrite: true);
+                var text = Encoding.UTF8.GetString(await GetAsync("https://www.sec.gov/files/company_tickers.json", ct, 20 * 1024 * 1024));
+                parsed = ParseJson(text); // parsed before it replaces a good cache
+                try
+                {
+                    Directory.CreateDirectory(Dir);
+                    await File.WriteAllTextAsync(TickersPath + ".tmp", text, ct);
+                    File.Move(TickersPath + ".tmp", TickersPath, overwrite: true);
+                }
+                catch (IOException) { } // just not cached
             }
-            catch (SecException) when (File.Exists(TickersPath)) { text = await File.ReadAllTextAsync(TickersPath, ct); }
+            catch (SecException) when (File.Exists(TickersPath) && TryReadCache(TickersPath) is { } old) { parsed = old; }
         }
         var map = new Dictionary<string, Company>(StringComparer.OrdinalIgnoreCase);
-        if (JsonNode.Parse(text!) is JsonObject o)
+        if (parsed is JsonObject o)
             foreach (var (_, v) in o)
             {
-                var t = v?["ticker"]?.GetValue<string>();
+                var t = Str(v?["ticker"]);
                 if (t is null || v?["cik_str"] is not JsonValue cv || !cv.TryGetValue<long>(out var cik)) continue;
-                map.TryAdd(t.ToUpperInvariant(), new Company(cik, t.ToUpperInvariant(), v?["title"]?.GetValue<string>() ?? t));
+                map.TryAdd(t.ToUpperInvariant(), new Company(cik, t.ToUpperInvariant(), Str(v?["title"]) ?? t));
             }
+        if (map.Count == 0) throw new SecException("SEC's ticker list was empty or unreadable");
         _tickers = map;
         _tickersAt = DateTime.Now;
+    }
+
+    private static string? Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+
+    /// <summary>A cached JSON file, or null when it's missing, unreadable or broken (then it's fetched again).</summary>
+    private static JsonNode? TryReadCache(string path)
+    {
+        try { return File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) : null; }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { return null; }
     }
 
     // ---- Submissions ----
@@ -134,23 +164,26 @@ public sealed class SecEdgar
         lock (_submissions)
             if (_submissions.TryGetValue(cik, out var m) && DateTime.Now - m.At < maxAge) return m.Json;
         var path = SubmissionsPath(cik);
-        if (File.Exists(path) && DateTime.Now - File.GetLastWriteTime(path) < maxAge
-            && JsonNode.Parse(await File.ReadAllTextAsync(path, ct)) is { } cached)
+        if (File.Exists(path) && DateTime.Now - File.GetLastWriteTime(path) < maxAge && TryReadCache(path) is { } cached)
         {
             lock (_submissions) _submissions[cik] = (File.GetLastWriteTime(path), cached);
             return cached;
         }
         var bytes = await GetAsync($"https://data.sec.gov/submissions/CIK{cik:D10}.json", ct, 30 * 1024 * 1024);
-        var json = JsonNode.Parse(bytes) ?? throw new SecException("SEC sent an unreadable answer");
+        var json = ParseJson(bytes) as JsonObject ?? throw new SecException("SEC sent an unreadable answer");
         // Keep only what's used (the recent filings) so the cache stays small.
         var slim = new JsonObject
         {
-            ["cik"] = cik, ["name"] = json["name"]?.GetValue<string>(),
+            ["cik"] = cik, ["name"] = Str(json["name"]),
             ["filings"] = new JsonObject { ["recent"] = json["filings"]?["recent"]?.DeepClone() },
         };
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        await File.WriteAllTextAsync(path + ".tmp", slim.ToJsonString(), ct);
-        File.Move(path + ".tmp", path, overwrite: true);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await File.WriteAllTextAsync(path + ".tmp", slim.ToJsonString(), ct);
+            File.Move(path + ".tmp", path, overwrite: true);
+        }
+        catch (IOException) { } // just not cached on disk
         lock (_submissions) _submissions[cik] = (DateTime.Now, slim);
         return slim;
     }
@@ -158,7 +191,7 @@ public sealed class SecEdgar
     private static List<Filing> Parse(JsonNode sub, long cik)
     {
         var r = sub["filings"]?["recent"];
-        var company = sub["name"]?.GetValue<string>() ?? "";
+        var company = Str(sub["name"]) ?? "";
         string At(string key, int i) => r?[key] is JsonArray a && i < a.Count && a[i] is JsonValue v && v.TryGetValue<string>(out var s) ? s : "";
         var count = (r?["accessionNumber"] as JsonArray)?.Count ?? 0;
         var list = new List<Filing>(count);
@@ -212,9 +245,9 @@ public sealed class SecEdgar
             if (filing is null) return new { error = "Couldn't find that accession number. Pass the symbol too, or the filing's sec.gov URL from sec_filings." };
             url = filing.Url;
         }
-        else if (SecText.IsSecUrl(urlOrAccession))
+        else if (SecText.CanonicalSecUrl(urlOrAccession) is { } canonical)
         {
-            url = urlOrAccession;
+            url = canonical; // bare sec.gov becomes www.sec.gov, the host the fetcher allows
             var m = System.Text.RegularExpressions.Regex.Match(url, @"/data/\d+/(\d{18})/");
             if (m.Success && SecText.NormalizeAccession(m.Groups[1].Value) is { } a2) filing = FindCached(a2);
         }

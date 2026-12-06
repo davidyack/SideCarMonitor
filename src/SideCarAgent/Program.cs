@@ -7,6 +7,11 @@
 //                   {"type":"chat","id":"c2","text":"hi","conversation":"chat_ab12cd34ef56","model":"local"}
 //                        conversation: a saved chat with its own session (resumed from disk); none = the shared session
 //                        model: "local" (the kiosk's llama.cpp server) or "cloud" (default); only for conversations
+//                   {"type":"chat","id":"mon-1a2b3c4d","text":"...","background":true,"limitSeconds":480}
+//                        background: a turn the kiosk started itself (also implied by a background id prefix):
+//                                    memory and skill writes are refused, so nothing it reads can persist
+//                        limitSeconds: this turn's time limit, counted from when it starts (not while queued)
+//                   {"type":"cancel","id":"mon-1a2b3c4d"}   (the host gave up: skip it if queued, abort it if running)
 //                   {"type":"end_conversation","conversation":"chat_..."}   (that chat is closed: save memory, close its session)
 //                   {"type":"delete_conversation","conversation":"chat_..."} (permanently delete that chat's session)
 //                   {"type":"tool_result","id":"t1","result":{...}}
@@ -14,6 +19,7 @@
 //                   {"type":"shutdown"}
 //   agent -> host : {"type":"ready"} {"type":"delta","id","text"} {"type":"message","id","text","model"}
 //                   {"type":"idle","id"} {"type":"error","id","message"}
+//                   {"type":"started","id"}                    (a queued turn began: the host's timer starts now)
 //                   {"type":"tool","id","name"}               (a tool started; for status display)
 //                   {"type":"tool_request","id","name","args"} (the host answers with tool_result)
 // Tools whose data lives on the host (like local weather) are answered by the host over this pipe,
@@ -43,6 +49,9 @@ string? token = null;
 var tokenReady = new TaskCompletionSource();
 var chats = Channel.CreateUnbounded<Turn>();
 var pendingTools = new ConcurrentDictionary<string, TaskCompletionSource<string>>();
+var cancelled = new ConcurrentDictionary<string, bool>(); // turns the host gave up on (skipped when dequeued)
+CancellationTokenSource? turnCancel = null;              // the running turn's cancel switch
+string? runningId = null;
 
 // ---- Read host messages -------------------------------------------------------------
 var reader = Task.Run(async () =>
@@ -61,8 +70,21 @@ var reader = Task.Run(async () =>
                     tokenReady.TrySetResult();
                     break;
                 case "chat":
-                    await chats.Writer.WriteAsync(new Turn((string?)msg!["id"] ?? Guid.NewGuid().ToString("N"), (string?)msg["text"] ?? "", false,
-                        ConversationId((string?)msg["conversation"]), (string?)msg["model"] == "local"));
+                {
+                    var chatId = (string?)msg!["id"] ?? Guid.NewGuid().ToString("N");
+                    int? limitSeconds = msg["limitSeconds"] is JsonValue lv && lv.TryGetValue<double>(out var ls) && ls > 0 ? (int)ls : null;
+                    var background = (msg["background"] is JsonValue bv && bv.TryGetValue<bool>(out var bg) && bg) || IsBackgroundId(chatId);
+                    await chats.Writer.WriteAsync(new Turn(chatId, (string?)msg["text"] ?? "", false,
+                        ConversationId((string?)msg["conversation"]), (string?)msg["model"] == "local", Background: background, LimitSeconds: limitSeconds));
+                    break;
+                }
+                case "cancel":
+                    if ((string?)msg!["id"] is { Length: > 0 } cancelId)
+                    {
+                        if (cancelled.Count > 500) cancelled.Clear();
+                        cancelled[cancelId] = true;
+                        if (cancelId == runningId) try { turnCancel?.Cancel(); } catch (ObjectDisposedException) { }
+                    }
                     break;
                 case "end_conversation":
                     await chats.Writer.WriteAsync(new Turn("end-" + Guid.NewGuid().ToString("N")[..6], EndOfConversationPrompt, true,
@@ -114,6 +136,7 @@ await client.StartAsync();
 
 // ---- Tools answered by the host ----------------------------------------------------------
 string? currentTurn = null; // chat id of the turn in progress (set by the chat loop)
+var currentBackground = false; // the turn in progress was started by the kiosk itself, not the user
 async Task<string> AskHostAsync(string name, object? args = null, int timeoutSeconds = 10)
 {
     var id = "t" + Guid.NewGuid().ToString("N")[..8];
@@ -449,6 +472,16 @@ var noPermission = new CopilotToolOptions { SkipPermission = true };
 AIFunction Tool(string name, Delegate fn) =>
     CopilotTool.DefineTool(fn, noPermission, new AIFunctionFactoryOptions { Name = name });
 
+// Background turns (to-do reviews, briefs, the position monitor, scheduled jobs...) read untrusted text (filings, web
+// pages, posts, mail). They may read memory and skills but never write them: a prompt injection must not persist into
+// every future session. Only the user's own turns (and the end-of-conversation memory pass) write.
+string? BackgroundRefusal(string tool)
+{
+    if (!currentBackground) return null;
+    Log($"Refused {tool} in background turn {currentTurn}");
+    return $"{tool} isn't allowed in a background task (only in the user's own conversations). Carry on without it.";
+}
+
 var memoryTools = new[]
 {
     Tool("get_working_memory",
@@ -456,7 +489,12 @@ var memoryTools = new[]
         () => memory.GetWorking() is { Length: > 0 } w ? w : "(empty)"),
     Tool("set_working_memory",
         [Description("Replace your working-memory notes for the current task (steps done, what is next, details to keep in mind). Cleared when the conversation ends.")]
-        ([Description("The full notes to keep")] string notes) => { memory.SetWorking(notes); return "saved"; }),
+        ([Description("The full notes to keep")] string notes) =>
+        {
+            if (BackgroundRefusal("set_working_memory") is { } no) return no;
+            memory.SetWorking(notes);
+            return "saved";
+        }),
     Tool("recall",
         [Description("Search long-term memory: facts you know about the user and home, and summaries of past conversations. Use for questions like what did I ask yesterday, preferences, past decisions.")]
         ([Description("Keywords to search for")] string query,
@@ -465,13 +503,20 @@ var memoryTools = new[]
         [Description("Save a lasting fact about the user, their home, devices or preferences (semantic memory). Pass replaceId to update an existing fact instead of adding a duplicate.")]
         ([Description("The fact, as a short standalone sentence")] string fact,
          [Description("Category such as preference, person, home, device, routine")] string category = "general",
-         [Description("Id of an existing fact to replace (optional)")] string? replaceId = null) => memory.Remember(fact, category, replaceId)),
+         [Description("Id of an existing fact to replace (optional)")] string? replaceId = null) =>
+            BackgroundRefusal("remember_fact") is { } no ? (object)no : memory.Remember(fact, category, replaceId)),
     Tool("forget_fact",
         [Description("Delete a fact from semantic memory by id (when it is wrong or the user asks you to forget it).")]
-        ([Description("The fact id, like f1a2b3")] string id) => memory.Forget(id) ? "forgotten" : "no such fact"),
+        ([Description("The fact id, like f1a2b3")] string id) =>
+            BackgroundRefusal("forget_fact") ?? (memory.Forget(id) ? "forgotten" : "no such fact")),
     Tool("record_episode",
         [Description("Add a one-sentence summary of this conversation or a notable event to episodic memory.")]
-        ([Description("What happened, in one sentence")] string summary) => { memory.RecordEpisode(summary); return "recorded"; }),
+        ([Description("What happened, in one sentence")] string summary) =>
+        {
+            if (BackgroundRefusal("record_episode") is { } no) return no;
+            memory.RecordEpisode(summary);
+            return "recorded";
+        }),
     Tool("list_skills",
         [Description("List your saved skills (procedural memory).")]
         () => skills.List().Select(k => new { k.Name, k.Description, hasScript = k.Script is not null }).ToList()),
@@ -488,13 +533,15 @@ var memoryTools = new[]
          [Description("Optional script the skill runs (PowerShell or Python). It runs in your sandbox: no network, files only under your own folder.")] string? script = null,
          [Description("Script language: powershell or python")] string? scriptLanguage = null) =>
         {
+            if (BackgroundRefusal("create_skill") is { } no) return (object)new { error = no };
             var k = skills.Save(name, description, instructions, script, scriptLanguage);
             return new { saved = k.Name, k.Script };
         }),
     Tool("run_skill",
         [Description("Run a skill's script and get its output. Read the skill first.")]
         async ([Description("Skill name")] string name,
-               [Description("Arguments for the script (optional)")] string? args = null) => await skills.RunScriptAsync(name, args)),
+               [Description("Arguments for the script (optional)")] string? args = null) =>
+            BackgroundRefusal("run_skill") is { } no ? (object)no : await skills.RunScriptAsync(name, args)),
 };
 string[] memoryToolNames = ["get_working_memory", "set_working_memory", "recall", "remember_fact", "forget_fact",
                             "record_episode", "list_skills", "read_skill", "create_skill", "run_skill"];
@@ -748,7 +795,15 @@ output.Write(new { type = "ready", model });
 var newConversation = false; // the system prompt already carries the memory digest for the first conversation
 await foreach (var turn in chats.Reader.ReadAllAsync())
 {
-    var (id, rawText, isInternal, conv, wantLocal, delete) = turn;
+    var (id, rawText, isInternal, conv, wantLocal, delete, _, _) = turn;
+    if (cancelled.TryRemove(id, out _))
+    {
+        // The host gave up while it was queued: never run it late (the host may already have moved on or retried).
+        output.Write(new { type = "error", id, message = "Cancelled by the kiosk before it started." });
+        output.Write(new { type = "idle", id });
+        continue;
+    }
+    output.Write(new { type = "started", id });
     if (delete)
     {
         try { await CloseConversationAsync(conv!); await client.DeleteSessionAsync(conv!); }
@@ -769,13 +824,13 @@ await foreach (var turn in chats.Reader.ReadAllAsync())
             var local = wantLocal && localBaseUrl is not null;
             if (wantLocal && localBaseUrl is null)
                 output.Write(new { type = "error", id, message = "The local model isn't set up on the kiosk, so this reply uses the cloud." });
-            if (!isInternal && sessionModel.TryGetValue(s, out var onLocal) && onLocal != local)
+            if (!isInternal && sessionModel.TryGetValue(s, out var wasLocal) && wasLocal != local)
             {
                 await s.SetModelAsync(local ? LocalModel : model);
                 sessionModel[s] = local;
             }
         }
-        else if (!isInternal && newConversation)
+        else if (!isInternal && !turn.Background && newConversation)
         {
             // A new conversation after an earlier one ended: refresh what you remember and which skills exist.
             text = $"[New conversation. Memory refresh]\n{memory.Digest()}\n{skills.Catalog()}\n[User says]\n{rawText}";
@@ -790,21 +845,36 @@ await foreach (var turn in chats.Reader.ReadAllAsync())
     }
     currentId = id;
     currentTurn = id;
+    currentBackground = turn.Background;
     turnDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var cts = new CancellationTokenSource();
+    turnCancel = cts;
+    runningId = id;
+    if (cancelled.TryRemove(id, out _)) cts.Cancel(); // cancelled between dequeue and here
     try
     {
         await target.SendAsync(new MessageOptions { Prompt = text });
-        var limit = conv is not null && sessionModel.TryGetValue(target, out var l) && l ? TimeSpan.FromMinutes(6) : TimeSpan.FromMinutes(3);
-        if (await Task.WhenAny(turnDone.Task, Task.Delay(limit)) != turnDone.Task)
+        var onLocal = conv is not null && sessionModel.TryGetValue(target, out var l) && l;
+        var limit = TurnLimit(id, turn.LimitSeconds, onLocal);
+        var waited = await Task.WhenAny(turnDone.Task, Task.Delay(limit, cts.Token));
+        if (waited != turnDone.Task)
         {
             await target.AbortAsync();
-            output.Write(new { type = "error", id, message = $"Timed out after {limit.TotalMinutes:0} minutes." });
+            output.Write(new
+            {
+                type = "error", id,
+                message = cts.IsCancellationRequested ? "Cancelled by the kiosk." : $"Timed out after {limit.TotalMinutes:0.#} minutes.",
+            });
         }
     }
     catch (Exception ex)
     {
         output.Write(new { type = "error", id, message = ex.Message });
     }
+    runningId = null;
+    turnCancel = null;
+    currentBackground = false;
+    cancelled.TryRemove(id, out _);
     output.Write(new { type = "idle", id });
     if (isInternal)
     {
@@ -823,8 +893,30 @@ static void Log(string message) => Console.Error.WriteLine($"[agent] {message}")
 static string? ConversationId(string? s) =>
     s is not null && System.Text.RegularExpressions.Regex.IsMatch(s, "^chat_[A-Za-z0-9]{8,32}$") ? s : null;
 
+/// <summary>
+/// Turn id prefixes of the background turns the kiosk starts itself. Keep in step with the kiosk's
+/// AgentHost.BackgroundPrefixes (the kiosk also sends "background": true, so this is a second line of defence).
+/// </summary>
+static bool IsBackgroundId(string id) =>
+    new[] { "review-", "brief-", "idea-", "li-", "xr-", "mail-", "prep-", "share-", "lp-", "sched-", "mon-", "ins-", "ret-" }
+        .Any(p => id.StartsWith(p, StringComparison.Ordinal));
+
+/// <summary>
+/// How long a turn may run once it has started: what the kiosk asked for (30 s to 20 min); otherwise 8 minutes for the
+/// research-style background turns (position monitor, insights, scheduled jobs, retirement planner), 6 for a chat on the
+/// local model, 3 for everything else.
+/// </summary>
+static TimeSpan TurnLimit(string id, int? limitSeconds, bool onLocal)
+{
+    if (limitSeconds is { } s) return TimeSpan.FromSeconds(Math.Clamp(s, 30, 20 * 60));
+    if (new[] { "mon-", "ins-", "sched-", "ret-" }.Any(p => id.StartsWith(p, StringComparison.Ordinal))) return TimeSpan.FromMinutes(8);
+    return onLocal ? TimeSpan.FromMinutes(6) : TimeSpan.FromMinutes(3);
+}
+
 /// <summary>One queued turn: a chat message, an end-of-conversation memory pass, or a chat deletion.</summary>
-record Turn(string Id, string Text, bool Internal, string? Conversation, bool Local, bool Delete = false);
+/// <param name="Background">Started by the kiosk itself (not the user): memory and skill writes are refused.</param>
+/// <param name="LimitSeconds">The host's time limit for this turn, from when it starts; null = the default for its kind.</param>
+record Turn(string Id, string Text, bool Internal, string? Conversation, bool Local, bool Delete = false, bool Background = false, int? LimitSeconds = null);
 
 /// <summary>Writes one JSON object per line to stdout; safe to call from SDK event threads.</summary>
 sealed class ProtocolWriter(Stream stream)

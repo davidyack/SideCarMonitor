@@ -84,40 +84,93 @@ public sealed record MonitorEnvelope(string Publish, string Title, string Body, 
 }
 
 /// <summary>
-/// Keeps the account totals out of Workstream cards (unit tested). The agent's tools never hand it total values, but it
-/// could work one out (shares × price): any dollar figure in a card that lands within 1.5% of one of the amounts the
-/// kiosk passes in (the total across portfolios and each portfolio's value) is masked as "$•••". Gains / losses,
-/// today's change and per-holding values are allowed in cards and aren't passed in.
-/// Company figures (revenue, a share price) are left alone unless they happen to match.
+/// Keeps the account totals out of Workstream cards, position files and reports (unit tested). The agent's tools never
+/// hand it total values, but it could work one out (shares × price) or round one ("$1M", "over $1 million", "1.3
+/// million"): any figure that could be one of the amounts the kiosk passes in (the total across portfolios and each
+/// portfolio's value) at the precision it's written is masked. Gains / losses, today's change and per-holding values
+/// are allowed and aren't passed in; company figures (revenue, a share price) are left alone unless they happen to match.
 /// </summary>
 public static class MonitorPrivacy
 {
     public const string Mask = "$•••";
-    private static readonly Regex Dollar = new(
-        @"(?<![\w$])-?\$\s?(?<n>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s?(?<s>thousand|million|billion|mm|k|m|b)?\b",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-    private static readonly Regex Plain = new(@"(?<![\w$.,])(?<n>\d{1,3}(?:,\d{3})+(?:\.\d+)?)(?![\w%])", RegexOptions.CultureInvariant);
+    public const string PlainMask = "•••";
+    /// <summary>A precisely written figure still matches within this share of an amount (worked out at a slightly different price).</summary>
+    public const decimal RelativeTolerance = 0.015m;
+    /// <summary>Rounding never stretches the match beyond this share of an amount ("$1M" isn't a $512K portfolio).</summary>
+    public const decimal MaxRoundingShare = 0.4m;
 
-    /// <summary>Masks dollar amounts close to any of <paramref name="sensitive"/> (amounts under $100 are ignored as
-    /// too likely to be share prices). Plain numbers with thousands separators are masked too when within 0.5%.</summary>
+    private const string Num = @"(?<n>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)";
+    private const string Words = "thousand|million|billion|trillion|mln|mn|bn";
+    // "$1.26M", "$1 million", "-$48,210", "$ 1.3mm".
+    private static readonly Regex Dollar = new(
+        @"(?<![\w$])-?\$\s?" + Num + @"(?:\s?(?<s>" + Words + @"|mm|k|m|b)\b)?(?![\w]|[.,]\d)",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    // No "$": a scaled figure ("1.3 million", "1.26M", "1.3 mn dollars") or one with thousands separators ("48,250").
+    private static readonly Regex Bare = new(
+        @"(?<![\w$.,])(?<!\$\s)" + Num + @"(?:\s?(?<s>(?i:" + Words + @")|MM|K|M|B)\b|(?![\w%]|[.,]\d))",
+        RegexOptions.CultureInvariant);
+
+    /// <summary>Masks figures that could be any of <paramref name="sensitive"/> (amounts under $100 are ignored as too
+    /// likely to be share prices): "$•••" for dollar figures, "•••" for bare ones.</summary>
     public static string Redact(string text, IEnumerable<decimal> sensitive)
     {
         if (string.IsNullOrEmpty(text)) return text;
         var amounts = sensitive.Select(Math.Abs).Where(a => a >= 100).Distinct().ToList();
         if (amounts.Count == 0) return text;
-        bool Near(decimal v, decimal tolerance) => amounts.Any(a => Math.Abs(v - a) <= a * tolerance);
-        text = Dollar.Replace(text, m =>
+        text = Dollar.Replace(text, m => Matches(m, amounts) ? Mask : m.Value);
+        return Bare.Replace(text, m =>
+            // A bare number needs a scale word or thousands separators to count as an amount (not a year, a count...).
+            (m.Groups["s"].Success || m.Groups["n"].Value.Contains(',')) && Matches(m, amounts) ? PlainMask : m.Value);
+    }
+
+    private static bool Matches(Match m, List<decimal> amounts)
+    {
+        var digits = m.Groups["n"].Value.Replace(",", "");
+        if (!decimal.TryParse(digits, NumberStyles.Number, CultureInfo.InvariantCulture, out var v)) return false;
+        var mult = Multiplier(m.Groups["s"].Value);
+        var value = v * mult;
+        var precision = PrecisionTolerance(digits, mult);
+        return amounts.Any(a => Math.Abs(value - a) <= Math.Max(a * RelativeTolerance, Math.Min(precision, a * MaxRoundingShare)));
+    }
+
+    private static decimal Multiplier(string scale) => scale.ToLowerInvariant() switch
+    {
+        "k" or "thousand" => 1_000m,
+        "m" or "mm" or "mn" or "mln" or "million" => 1_000_000m,
+        "b" or "bn" or "billion" => 1_000_000_000m,
+        "trillion" => 1_000_000_000_000m,
+        _ => 1m,
+    };
+
+    /// <summary>
+    /// How far off a figure written this way can be from what it stands for: one unit of its last shown digit (so a
+    /// truncated "$1.2M" for $1.26M still matches), or half a unit when it shows a single significant digit ("$1M" =
+    /// $0.5M-1.5M). Trailing zeros of a whole number count as rounding ("$1,300,000" is to the nearest $100,000).
+    /// </summary>
+    public static decimal PrecisionTolerance(string digits, decimal multiplier)
+    {
+        decimal unit;
+        int significant;
+        var dot = digits.IndexOf('.');
+        if (dot >= 0)
         {
-            if (!decimal.TryParse(m.Groups["n"].Value.Replace(",", ""), NumberStyles.Number, CultureInfo.InvariantCulture, out var v)) return m.Value;
-            var mult = m.Groups["s"].Value.ToLowerInvariant() switch
-            {
-                "k" or "thousand" => 1_000m, "m" or "mm" or "million" => 1_000_000m, "b" or "billion" => 1_000_000_000m, _ => 1m,
-            };
-            // A rounded figure ("$1.2M") gets a tolerance that matches its rounding.
-            var tol = mult > 1 ? 0.05m : 0.015m;
-            return Near(v * mult, tol) ? Mask : m.Value;
-        });
-        return Plain.Replace(text, m =>
-            decimal.TryParse(m.Groups["n"].Value.Replace(",", ""), NumberStyles.Number, CultureInfo.InvariantCulture, out var v) && Near(v, 0.005m) ? "•••" : m.Value);
+            unit = Pow10(-(digits.Length - dot - 1));
+            significant = digits.Replace(".", "").TrimStart('0').Length;
+        }
+        else
+        {
+            var core = digits.TrimStart('0');
+            var trailing = core.Length - core.TrimEnd('0').Length;
+            unit = Pow10(core.Length == 0 ? 0 : trailing);
+            significant = core.TrimEnd('0').Length;
+        }
+        return (significant >= 2 ? 1m : 0.5m) * unit * multiplier;
+    }
+
+    private static decimal Pow10(int e)
+    {
+        var r = 1m;
+        for (var i = 0; i < Math.Abs(e); i++) r = e > 0 ? r * 10 : r / 10;
+        return r;
     }
 }

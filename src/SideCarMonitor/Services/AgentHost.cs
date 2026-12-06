@@ -46,6 +46,15 @@ public sealed class AgentHost : IAsyncDisposable
     /// </summary>
     public Func<ToolCall, Task<object?>>? ToolHandler { get; set; }
 
+    /// <summary>
+    /// Checked (on the UI thread) before <see cref="ToolHandler"/>: return a refusal object to answer the call with it
+    /// instead, or null to let it through. Used by the position monitor to vet the follow-ups its turns book.
+    /// </summary>
+    public Func<ToolCall, object?>? ToolGuard { get; set; }
+
+    /// <summary>A queued turn began running in the agent (raised on the reader thread, not the UI thread).</summary>
+    public event Action<string>? TurnStarted;
+
     /// <summary>Raised on the UI thread when a turn finishes (any turn, including background reviews).</summary>
     public event Action<string>? TurnFinished;
 
@@ -234,10 +243,22 @@ public sealed class AgentHost : IAsyncDisposable
     /// <summary>Sends a chat message; replies arrive through the Delta/Message/Idle events with the returned id.</summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _turnText = new();
 
+    /// <summary>How long an <see cref="AskAsync"/> turn may wait in the agent's queue (turns run one at a time) before
+    /// the kiosk gives up on it; the turn's own <c>timeout</c> only starts once the agent reports it started.</summary>
+    public static readonly TimeSpan MaxQueueWait = TimeSpan.FromMinutes(30);
+    /// <summary>Extra time after a turn's own limit for the agent to report its abort before the kiosk cancels it.</summary>
+    private static readonly TimeSpan AbortGrace = TimeSpan.FromSeconds(45);
+
     /// <summary>
     /// Asks the agent something in the background (not from the user) and returns its final reply.
     /// The turn id starts with <paramref name="idPrefix"/> (e.g. "li-"), so tools treat it as a background turn:
     /// it can't control the home or change tasks.
+    /// <paramref name="timeout"/> is the turn's own limit: it's sent to the agent (which aborts the turn at that point)
+    /// and counted from when the agent starts the turn, not while it waits behind other turns (up to
+    /// <see cref="MaxQueueWait"/>). When the kiosk gives up (queue wait, or no answer after the limit) it tells the agent
+    /// to cancel the turn, so a timed-out turn never keeps running behind a retry. Timeouts throw
+    /// <see cref="TimeoutException"/> (also when the agent itself aborted the turn); other failures
+    /// <see cref="InvalidOperationException"/>.
     /// </summary>
     public async Task<string> AskAsync(string prompt, string idPrefix, TimeSpan timeout, bool fromUser = false, string? userText = null,
         string? conversation = null, List<string>? attachments = null)
@@ -245,21 +266,51 @@ public sealed class AgentHost : IAsyncDisposable
         var id = idPrefix + Guid.NewGuid().ToString("N")[..8];
         var last = "";
         var done = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnStarted(string i) { if (i == id) started.TrySetResult(); }
         void OnMessage(string i, string t) { if (i == id && !string.IsNullOrWhiteSpace(t)) last = t; }
         void OnIdle(string i) { if (i == id) done.TrySetResult(last); }
-        void OnError(string? i, string m) { if (i == id) done.TrySetException(new InvalidOperationException(m)); }
-        Message += OnMessage; Idle += OnIdle; Error += OnError;
+        void OnError(string? i, string m)
+        {
+            if (i != id) return;
+            done.TrySetException(m.StartsWith("Timed out", StringComparison.Ordinal) ? new TimeoutException(m) : new InvalidOperationException(m));
+        }
+        TurnStarted += OnStarted; Message += OnMessage; Idle += OnIdle; Error += OnError;
         try
         {
             await SendChatAsync(prompt, CancellationToken.None, id, fromUser: fromUser, userText: userText, // userText: what you actually said, for the guards
-                conversation: conversation, attachments: attachments);
-            return (await done.Task.WaitAsync(timeout)).Trim();
+                conversation: conversation, attachments: attachments, limit: timeout);
+            var exited = _process?.Exited ?? Task.FromResult(-1);
+            // 1) Wait in the agent's queue; this doesn't count against the turn's own time.
+            var first = await Task.WhenAny(started.Task, done.Task, exited, Task.Delay(MaxQueueWait));
+            if (!done.Task.IsCompleted)
+            {
+                if (first == exited) throw new InvalidOperationException("The assistant stopped.");
+                if (!started.Task.IsCompleted)
+                {
+                    await CancelTurnAsync(id);
+                    throw new TimeoutException($"The turn waited more than {MaxQueueWait.TotalMinutes:0} minutes for the assistant.");
+                }
+                // 2) Running: the agent aborts it at the limit and reports that; the grace covers the report.
+                var second = await Task.WhenAny(done.Task, exited, Task.Delay(timeout + AbortGrace));
+                if (!done.Task.IsCompleted)
+                {
+                    if (second == exited) throw new InvalidOperationException("The assistant stopped.");
+                    await CancelTurnAsync(id);
+                    throw new TimeoutException($"No answer within {timeout.TotalMinutes:0.#} minutes.");
+                }
+            }
+            return (await done.Task).Trim();
         }
         finally
         {
-            Message -= OnMessage; Idle -= OnIdle; Error -= OnError;
+            TurnStarted -= OnStarted; Message -= OnMessage; Idle -= OnIdle; Error -= OnError;
         }
     }
+
+    /// <summary>Tells the agent to drop a turn: skipped if it hasn't started, aborted if it's running.</summary>
+    public Task CancelTurnAsync(string id) =>
+        IsRunning ? WriteAsync(new { type = "cancel", id }, CancellationToken.None) : Task.CompletedTask;
 
     /// <summary>
     /// Turn id prefixes of the background turns the kiosk starts itself (reviews, briefs, ideas, LinkedIn, X replies,
@@ -277,8 +328,9 @@ public sealed class AgentHost : IAsyncDisposable
     /// picture shows); the guards (home, calendar, reminders) judge the turn by this.</param>
     /// <param name="conversation">A saved chat (<see cref="ChatStore"/> id): its own session, and the turn is recorded.</param>
     /// <param name="local">For a conversation: answer with the local model (started if needed; throws if it can't be).</param>
+    /// <param name="limit">The turn's time limit in the agent, from when it starts (null = the agent's default for its kind).</param>
     public async Task<string> SendChatAsync(string text, CancellationToken ct = default, string? id = null, bool fromUser = true, string? userText = null,
-        string? conversation = null, bool local = false, List<string>? attachments = null)
+        string? conversation = null, bool local = false, List<string>? attachments = null, TimeSpan? limit = null)
     {
         if (conversation is not null && !ChatStore.IsValidId(conversation)) conversation = null;
         if (conversation is null) local = false;
@@ -300,8 +352,13 @@ public sealed class AgentHost : IAsyncDisposable
             if (_turnText.Count > 200) _turnText.Clear();
             _turnText[id] = userText ?? text;
         }
-        if (conversation is null) await WriteAsync(new { type = "chat", id, text }, ct);
-        else await WriteAsync(new { type = "chat", id, text, conversation, model = local ? "local" : "cloud" }, ct);
+        // background: the agent refuses memory / skill writes for turns the kiosk started itself (a prompt injection in
+        // a filing or post mustn't persist into later sessions); it also checks the id prefix itself.
+        var msg = new JsonObject { ["type"] = "chat", ["id"] = id, ["text"] = text };
+        if (!fromUser || IsBackgroundTurn(id)) msg["background"] = true;
+        if (limit is { } l && l > TimeSpan.Zero) msg["limitSeconds"] = (int)Math.Ceiling(l.TotalSeconds);
+        if (conversation is not null) { msg["conversation"] = conversation; msg["model"] = local ? "local" : "cloud"; }
+        await WriteAsync(msg, ct);
         return id;
     }
 
@@ -351,6 +408,7 @@ public sealed class AgentHost : IAsyncDisposable
             switch ((string?)msg?["type"])
             {
                 case "ready": _ready?.TrySetResult(); break;
+                case "started": TurnStarted?.Invoke(id); break;
                 case "delta": Post(() => Delta?.Invoke(id, text)); break;
                 case "message":
                     // Saved as "local/<name>" for Local replies, so apps can tag them whatever the model is called.
@@ -368,7 +426,11 @@ public sealed class AgentHost : IAsyncDisposable
                     _ui.TryEnqueue(async () =>
                     {
                         object? result;
-                        try { result = ToolHandler is null ? new { error = "No tools." } : await ToolHandler(call) ?? new { error = $"Unknown tool '{call.Name}'." }; }
+                        try
+                        {
+                            result = ToolGuard?.Invoke(call)
+                                     ?? (ToolHandler is null ? new { error = "No tools." } : await ToolHandler(call) ?? new { error = $"Unknown tool '{call.Name}'." });
+                        }
                         catch (Exception ex) { result = new { error = ex.Message }; }
                         await WriteAsync(new { type = "tool_result", id, result }, CancellationToken.None);
                     });
