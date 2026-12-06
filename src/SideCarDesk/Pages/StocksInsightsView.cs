@@ -211,14 +211,23 @@ public sealed partial class StocksPage
         }
     });
 
-    /// <summary>The Retirement tab: a placeholder until its content is built (fill this method).</summary>
+    private RetirementView? _ret;
+    private DateTime _retRefreshed = DateTime.MinValue;
+
+    /// <summary>The Retirement tab: the retirement planner (it scrolls itself, so it replaces the tab's ScrollViewer content).</summary>
     private void DrawRetirement()
     {
-        _retirement.Children.Clear();
-        var sp = new StackPanel { Spacing = 8, MaxWidth = 640, HorizontalAlignment = HorizontalAlignment.Left };
-        sp.Children.Add(Heading("Retirement", 22));
-        sp.Children.Add(Muted("Coming next: retirement planning built from your accounts (income needs, withdrawal plan, Social Security timing and the CD ladder).", 15));
-        _retirement.Children.Add(Panel("Coming next", sp));
+        if (_ret is null)
+        {
+            _ret = new RetirementView(Desk);
+            _ret.Interacted += KeepRevealed;
+            _retirementView!.Content = _ret.Root;
+            _retirementView.VerticalScrollMode = ScrollMode.Disabled;
+            _retirementView.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        }
+        _ret.Revealed = _revealed;
+        // The page redraws on every refresh; the plan itself only needs fetching when the tab opens or once a minute.
+        if (DateTime.Now - _retRefreshed > TimeSpan.FromSeconds(60)) { _retRefreshed = DateTime.Now; _ = _ret.RefreshAsync(); }
     }
 
     // ---- Insights tab ----

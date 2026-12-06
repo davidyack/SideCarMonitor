@@ -1,9 +1,16 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+
+  <!-- Retirement planner tables (tax, Medicare, RMD, Colorado, capital markets, historical returns): one file per
+       subject, updated yearly; see docs/retirement-planner.md. Embedded so the engine needs no files at run time. -->
+  <ItemGroup>
+    <EmbeddedResource Include="RetirementTables\*.json" LogicalName="RetirementTables.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="RetirementTables\*.csv" LogicalName="RetirementTables.%(Filename)%(Extension)" />
+  </ItemGroup>
 
 </Project>

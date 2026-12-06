@@ -830,6 +830,52 @@ class SideCarClient(private val pairing: Pairing) {
 
     private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
+    // ---- Retirement planner (docs/retirement-planner.md; UI in ui/RetirementScreen.kt) ----
+    // Reads go through the read cache (offline shows the saved copy, savedAt set); the profile save goes through the
+    // outbox; what-if, write-a-report and recompute are live only, sent once and never queued.
+
+    /** The plan, its state and the advisor report. */
+    suspend fun retirement(): RetirementInfo = withContext(Dispatchers.IO) {
+        call(Request.Builder().url("$base/api/retirement").build()).use { r ->
+            json.decodeFromString<RetirementInfo>(r.body.string()).copy(savedAt = r.header("X-SideCar-Saved-At")?.toLongOrNull())
+        }
+    }
+
+    /** The profile (raw JSON, edited in place) plus the Stocks portfolios to link (no values: those are totals). */
+    suspend fun retirementProfile(): RetProfileInfo = withContext(Dispatchers.IO) {
+        call(Request.Builder().url("$base/api/retirement/profile").build()).use { r ->
+            json.decodeFromString<RetProfileInfo>(r.body.string()).copy(savedAt = r.header("X-SideCar-Saved-At")?.toLongOrNull())
+        }
+    }
+
+    /** Saves the profile through the outbox ({profile, device}); Sent's body is {ok, problems, updated}. */
+    suspend fun retirementSaveProfile(profile: JsonObject): Outbox.Result =
+        Outbox.send(this, "/api/retirement/profile", buildJsonObject { put("profile", profile); put("device", "phone") }.toString(), "Retirement profile")
+
+    /** A what-if (any subset of ScenarioChanges), live only. (result, null) or (null, what to show). */
+    suspend fun retirementWhatIf(changes: JsonObject): Pair<RetScenario?, String?> = withContext(Dispatchers.IO) {
+        try {
+            val (code, text) = live("POST", "/api/retirement/whatif", changes.toString().toRequestBody("application/json".toMediaType()))
+            if (code in 200..299) runCatching { json.decodeFromString<RetScenario>(text) to null }.getOrElse { null to "The kiosk sent something unexpected" }
+            else null to (runCatching { json.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
+                ?: if (code == 404) NOT_ON_KIOSK else "The kiosk returned HTTP $code")
+        } catch (e: java.io.IOException) { null to "Kiosk out of reach" }
+    }
+
+    /** POST /api/retirement/report (write a fresh advisor report) or /recompute, live only. Null when started, else what to show. */
+    suspend fun retirementStart(what: String): String? = withContext(Dispatchers.IO) {
+        try {
+            val (code, text) = live("POST", "/api/retirement/$what", "{}".toRequestBody("application/json".toMediaType()))
+            val o = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+            when {
+                code in 200..299 && o?.get("ok")?.jsonPrimitive?.content != "false" -> null
+                o?.get("error") != null -> o["error"]!!.jsonPrimitive.content
+                code == 404 -> NOT_ON_KIOSK
+                else -> "The kiosk returned HTTP $code"
+            }
+        } catch (e: java.io.IOException) { "Kiosk out of reach, try again" }
+    }
+
     // ---- Idea radar ----
     suspend fun ideas(filter: String): IdeasInfo = withContext(Dispatchers.IO) {
         call(Request.Builder().url("$base/api/ideas?filter=$filter").build()).use { json.decodeFromString(it.body.string()) }

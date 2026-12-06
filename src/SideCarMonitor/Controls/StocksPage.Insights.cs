@@ -34,14 +34,26 @@ public sealed partial class StocksPage
         return HScroll(bar);
     }
 
-    /// <summary>Retirement: a placeholder until its own milestone (keep this the single place to fill).</summary>
+    /// <summary>The retirement planner (MainWindow.RetirementPanel), hosted in the Retirement tab; null when Stocks is off.</summary>
+    public RetirementView? Retirement { get; set; }
+    private bool _retirementHooked;
+
+    /// <summary>Retirement: the planner view, following the Stocks eye (its totals are masked until revealed).</summary>
     private void RenderRetirementTab()
     {
-        var p = new StackPanel { Spacing = 8 };
-        p.Children.Add(PanelTitle("Retirement"));
-        p.Children.Add(Text("Coming next", "FontTitle", "AccentText", bold: true));
-        p.Children.Add(Caption("Retirement planning will live here: income needs, withdrawal plan and how your accounts fund it.", "MutedText"));
-        _body.Children.Add(Panel(p));
+        if (Retirement is not { } r)
+        {
+            var p = new StackPanel { Spacing = 8 };
+            p.Children.Add(PanelTitle("Retirement"));
+            p.Children.Add(Caption("The retirement planner needs Stocks to be on.", "MutedText"));
+            _body.Children.Add(Panel(p));
+            return;
+        }
+        if (!_retirementHooked) { r.Interacted += KeepRevealed; _retirementHooked = true; }
+        if (r.Parent is Panel old) old.Children.Remove(r);
+        r.Revealed = _revealed;
+        _body.Children.Add(r);
+        r.Show();
     }
 
     /// <summary>Accounts: the totals line and one card per portfolio (the + to add one is in the header).</summary>

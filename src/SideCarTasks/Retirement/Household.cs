@@ -1,0 +1,274 @@
+namespace SideCarTasks.Retirement;
+
+/// <summary>Changes that aren't part of the profile: stress-test events (deaths, long-term care, shocks).</summary>
+public sealed class Overrides
+{
+    /// <summary>Age at which a person dies (index 0 primary, 1 spouse); null = their life expectancy.</summary>
+    public int?[] DeathAge { get; set; } = [null, null];
+    /// <summary>Plan everyone to this age instead (longevity test).</summary>
+    public int? PlanToAge { get; set; }
+    /// <summary>Long-term care: person, start age, years, annual cost today's dollars.</summary>
+    public (int Person, int Age, int Years, double Annual)? Ltc { get; set; }
+    /// <summary>Healthcare costs multiplied (healthcare shock).</summary>
+    public double HealthcareFactor { get; set; } = 1;
+    /// <summary>Extra healthcare inflation a year.</summary>
+    public double HealthcareInflationAdd { get; set; }
+    /// <summary>Fixed conversion amounts by calendar year (today's dollars); used by what-ifs ("convert $50k this year").</summary>
+    public Dictionary<int, double> ConversionByYear { get; set; } = [];
+    /// <summary>One-time expenses by calendar year (today's dollars).</summary>
+    public Dictionary<int, double> ExtraExpense { get; set; } = [];
+}
+
+/// <summary>
+/// A profile compiled into flat numbers for the projection (so Monte Carlo runs don't touch the profile). Built once
+/// per scenario by <see cref="Compile"/>.
+/// </summary>
+public sealed class Household
+{
+    public int StartYear;
+    public int Years;
+    public bool Married;
+    public readonly int[] BirthYear = new int[2];
+    public readonly int[] BirthMonth = new int[2];
+    public readonly int[] DeathAge = new int[2];
+    public readonly double[] RetireAge = new double[2];
+    public readonly double[] Wages = new double[2];
+    public readonly double[] Business = new double[2];
+    public readonly double[] Raise = new double[2];
+    public readonly double[] DeferralPre = new double[2];
+    public readonly double[] DeferralRoth = new double[2];
+    public readonly double[] Match = new double[2];
+    public readonly double[] IraPre = new double[2];
+    public readonly double[] IraRoth = new double[2];
+    public readonly double[] HsaContrib = new double[2];
+    public readonly double[] BizPlan = new double[2];
+    public readonly double[] TaxableSave = new double[2];
+    public readonly double[] Pia = new double[2];
+    public readonly double[] ClaimAge = new double[2];
+    public readonly int[] RmdAge = new int[2];
+    public readonly bool[] HasPerson = new bool[2];
+
+    public double Essential, Discretionary, SurvivorPct, DiscDecline, Giving, OtherItemized;
+    public bool UseQcd;
+    public double[] GoalEssential = [];      // real $ by plan year
+    public double[] GoalDisc = [];
+    public double[] Extra = [];
+    public double Pre65, MedExtras, HealthInfl, HealthFactor = 1;
+    public (int Person, int Age, int Years, double Annual)? Ltc;
+    public double LtcPolicyAnnual;
+
+    public sealed record Stream(int Owner, double Annual, double StartAge, double EndAge, double Cola, double SurvivorPct, bool Taxable, bool Guaranteed);
+    public List<Stream> Streams = [];
+
+    // Starting balances
+    public double Taxable, TaxableBasis, Cash, Hsa;
+    public readonly double[] PreTax = new double[2];
+    public readonly double[] Roth = new double[2];
+    // Asset mixes (us, intl, bonds, cash) per bucket
+    public double[] WTaxable = [0.45, 0.15, 0.35, 0.05];
+    public double[] WPreTax = [0.45, 0.15, 0.35, 0.05];
+    public double[] WRoth = [0.6, 0.2, 0.2, 0];
+    public double[] WHsa = [0.6, 0.2, 0.2, 0];
+    public double IntlShare = 0.25;
+    public double StockAtRetire, StockAt85;   // glide path (0 = off)
+
+    public sealed record Illiquid(string Name, string Type, double Value, double Basis, double Growth, bool Spendable, int SaleYear);
+    public List<Illiquid> Illiquids = [];
+    public sealed record Debt(string Name, double Balance, double Rate, double Monthly);
+    public List<Debt> Debts = [];
+
+    // Strategy
+    public string Withdrawal = "conventional";
+    public string Conversion = "none";
+    public double ConvBracket = 0.22, ConvAmount;
+    public int IrmaaMaxTier;
+    public int ConvStartYear, ConvEndYear;
+    public Dictionary<int, double> ConvByYear = [];
+    public bool Guardrails;
+    public double BucketYears;
+    public bool SaveSurplus;
+
+    // Market
+    public double[] Mean = new double[4];
+    public double[] Vol = new double[4];
+    public double[] Yield = new double[4];
+    public double[][] Corr = [];
+    public double InflMean, InflVol, InflPersist;
+    public int FatTailDf;
+    public bool FatTails;
+    public double ReturnAdjust;
+    public double HeirsRate;
+
+    // Tables by plan year (indexed at the assumed inflation)
+    public FederalYear[] Fed = [];
+    public ColoradoYear?[] Co = [];
+
+    public int Age(int p, int year) => year - BirthYear[p];
+    public int PrimaryRetireYear => (int)Math.Floor(BirthYear[0] + RetireAge[0]);
+
+    /// <summary>The first year nobody in the household works any more.</summary>
+    public int LastRetireYear => HasPerson[1] ? Math.Max(PrimaryRetireYear, (int)Math.Floor(BirthYear[1] + RetireAge[1])) : PrimaryRetireYear;
+
+    public static Household Compile(RetirementProfile profile, IReadOnlyList<AccountBalance> accounts, DateOnly today, Overrides? ov = null)
+    {
+        ov ??= new Overrides();
+        var p = profile;
+        var h = new Household { StartYear = today.Year, Married = p.Married };
+        var people = new[] { p.Primary, p.Married ? p.Spouse : null };
+        var mkt = Tables.Market;
+        for (var i = 0; i < 2; i++)
+        {
+            var x = people[i];
+            if (x is null) continue;
+            h.HasPerson[i] = true;
+            var bd = x.BirthDate ?? new DateOnly(today.Year - 55, 1, 1);
+            h.BirthYear[i] = bd.Year;
+            h.BirthMonth[i] = bd.Month;
+            h.DeathAge[i] = ov.DeathAge[i] ?? (ov.PlanToAge ?? x.LifeExpectancy);
+            h.RetireAge[i] = x.RetireAge;
+            h.Wages[i] = x.Wages;
+            h.Business[i] = x.BusinessIncome;
+            h.Raise[i] = x.RaisePct;
+            h.DeferralPre[i] = x.Deferral401k * (1 - x.RothShare);
+            h.DeferralRoth[i] = x.Deferral401k * x.RothShare;
+            h.Match[i] = x.EmployerMatch;
+            h.IraPre[i] = x.IraIsRoth ? 0 : x.IraContribution;
+            h.IraRoth[i] = x.IraIsRoth ? x.IraContribution : 0;
+            h.HsaContrib[i] = x.HsaContribution;
+            h.BizPlan[i] = x.BusinessPlanContribution;
+            h.TaxableSave[i] = x.TaxableSavings;
+            var fed = Tables.Federal(today.Year);
+            h.Pia[i] = x.NoSocialSecurity ? 0 : x.SsPia > 0 ? x.SsPia : SocialSecurity.EstimatePia(x.Wages + x.BusinessIncome, fed);
+            h.ClaimAge[i] = x.SsClaimAge;
+            h.RmdAge[i] = Tables.RmdStartAge(bd.Year);
+        }
+        var lastYear = Enumerable.Range(0, 2).Where(i => h.HasPerson[i]).Max(i => h.BirthYear[i] + h.DeathAge[i]);
+        h.Years = Math.Clamp(lastYear - h.StartYear + 1, 1, 80);
+
+        h.Essential = p.EssentialSpending;
+        h.Discretionary = p.DiscretionarySpending;
+        h.SurvivorPct = p.SurvivorSpendingPct;
+        h.DiscDecline = p.DiscretionaryDeclineAfter75;
+        h.Giving = p.Giving.Annual;
+        h.UseQcd = p.Giving.UseQcd;
+        h.OtherItemized = p.Giving.OtherItemized;
+        h.GoalEssential = new double[h.Years];
+        h.GoalDisc = new double[h.Years];
+        h.Extra = new double[h.Years];
+        foreach (var g in p.Goals)
+            for (var k = 0; k < g.Repeat; k++)
+            {
+                var t = g.Year + k * g.Every - h.StartYear;
+                if (t < 0 || t >= h.Years) continue;
+                if (g.Essential) h.GoalEssential[t] += g.Amount; else h.GoalDisc[t] += g.Amount;
+            }
+        foreach (var (y, amt) in ov.ExtraExpense) if (y - h.StartYear is var t && t >= 0 && t < h.Years) h.Extra[t] += amt;
+        h.Pre65 = p.Healthcare.Pre65PerPerson;
+        h.MedExtras = p.Healthcare.MedicareExtrasPerPerson;
+        h.HealthInfl = (p.Healthcare.Inflation ?? mkt.HealthcareInflation) + ov.HealthcareInflationAdd;
+        h.HealthFactor = ov.HealthcareFactor;
+        h.Ltc = ov.Ltc;
+        h.LtcPolicyAnnual = p.Healthcare.LtcPolicyDaily * 365;
+        foreach (var s in p.Income)
+            if (s.Owner == 0 || h.HasPerson[1])
+                h.Streams.Add(new Stream(s.Owner, s.Annual, s.StartAge, s.EndAge, s.Cola, s.SurvivorPct, s.Taxable, s.Guaranteed));
+
+        // Balances by tax type; mixes weighted by value.
+        var w = new Dictionary<string, double[]> { ["taxable"] = new double[4], ["pretax"] = new double[4], ["roth"] = new double[4], ["hsa"] = new double[4] };
+        void AddMix(string type, double v, double us, double intl, double bonds, double cash)
+        {
+            if (!w.TryGetValue(type, out var m) || v <= 0) return;
+            m[0] += v * us; m[1] += v * intl; m[2] += v * bonds; m[3] += v * cash;
+        }
+        foreach (var a in accounts)
+        {
+            var owner = h.HasPerson[1] ? Math.Clamp(a.Owner, 0, 1) : 0;
+            var v = Math.Max(0, a.Value);
+            switch (a.TaxType)
+            {
+                case TaxTypes.Roth: h.Roth[owner] += v; AddMix("roth", v, a.Us, a.Intl, a.Bonds, a.Cash); break;
+                case TaxTypes.PreTax: h.PreTax[owner] += v; AddMix("pretax", v, a.Us, a.Intl, a.Bonds, a.Cash); break;
+                case TaxTypes.Hsa: h.Hsa += v; AddMix("hsa", v, a.Us, a.Intl, a.Bonds, a.Cash); break;
+                case TaxTypes.Cash: h.Cash += v; break;
+                default:
+                    // A taxable account's cash share is held in the cash bucket (it's the first line of the bucket strategy).
+                    h.Cash += v * a.Cash;
+                    var inv = v * (1 - a.Cash);
+                    h.Taxable += inv;
+                    h.TaxableBasis += (a.CostBasis ?? v) * (1 - a.Cash);
+                    AddMix("taxable", inv, a.Us, a.Intl, a.Bonds, 0);
+                    break;
+            }
+        }
+        foreach (var o in p.OutsideAssets)
+        {
+            var owner = h.HasPerson[1] ? o.Owner : 0;
+            var v = Math.Max(0, o.Value);
+            double us = o.StockPct / 100 * (1 - o.IntlShare), intl = o.StockPct / 100 * o.IntlShare, bonds = o.BondPct / 100, cash = o.CashPct / 100;
+            switch (o.Type)
+            {
+                case TaxTypes.Roth: h.Roth[owner] += v; AddMix("roth", v, us, intl, bonds, cash); break;
+                case TaxTypes.PreTax: h.PreTax[owner] += v; AddMix("pretax", v, us, intl, bonds, cash); break;
+                case TaxTypes.Hsa: h.Hsa += v; AddMix("hsa", v, us, intl, bonds, cash); break;
+                case TaxTypes.Cash: h.Cash += v; break;
+                case TaxTypes.Taxable:
+                    h.Cash += v * cash; h.Taxable += v * (1 - cash); h.TaxableBasis += (o.CostBasis ?? v) * (1 - cash);
+                    AddMix("taxable", v * (1 - cash), us, intl, bonds, 0); break;
+                default:
+                    h.Illiquids.Add(new Illiquid(o.Name, o.Type, v, o.CostBasis ?? v, o.Growth, o.Spendable, o.SaleYear)); break;
+            }
+        }
+        double[] Norm(double[] m, double[] fallback) { var t = m.Sum(); return t <= 0 ? fallback : m.Select(x => x / t).ToArray(); }
+        h.WTaxable = Norm(w["taxable"], [0.6, 0.2, 0.2, 0]);
+        h.WPreTax = Norm(w["pretax"], [0.45, 0.15, 0.35, 0.05]);
+        h.WRoth = Norm(w["roth"], [0.6, 0.2, 0.2, 0]);
+        h.WHsa = Norm(w["hsa"], [0.6, 0.2, 0.2, 0]);
+        var allW = new double[4];
+        foreach (var m in w.Values) for (var k = 0; k < 4; k++) allW[k] += m[k];
+        h.IntlShare = allW[0] + allW[1] > 0 ? allW[1] / (allW[0] + allW[1]) : 0.25;
+        foreach (var l in p.Liabilities) if (l.Balance > 0) h.Debts.Add(new Debt(l.Name, l.Balance, l.Rate, l.MonthlyPayment));
+
+        // Strategy
+        var st = p.Strategy;
+        h.Withdrawal = st.Withdrawal;
+        h.Conversion = st.RothConversion == "auto" ? "none" : st.RothConversion;
+        h.ConvBracket = st.ConversionBracket;
+        h.ConvAmount = st.ConversionAmount;
+        h.IrmaaMaxTier = st.IrmaaMaxTier;
+        h.ConvStartYear = Math.Max(h.StartYear, h.PrimaryRetireYear);
+        h.ConvEndYear = h.BirthYear[0] + h.RmdAge[0] - 1;
+        h.ConvByYear = ov.ConversionByYear;
+        h.Guardrails = st.Guardrails;
+        h.BucketYears = st.BucketYears;
+        h.SaveSurplus = st.SaveSurplus;
+
+        var a2 = p.Assumptions;
+        h.StockAtRetire = a2.StockPctAtRetirement / 100;
+        h.StockAt85 = a2.StockPctAt85 / 100;
+        for (var k = 0; k < 4; k++)
+        {
+            var c = mkt.Classes[k];
+            var o = a2.Classes.GetValueOrDefault(c.Id);
+            h.Mean[k] = (o is { Length: > 0 } ? o[0] : c.Mean) + (k < 3 ? a2.ReturnAdjust : 0);
+            h.Vol[k] = o is { Length: > 1 } ? o[1] : c.Vol;
+            h.Yield[k] = c.Yield;
+        }
+        h.Corr = mkt.Correlation;
+        h.InflMean = a2.Inflation ?? mkt.InflationMean;
+        h.InflVol = mkt.InflationVol;
+        h.InflPersist = mkt.InflationPersistence;
+        h.FatTailDf = mkt.FatTailDf;
+        h.FatTails = a2.FatTails;
+        h.ReturnAdjust = a2.ReturnAdjust;
+        h.HeirsRate = a2.HeirsTaxRate;
+
+        h.Fed = new FederalYear[h.Years];
+        h.Co = new ColoradoYear?[h.Years];
+        for (var t = 0; t < h.Years; t++)
+        {
+            h.Fed[t] = Tables.Federal(h.StartYear + t, h.InflMean);
+            h.Co[t] = p.State == "CO" ? Tables.Colorado(h.StartYear + t) : null;
+        }
+        return h;
+    }
+}

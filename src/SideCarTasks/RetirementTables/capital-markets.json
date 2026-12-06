@@ -1,0 +1,25 @@
+{
+  "title": "Default capital-market assumptions (editable per profile)",
+  "note": "Forward-looking, nominal, annual. Means are arithmetic; the engine converts them to lognormal parameters. Set in the range of the large managers' published 10-year outlooks (e.g. Vanguard, J.P. Morgan Long-Term Capital Market Assumptions, BlackRock) as of late 2026, rounded and deliberately a little conservative. They are assumptions, not forecasts: change them in the profile's Assumptions section.",
+  "sources": [
+    "https://am.jpmorgan.com/us/en/asset-management/adv/insights/portfolio-insights/ltcma/",
+    "https://corporate.vanguard.com/content/corporatesite/us/en/corp/vemo/vemo-return-forecasts.html",
+    "https://pages.stern.nyu.edu/~adamodar/New_Home_Page/datafile/histretSP.html (historical 1928-2025 for the bootstrap)"
+  ],
+  "classes": [
+    { "id": "us",    "name": "US stocks",            "mean": 0.070, "vol": 0.165 },
+    { "id": "intl",  "name": "International stocks", "mean": 0.075, "vol": 0.180 },
+    { "id": "bonds", "name": "Bonds",                "mean": 0.045, "vol": 0.060 },
+    { "id": "cash",  "name": "Cash / CDs",           "mean": 0.032, "vol": 0.010 }
+  ],
+  "correlation": [
+    [1.00, 0.80, 0.10, 0.00],
+    [0.80, 1.00, 0.10, 0.00],
+    [0.10, 0.10, 1.00, 0.20],
+    [0.00, 0.00, 0.20, 1.00]
+  ],
+  "inflation": { "mean": 0.025, "vol": 0.012, "persistence": 0.6 },
+  "healthcareInflation": 0.05,
+  "yields": { "us": 0.014, "intl": 0.028, "bonds": 0.042, "cash": 0.032 },
+  "fatTailsDegreesOfFreedom": 5
+}

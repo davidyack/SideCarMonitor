@@ -309,7 +309,8 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
             refreshNote = refreshNote, onRefreshInsights = { refreshInsights() }, onWorkStream = onWorkStream,
             onBack = onBack, onRefresh = { reload++ },
             onOpen = { portfolioId = it; symbol = null; form = ""; message = null },
-            onAdd = { form = "newPortfolio"; message = null })
+            onAdd = { form = "newPortfolio"; message = null },
+            retirement = { RetirementPanel(vm, revealed = revealed, onInteract = { lastTouch = System.currentTimeMillis() }, modifier = Modifier.fillMaxSize()) })
     }
     val right: @Composable () -> Unit = {
         val p = portfolio?.takeIf { it.id == portfolioId }
@@ -514,6 +515,7 @@ private fun StocksLanding(
     info: StocksInfo?, loadError: String?, savedCopy: Boolean, message: String?, selected: String?,
     tab: StocksTab, onTab: (StocksTab) -> Unit, refreshNote: String?, onRefreshInsights: () -> Unit, onWorkStream: (() -> Unit)?,
     onBack: () -> Unit, onRefresh: () -> Unit, onOpen: (String) -> Unit, onAdd: () -> Unit,
+    retirement: @Composable () -> Unit = { RetirementTab() },
 ) {
     Column(Modifier.fillMaxSize()) {
         // The + (Add portfolio) belongs on Accounts; the eye is always there.
@@ -533,7 +535,7 @@ private fun StocksLanding(
         when {
             info == null || !info.available -> {}
             tab == StocksTab.Insights -> InsightsTab(info, refreshNote, onRefreshInsights, onWorkStream)
-            tab == StocksTab.Retirement -> RetirementTab()
+            tab == StocksTab.Retirement -> retirement()
             else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 info.portfolios.forEach { p -> PortfolioCard(p, p.id == selected) { onOpen(p.id) } }
                 if (info.portfolios.isEmpty()) Text("No accounts yet. Tap + next to Stocks to add one: enter holdings, or import a CSV or screenshots from your broker.", color = SideCarColors.Muted)

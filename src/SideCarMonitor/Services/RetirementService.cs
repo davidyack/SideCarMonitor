@@ -1,0 +1,276 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using SideCarMonitor.Models;
+using SideCarTasks;
+using SideCarTasks.Retirement;
+
+namespace SideCarMonitor.Services;
+
+/// <summary>
+/// The retirement planner on the kiosk: keeps the household profile (%APPDATA%\SideCarMonitor\retirement-profile.json,
+/// never committed), turns the Stocks portfolios into plan accounts (tax type and owner from the profile's links, or
+/// guessed from the portfolio name), runs <see cref="Planner"/> off the UI thread and caches the result
+/// (%LOCALAPPDATA%\SideCarMonitor\retirement-results.json). It recomputes when the profile changes (2 s after the last
+/// save), when the portfolios change materially (investable moved 2%+, at most every 30 minutes) and otherwise once a
+/// day. Lock-based and raises <see cref="Changed"/>; the advisor report and Workstream cards live in
+/// <see cref="RetirementAdvisor"/>.
+/// </summary>
+public sealed class RetirementService
+{
+    public static string ProfilePath { get; } = Path.Combine(AppSettings.SettingsDirectory, "retirement-profile.json");
+    public static string ResultsPath { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarMonitor", "retirement-results.json");
+
+    private readonly StocksService? _stocks;
+    private readonly Lock _lock = new();
+    private RetirementProfile? _profile;
+    private PlanResult? _results;
+    private string? _problem;
+    private bool _computing;
+    private int _generation;
+    private double _lastInvestable;
+    private DateTime _lastCompute = DateTime.MinValue;
+    private CancellationTokenSource? _debounce;
+    private System.Threading.Timer? _daily;
+
+    /// <summary>Raised (on a worker thread) after a recompute starts or finishes, or the profile changes.</summary>
+    public event Action? Changed;
+    /// <summary>Raised after the profile is saved (who saved it: kiosk, phone, desk).</summary>
+    public event Action<string>? ProfileSaved;
+    /// <summary>Raised after a successful recompute.</summary>
+    public event Action<PlanResult>? Computed;
+
+    public RetirementService(StocksService? stocks)
+    {
+        _stocks = stocks;
+        _profile = LoadProfile();
+        _results = LoadResults();
+        if (_stocks is not null) _stocks.Changed += OnStocksChanged;
+    }
+
+    public void Start()
+    {
+        // First compute shortly after start (or when the cache is older than a day), then a daily check.
+        var stale = _results is null || _results.ComputedAt < DateTime.Now.AddDays(-1) || _results.ProfileUpdated != _profile?.Updated;
+        if (_profile is not null && stale) Schedule(TimeSpan.FromSeconds(20));
+        _daily = new System.Threading.Timer(_ =>
+        {
+            if (_profile is not null && (DateTime.Now - _lastCompute).TotalHours >= 23) Schedule(TimeSpan.Zero);
+        }, null, TimeSpan.FromHours(1), TimeSpan.FromHours(1));
+    }
+
+    public void Stop() { _daily?.Dispose(); _debounce?.Cancel(); }
+
+    // ---- State ----
+
+    public bool HasProfile { get { lock (_lock) return _profile is not null; } }
+    public RetirementProfile Profile { get { lock (_lock) return (_profile ?? RetirementProfile.Default()).Clone(); } }
+    public PlanResult? Results { get { lock (_lock) return _results; } }
+    public bool Computing { get { lock (_lock) return _computing; } }
+    public string? Problem { get { lock (_lock) return _problem; } }
+
+    /// <summary>needsSetup, computing, ready or error.</summary>
+    public string State
+    {
+        get
+        {
+            lock (_lock)
+            {
+                if (_profile?.Primary.BirthDate is null) return "needsSetup";
+                if (_results is null) return _problem is not null ? "error" : "computing";
+                return _results.Ready ? "ready" : "needsSetup";
+            }
+        }
+    }
+
+    // ---- Profile ----
+
+    private static RetirementProfile? LoadProfile()
+    {
+        try
+        {
+            return File.Exists(ProfilePath) ? JsonSerializer.Deserialize<RetirementProfile>(File.ReadAllText(ProfilePath), RetirementProfile.Json) : null;
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            SystemEvents.Report("Retirement profile couldn't be read", ex.GetType().Name, dedupe: TimeSpan.FromHours(6));
+            return null;
+        }
+    }
+
+    /// <summary>Saves a new profile (from the kiosk editor, phone or desk) and recomputes. Returns the problems found.</summary>
+    public List<string> SaveProfile(RetirementProfile profile, string by)
+    {
+        var p = profile.Clone();
+        var problems = p.Normalize();
+        p.Updated = DateTime.Now;
+        p.UpdatedBy = by;
+        Directory.CreateDirectory(Path.GetDirectoryName(ProfilePath)!);
+        var tmp = ProfilePath + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(p, RetirementProfile.Json));
+        File.Move(tmp, ProfilePath, overwrite: true);
+        lock (_lock) _profile = p;
+        ProfileSaved?.Invoke(by);
+        Changed?.Invoke();
+        Schedule(TimeSpan.FromSeconds(2));
+        return problems;
+    }
+
+    // ---- Accounts from Stocks ----
+
+    /// <summary>The Stocks portfolios with how they're linked (for the editors). No values: those are account totals.</summary>
+    public List<(string Id, string Name, int Holdings, string Guess, AccountLink? Link)> Portfolios()
+    {
+        var profile = Profile;
+        if (_stocks is null) return [];
+        return _stocks.Portfolios.Select(p => (p.Id, p.Name, p.Holdings.Count, TaxTypes.Guess(p.Name) ?? TaxTypes.Taxable,
+            profile.Accounts.FirstOrDefault(a => a.PortfolioId == p.Id))).ToList();
+    }
+
+    /// <summary>Plan accounts from the Stocks portfolios: tax type and owner from the profile, else guessed from the name.</summary>
+    public List<AccountBalance> Accounts(RetirementProfile profile)
+    {
+        var list = new List<AccountBalance>();
+        if (_stocks is null) return list;
+        var snap = _stocks.Snapshot();
+        foreach (var view in snap.Portfolios)
+        {
+            var link = profile.Accounts.FirstOrDefault(a => a.PortfolioId == view.Portfolio.Id);
+            if (link is { Include: false }) continue;
+            var taxType = link?.TaxType ?? TaxTypes.Guess(view.Portfolio.Name) ?? TaxTypes.Taxable;
+            var byKey = view.Portfolio.Holdings.ToDictionary(h => h.Symbol, StringComparer.OrdinalIgnoreCase);
+            var lots = new List<HoldingLot>();
+            double cost = 0, value = 0;
+            var costKnown = true;
+            DateOnly? earliest = null;
+            foreach (var hf in view.Figures.Holdings)
+            {
+                if (hf.Value is not { } v) continue;
+                var h = byKey.GetValueOrDefault(hf.Symbol);
+                var name = h?.Name ?? snap.Quotes.GetValueOrDefault(hf.Symbol)?.Description;
+                var cls = AssetClassifier.Classify(hf.Symbol, name, hf.Kind);
+                lots.Add(new HoldingLot(hf.Symbol, name, hf.Kind, (double)v, hf.Cost is { } c ? (double)c : null, cls));
+                value += (double)v;
+                if (hf.Cost is { } cc) cost += (double)cc; else { costKnown = false; cost += (double)v; }
+                if (h?.Maturity is { } m && (earliest is null || m < earliest)) earliest = m;
+            }
+            var mix = AssetClassifier.Mix(lots);
+            list.Add(new AccountBalance(view.Portfolio.Id, view.Portfolio.Name, taxType, link?.Owner ?? 0, value,
+                taxType == TaxTypes.Taxable ? cost : null, mix.Us, mix.Intl, mix.Bonds, mix.Cash, lots, true, earliest));
+            _ = costKnown;
+        }
+        return list;
+    }
+
+    /// <summary>Account totals that must never reach a card, the report or the agent: net worth, investable, each
+    /// tax bucket, projected wealth and legacy, and the Stocks totals.</summary>
+    public List<decimal> SensitiveAmounts()
+    {
+        var list = new List<decimal>();
+        if (_stocks is not null)
+        {
+            var snap = _stocks.Snapshot();
+            list.Add(snap.Total.Value);
+            list.AddRange(snap.Portfolios.Select(v => v.Figures.Value));
+        }
+        if (Results is { } r)
+        {
+            var h = r.Headline;
+            list.AddRange(new[] { h.NetWorth, h.Investable, h.MedianEndWealth, h.MedianLegacy, h.BaseLegacy, h.P10EndWealth, r.Estate.Estate }.Select(x => (decimal)x));
+            list.AddRange(r.Buckets.Select(b => (decimal)b.Value));
+            list.AddRange(r.Roth.Strategies.Select(s => (decimal)s.Legacy));
+        }
+        return list.Where(x => x >= 1000).ToList();
+    }
+
+    // ---- Computing ----
+
+    private void OnStocksChanged()
+    {
+        if (_profile is null || Computing) return;
+        if ((DateTime.Now - _lastCompute).TotalMinutes < 30) return;
+        var investable = (double)(_stocks?.Snapshot().Total.Value ?? 0);
+        if (_lastInvestable > 0 && Math.Abs(investable - _lastInvestable) / _lastInvestable < 0.02) return;
+        Schedule(TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>Recompute after <paramref name="delay"/> (a newer request replaces a waiting one).</summary>
+    public void Schedule(TimeSpan delay)
+    {
+        _debounce?.Cancel();
+        var cts = _debounce = new CancellationTokenSource();
+        _ = Task.Run(async () =>
+        {
+            try { if (delay > TimeSpan.Zero) await Task.Delay(delay, cts.Token); }
+            catch (TaskCanceledException) { return; }
+            await ComputeAsync();
+        });
+    }
+
+    public Task ComputeAsync() => Task.Run(() =>
+    {
+        RetirementProfile profile;
+        int gen;
+        lock (_lock)
+        {
+            if (_profile is null) return;
+            profile = _profile.Clone();
+            _computing = true;
+            gen = ++_generation;
+        }
+        Changed?.Invoke();
+        try
+        {
+            var accounts = Accounts(profile);
+            var res = Planner.Run(profile, accounts, DateOnly.FromDateTime(DateTime.Now));
+            lock (_lock)
+            {
+                if (gen != _generation) return;
+                _results = res;
+                _problem = null;
+                _lastCompute = DateTime.Now;
+                _lastInvestable = (double)(_stocks?.Snapshot().Total.Value ?? 0);
+            }
+            SaveResults(res);
+            Computed?.Invoke(res);
+        }
+        catch (Exception ex)
+        {
+            lock (_lock) _problem = "The plan couldn't be computed: " + ex.Message;
+            SystemEvents.Report("Retirement plan failed", ex.GetType().Name + ": " + ex.Message, dedupe: TimeSpan.FromHours(6));
+        }
+        finally
+        {
+            lock (_lock) if (gen == _generation) _computing = false;
+            Changed?.Invoke();
+        }
+    });
+
+    /// <summary>A what-if against the current profile and accounts (about a second; run off the UI thread).</summary>
+    public Task<ScenarioResult> WhatIfAsync(ScenarioChanges changes) => Task.Run(() =>
+    {
+        var profile = Profile;
+        return Planner.WhatIf(profile, Accounts(profile), DateOnly.FromDateTime(DateTime.Now), changes);
+    });
+
+    private static PlanResult? LoadResults()
+    {
+        try { return File.Exists(ResultsPath) ? JsonSerializer.Deserialize<PlanResult>(File.ReadAllText(ResultsPath), RetirementProfile.Json) : null; }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return null; }
+    }
+
+    private static void SaveResults(PlanResult r)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ResultsPath)!);
+            var tmp = ResultsPath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(r, RetirementProfile.Json));
+            File.Move(tmp, ResultsPath, overwrite: true);
+        }
+        catch (IOException) { }
+    }
+
+    /// <summary>The results as JSON for the gateway and the kiosk view.</summary>
+    public JsonNode? ResultsJson() => Results is { } r ? JsonSerializer.SerializeToNode(r, RetirementProfile.Json) : null;
+}
