@@ -197,6 +197,13 @@ data class MailItem(val id: String = "", val from: String = "", val subject: Str
                     val why: String = "", val summary: String = "", val flag: Boolean = false, val link: String = "",
                     val canReturn: Boolean = false, val returned: Boolean = false)
 
+/** A digest line's Actions for one message: unsubscribe links (open the page / a mail draft; never sent for you) and the thread size. */
+@Serializable
+data class MailItemActions(val unsubscribeUrl: String = "", val unsubscribeMailto: String = "", val link: String = "", val threadCount: Int = 0, val error: String? = null)
+
+@Serializable
+data class MailThread(val subject: String = "", val count: Int = 0, val summary: String = "")
+
 @Serializable
 data class MailDigest(val id: String = "", val at: String = "", val title: String = "", val counts: String = "", val text: String = "", val status: String = "", val sorted: Int = 0,
                       val kept: Int = 0, val audio: Boolean = false, val items: List<MailItem> = emptyList(), val order: List<String> = emptyList())
@@ -587,9 +594,37 @@ class SideCarClient(private val pairing: Pairing) {
         call(Request.Builder().url("$base/api/mail/digest/$id/audio").build()).use { it.body.bytes() }
     }
     suspend fun mailArchive(id: String, archived: Boolean) = postJson("/api/mail/digest/$id/archive", buildJsonObject { put("archived", archived) })
-    suspend fun mailArchiveAll(undo: List<String>? = null) = postJson("/api/mail/archive-all",
-        buildJsonObject { if (undo != null) put("undo", kotlinx.serialization.json.JsonArray(undo.map { kotlinx.serialization.json.JsonPrimitive(it) })) })
     suspend fun mailToInbox(id: String) = postJson("/api/mail/item/inbox", buildJsonObject { put("id", id) })
+    /**
+     * A digest line's Actions for one message (GET /api/mail/item/{id}/actions): List-Unsubscribe links, the Outlook link
+     * and the conversation's size. Null when the kiosk can't be reached (the read cache may still answer).
+     */
+    suspend fun mailItemActions(id: String): MailItemActions? = withContext(Dispatchers.IO) {
+        runCatching {
+            call(Request.Builder().url("$base/api/mail/item/${java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")}/actions").build())
+                .use { if (it.isSuccessful) json.decodeFromString<MailItemActions>(it.body.string()) else null }
+        }.getOrNull()
+    }
+    /**
+     * Summarize the whole thread (POST /api/mail/item/{id}/thread: a background agent turn on the kiosk, up to a few
+     * minutes the first time, cached there until a new reply). Live only, sent once, never queued. (thread, null) or (null, what to show).
+     */
+    suspend fun mailThread(id: String): Pair<MailThread?, String?> = withContext(Dispatchers.IO) {
+        val enc = java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")
+        try {
+            askClient.newCall(Request.Builder().url("$base/api/mail/item/$enc/thread").post("{}".toRequestBody("application/json".toMediaType())).build()).execute().use { r ->
+                val text = r.body.string()
+                if (r.isSuccessful) runCatching { json.decodeFromString<MailThread>(text) }.getOrNull()?.takeIf { it.summary.isNotBlank() }?.let { it to null }
+                    ?: (null to "The kiosk didn't send a summary.")
+                else null to (runCatching { json.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
+                    ?: if (r.code == 404) NOT_ON_KIOSK else "The kiosk returned HTTP ${r.code}")
+            }
+        } catch (e: java.net.SocketTimeoutException) {
+            null to "No answer yet; it may still be writing. Try again in a minute."
+        } catch (e: java.io.IOException) {
+            null to "Summarizing a thread needs the kiosk, and it can't be reached right now."
+        }
+    }
     suspend fun mailStop() = postJson("/api/mail/stop", buildJsonObject { })
     suspend fun mailRun() = postJson("/api/mail/run", buildJsonObject { })
     suspend fun mailCombine() = postJson("/api/mail/combine", buildJsonObject { })
@@ -597,11 +632,12 @@ class SideCarClient(private val pairing: Pairing) {
      * A digest line's To-do: a to-do (on today) for the messages the line covers. Through the outbox, so offline it's
      * kept and sent later: Sent carries {"ok", "id", "title"}, Refused the kiosk's reason.
      */
-    suspend fun mailTodo(digest: String, items: List<String>, text: String): Outbox.Result {
+    suspend fun mailTodo(digest: String, items: List<String>, text: String, details: String? = null): Outbox.Result {
         val body = buildJsonObject {
             put("digest", digest)
             put("items", kotlinx.serialization.json.JsonArray(items.map { kotlinx.serialization.json.JsonPrimitive(it) }))
             put("text", text)
+            if (details != null) put("details", details)
         }
         return Outbox.send(this, "/api/mail/todo", body.toString(), labelFor("/api/mail/todo"))
     }
