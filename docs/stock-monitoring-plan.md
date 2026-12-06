@@ -1,7 +1,6 @@
-# Stock position monitoring (agreed plan, not built yet)
+# Stock position monitoring (agreed plan; built, see "What was built" at the end)
 
-Build after the Stocks holding kinds/privacy work and the Scheduled jobs + Workstream publish work are merged.
-Read CLAUDE.md first (Stocks tile, Scheduled jobs, Workstream bullets).
+Read CLAUDE.md first (Stocks tile, Scheduled jobs, Workstream, Position monitoring bullets).
 
 ## What the user asked for
 Each position has a **Monitor** flag (default off). When on, SideCar watches it the way a hedge fund manager watches key
@@ -45,3 +44,30 @@ and the agent uses judgement.
 - **User-Agent must identify the tool honestly** (SEC fair access policy): `SideCar/1.0 evadrm+sec@gmail.com` (the user chose
   this Gmail alias; use it ONLY in requests to sec.gov, nowhere else). Never a browser User-Agent. Stay well under 10 req/s.
 - Map tickers to CIK via SEC's company tickers file (cache).
+
+## What was built
+- **Monitor flag** (`Holding.Monitor`, `StocksService.SetMonitor`): stocks / ETFs (market wake-ups) and CDs / bonds (maturity
+  reminders and the portfolio note); cash and "other" can't be monitored. Switch + position file on the holding detail and a ◉
+  badge in the lists on kiosk, phone and desk. No import-review column: turn it on per holding (decided to keep imports simple).
+- **Position files**: one JSON per symbol (shared by every portfolio holding it) in `%APPDATA%\SideCarMonitor\position-files\`,
+  written by a setup turn when Monitor is turned on and maintained by every look; the user's notes ("Add a note" on all three
+  apps, or telling the assistant in chat) are kept separately, shown first, and the agent must respect them and can't remove them.
+- **Wake-ups** (`src/SideCarTasks/MonitorSignals.cs`, unit tested): move in σ of the stock's own ~60-day volatility, gap and
+  range in ATR(14), volume vs its own average for the time of day (U-shaped session curve on the daily average, since intraday
+  volume history isn't kept), 5/20-day drift; every threshold divided by the per-position sensitivity the agent tunes; de-duped.
+  Events: new SEC filings (morning + after the close), earnings (day after), ex-dividend (2 days before), CD maturity (30/7/0
+  days), the agent's own follow-ups.
+- **Cadence**: daily sweep after the close on trading days (Tradier calendar), weekly review per position spread over the
+  configured days, weekly portfolio note; the agent books its own one-time follow-ups with `schedule_task(..., symbol)` from
+  monitor turns (the only background exception to scheduling; monitored symbols only, ≤ 3 waiting each, ≤ 120 days ahead,
+  delivered back into the monitor and its budget).
+- **Budget**: `stocks.monitorDailyTurns` (40) turns a day overall; non-urgent work waits for tomorrow when it's spent (urgent wake-ups
+  have a small reserve) and one Workstream note a day says so.
+- **Research tools** (kiosk-answered, read-only): `stocks_positions`, `stocks_quote`, `stocks_history`, `stocks_options_summary`,
+  `stocks_fundamentals`, `sec_filings`, `sec_filing_text`, `position_file_get/update`, plus web_search, Context.dev read tools and decide.
+- **Delivery**: `record_prepared` / `record_signal` / `record_decision` ("SideCar > position monitor"), Activity as the fallback;
+  account dollar amounts masked before publishing; nothing ever trades.
+- **SEC EDGAR**: `Services/SecEdgar.cs` with the honest User-Agent above (sec.gov only), < 5 req/s, cached ticker map and
+  submissions, filing text cut to MD&A / risk factors / guidance / 8-K items + press release.
+- Not built yet: short interest and analyst rating feeds beyond what web_search / Context.dev find; briefs mentioning the monitor.
+

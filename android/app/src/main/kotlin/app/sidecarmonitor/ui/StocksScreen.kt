@@ -77,6 +77,7 @@ import app.sidecarmonitor.data.StHolding
 import app.sidecarmonitor.data.StMover
 import app.sidecarmonitor.data.StPortfolio
 import app.sidecarmonitor.data.StPortfolioCard
+import app.sidecarmonitor.data.StPositionFile
 import app.sidecarmonitor.data.StQuoteInfo
 import app.sidecarmonitor.data.StReview
 import app.sidecarmonitor.data.StSecurity
@@ -340,6 +341,13 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
                 }
             }
             symbol != null && portfolioId != null -> HoldingDetail(vm, symbol!!, p?.holdings?.firstOrNull { it.symbol == symbol }, message, back,
+                onMonitor = { s, on ->
+                    write("/api/stocks/portfolios/$portfolioId/holdings/${enc(s)}/monitor", buildJsonObject { put("monitor", on) },
+                        if (on) "Monitoring $s: SideCar writes its position file and tells you in Workstream when something matters" else "Stopped monitoring $s")
+                },
+                onNote = { s, text ->
+                    write("/api/stocks/position/${enc(s)}/note", buildJsonObject { put("text", text); put("device", "phone") }, "Note saved: the monitor will follow it")
+                },
                 onEdit = { form = "editHolding"; message = null },
                 onRemove = { s -> write("/api/stocks/portfolios/$portfolioId/holdings/${enc(s)}/delete", buildJsonObject { }, "Removed $s") { symbol = null } })
             portfolioId != null -> PortfolioDetail(p, info?.portfolios?.firstOrNull { it.id == portfolioId }, message, busy, back,
@@ -648,7 +656,7 @@ private fun HoldingRow(h: StHolding, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(SideCarColors.Panel).clickable(onClick = onClick).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(Modifier.weight(1f)) {
-            Text(h.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(h.title + if (h.monitor) "  ◉" else "", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val detail = if (h.manual) listOfNotNull(StockFormat.manualLine(h), h.weight?.let { "%.1f%%".format(it) })
                 else listOfNotNull(h.description, "${StockFormat.shares(h.shares)} sh", h.weight?.let { "%.1f%%".format(it) })
             Text(detail.joinToString(" · "), fontSize = 13.sp, color = if (h.matured) SideCarColors.Amber else SideCarColors.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -664,9 +672,15 @@ private fun HoldingRow(h: StHolding, onClick: () -> Unit) {
 @Composable
 private fun HoldingDetail(
     vm: AppViewModel, symbol: String, held: StHolding?, message: String?, onBack: () -> Unit,
+    onMonitor: (String, Boolean) -> Unit, onNote: (String, String) -> Unit,
     onEdit: () -> Unit, onRemove: (String) -> Unit,
 ) {
-    if (held != null && held.manual) { ManualHoldingDetail(held, message, onBack, onEdit, onRemove); return }
+    if (held != null && held.manual) {
+        ManualHoldingDetail(held, message, onBack, onEdit, onRemove) {
+            if (held.kind == "fixed") MonitorSection(vm, held, onMonitor, onNote)
+        }
+        return
+    }
     var range by rememberSaveable { mutableStateOf("1m") }
     var quote by remember(symbol) { mutableStateOf<StQuoteInfo?>(null) }
     var chart by remember(symbol) { mutableStateOf<StChart?>(null) }
@@ -726,6 +740,7 @@ private fun HoldingDetail(
                     Chip("Edit", color = SideCarColors.Cobalt, onClick = onEdit)
                     Chip("Remove", color = SideCarColors.Crimson) { confirmRemove = true }
                 }
+                MonitorSection(vm, held, onMonitor, onNote)
             }
             Spacer(Modifier.heightIn(min = 96.dp))
         }
@@ -742,7 +757,8 @@ private fun HoldingDetail(
 
 /** Cash, a CD / bond or other: no quote or chart; the price you or the import set ("as of"), maturity and rate. */
 @Composable
-private fun ManualHoldingDetail(h: StHolding, message: String?, onBack: () -> Unit, onEdit: () -> Unit, onRemove: (String) -> Unit) {
+private fun ManualHoldingDetail(h: StHolding, message: String?, onBack: () -> Unit, onEdit: () -> Unit, onRemove: (String) -> Unit,
+                                extra: @Composable () -> Unit = {}) {
     var confirmRemove by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         SubHeader(h.title, onBack)
@@ -777,6 +793,7 @@ private fun ManualHoldingDetail(h: StHolding, message: String?, onBack: () -> Un
                 Chip(if (h.kind == "cash") "Edit amount" else "Edit price / value", color = SideCarColors.Cobalt, onClick = onEdit)
                 Chip("Remove", color = SideCarColors.Crimson) { confirmRemove = true }
             }
+            extra()
             Spacer(Modifier.heightIn(min = 96.dp))
         }
     }
@@ -786,6 +803,74 @@ private fun ManualHoldingDetail(h: StHolding, message: String?, onBack: () -> Un
         text = { Text("It's removed from this portfolio in SideCar (nothing changes at your broker).") },
         confirmButton = { TextButton(onClick = { confirmRemove = false; onRemove(h.symbol) }) { Text("Remove") } },
         dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
+        containerColor = SideCarColors.Panel,
+    )
+}
+
+/** The Monitor switch and, when on, the position file (thesis, key dates, your notes, recent looks) with Add a note. */
+@Composable
+private fun MonitorSection(vm: AppViewModel, h: StHolding, onMonitor: (String, Boolean) -> Unit, onNote: (String, String) -> Unit) {
+    var file by remember(h.symbol, h.monitor) { mutableStateOf<StPositionFile?>(null) }
+    var loaded by remember(h.symbol, h.monitor) { mutableStateOf(false) }
+    var noteOpen by remember { mutableStateOf(false) }
+    var noteText by rememberSaveable(h.symbol) { mutableStateOf("") }
+    LaunchedEffect(h.symbol, h.monitor) { if (h.monitor) { file = vm.kiosk?.stocksPosition(h.symbol); loaded = true } }
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp).background(SideCarColors.Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Monitor", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (h.monitor) "On: watching this position" else "Off", fontSize = 13.sp, color = SideCarColors.Muted)
+            }
+            Switch(checked = h.monitor, enabled = h.canMonitor || h.monitor, onCheckedChange = { onMonitor(h.symbol, it) })
+        }
+        if (!h.monitor) {
+            Text(if (h.kind == "fixed") "Turn on for maturity reminders and a place in the weekly portfolio note."
+                 else "Turn on and SideCar watches it like a portfolio manager: unusual moves for this stock, filings, earnings and key dates, with advice in Workstream only when it matters.",
+                fontSize = 13.sp, color = SideCarColors.Muted)
+            return@Column
+        }
+        val f = file
+        when {
+            !loaded -> Text("Loading the position file…", fontSize = 13.sp, color = SideCarColors.Muted)
+            f == null -> Text("Couldn't load the position file.", fontSize = 13.sp, color = SideCarColors.Muted)
+            !f.exists -> Text(if (h.kind == "fixed") "Watching the maturity date." else "The position file is being written (the monitor's next turn).", fontSize = 13.sp, color = SideCarColors.Muted)
+            else -> {
+                @Composable fun Section(title: String, text: String) {
+                    if (text.isBlank()) return
+                    Text(title, fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
+                    Text(text, fontSize = 14.sp)
+                }
+                if (f.userNotes.isNotEmpty()) {
+                    Text("Your notes (the monitor follows these)", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
+                    f.userNotes.asReversed().take(6).forEach { n -> Text("${n.at.take(10)}: ${n.text}", fontSize = 14.sp, color = SideCarColors.Amber) }
+                }
+                Section("Thesis", f.thesis)
+                Section("What matters", f.whatMatters)
+                Section("What would change the view", f.whatWouldChange)
+                Section("Key dates", f.keyDates.joinToString("\n") { if (it.date.isNotBlank()) "${it.date}: ${it.what}" else it.what })
+                Section("Levels", f.levels)
+                Section("Sensitivity", java.math.BigDecimal(f.sensitivity).setScale(2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() + if (f.sensitivityWhy.isNotBlank()) " · ${f.sensitivityWhy}" else "")
+                Section("Next check", f.nextCheck)
+                f.lastReviewed?.let { Text("Last reviewed ${it.take(16).replace('T', ' ')}" + if (f.reviewed.isNotBlank()) ": ${f.reviewed}" else "", fontSize = 12.sp, color = SideCarColors.Muted) }
+                if (f.log.isNotEmpty()) {
+                    Text("Recent looks", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
+                    f.log.take(5).forEach { l ->
+                        Text("${l.at.take(16).replace('T', ' ')} · ${l.reason}" + (if (l.published != "none") " · sent ${l.published}" else "") + ": ${l.summary}", fontSize = 12.sp, color = SideCarColors.Muted)
+                    }
+                }
+            }
+        }
+        Chip("Add a note", color = SideCarColors.Cobalt) { noteOpen = true }
+    }
+    if (noteOpen) AlertDialog(
+        onDismissRequest = { noteOpen = false },
+        title = { Text("Note for the ${h.title} monitor") },
+        text = {
+            OutlinedTextField(noteText, { noteText = it }, Modifier.fillMaxWidth(), minLines = 2,
+                placeholder = { Text("e.g. I hold it for the dividend") })
+        },
+        confirmButton = { TextButton(enabled = noteText.isNotBlank(), onClick = { noteOpen = false; onNote(h.symbol, noteText.trim()); noteText = "" }) { Text("Save note") } },
+        dismissButton = { TextButton(onClick = { noteOpen = false }) { Text("Cancel") } },
         containerColor = SideCarColors.Panel,
     )
 }

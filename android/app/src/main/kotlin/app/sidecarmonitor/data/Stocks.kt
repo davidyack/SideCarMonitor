@@ -60,6 +60,8 @@ data class StHolding(
     // and "other" (price per share); manual prices are "as of" a date and don't move during the day.
     val kind: String = "stock", val manual: Boolean = false, val name: String? = null, val price: Double? = null, val asOf: String? = null,
     val faceValue: Double? = null, val maturity: String? = null, val rate: Double? = null, val daysToMaturity: Int? = null, val maturityNote: String? = null,
+    // Position monitoring: on for this holding, and whether its kind can be (stocks, ETFs, CDs / bonds).
+    val monitor: Boolean = false, val canMonitor: Boolean = false,
 ) {
     /** What to call it: a manual holding's name (or CUSIP / symbol when its key isn't made up). */
     val title: String get() = when {
@@ -124,6 +126,24 @@ data class StPicture(val attachment: String = "", val picture: Int = 0, val read
 data class StReview(val ok: Boolean = false, val error: String? = null, val format: String = "", val warnings: List<String> = emptyList(),
                     val checked: Boolean = false, val rows: List<StReviewRow> = emptyList(), val pictures: List<StPicture>? = null,
                     @kotlinx.serialization.Transient val offline: Boolean = false)
+
+/** A monitored symbol's position file (no dollar amounts are ever in it) and the monitor's recent runs on it. */
+@Serializable
+data class StKeyDate(val date: String = "", val what: String = "")
+
+@Serializable
+data class StUserNote(val at: String = "", val text: String = "", val device: String = "")
+
+@Serializable
+data class StLogEntry(val at: String = "", val reason: String = "", val summary: String = "", val published: String = "none")
+
+@Serializable
+data class StPositionFile(
+    val symbol: String = "", val exists: Boolean = false, val monitored: Boolean = false,
+    val thesis: String = "", val whatMatters: String = "", val whatWouldChange: String = "", val keyDates: List<StKeyDate> = emptyList(),
+    val levels: String = "", val sensitivity: Double = 1.0, val sensitivityWhy: String = "", val lastReviewed: String? = null,
+    val reviewed: String = "", val nextCheck: String = "", val userNotes: List<StUserNote> = emptyList(), val log: List<StLogEntry> = emptyList(),
+)
 
 @Serializable
 data class StTopMover(val symbol: String = "", val changePct: Double? = null)

@@ -406,7 +406,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         var detail = manual
             ? string.Join(" · ", new[] { ManualLine(h), weight }.Where(s => !string.IsNullOrEmpty(s)))
             : string.Join(" · ", new[] { Str(h, "description"), $"{Shares(D(h, "shares"))} sh", weight }.Where(s => !string.IsNullOrEmpty(s)));
-        var line = Line(HoldingTitle(h), detail);
+        var line = Line(HoldingTitle(h) + (Flag(h, "monitor") ? "  ◉ Monitored" : ""), detail);
         if (manual && Str(h, "maturityNote") is { } mn && mn.StartsWith("Matured", StringComparison.Ordinal) && line.Children.Count > 1 && line.Children[1] is TextBlock tb) tb.Foreground = Res("WarnBrush");
         g.Children.Add(line);
         var right = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right };
@@ -534,6 +534,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
                 Btn("Edit", () => HoldingDialogAsync(held), "", accent: true),
                 Btn("Remove", () => RemoveAsync(sym), "")));
             _right.Children.Add(Card(pos));
+            _right.Children.Add(MonitorCard(held));
         }
 
         _ = LoadChartAsync(sym, chartHost, chartLabels);
@@ -581,6 +582,98 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
             Btn(kind == "cash" ? "Edit amount" : "Edit price / value", () => HoldingDialogAsync(held), "", accent: true),
             Btn("Remove", () => RemoveAsync(sym), "")));
         _right.Children.Add(Card(pos));
+        if (kind == "fixed") _right.Children.Add(MonitorCard(held));
+    }
+
+    // ---- Position monitoring: the Monitor switch and the position file ----
+
+    /// <summary>The Monitor switch (stocks and CDs / bonds) and, when on, the position file with Add a note.</summary>
+    private Border MonitorCard(JsonNode held)
+    {
+        var sym = Str(held, "symbol")!;
+        var on = Flag(held, "monitor");
+        var panel = new StackPanel { Spacing = 6 };
+        var toggle = new ToggleSwitch { Header = "Monitor", IsOn = on, OnContent = "On: watching this position", OffContent = "Off", IsEnabled = Flag(held, "canMonitor") || on };
+        toggle.Toggled += async (_, _) =>
+        {
+            if (_pid is not { } id || toggle.IsOn == on) return;
+            var want = toggle.IsOn;
+            var r = await Desk.Send($"/api/stocks/portfolios/{Enc(id)}/holdings/{Enc(sym)}/monitor", new JsonObject { ["monitor"] = want },
+                want ? "Monitor on" : "Monitor off", want ? $"Monitoring {sym}: SideCar writes its position file and tells you in Workstream when something matters." : $"Stopped monitoring {sym}");
+            if (r.Accepted) await ReloadAsync();
+            else toggle.IsOn = on;
+        };
+        panel.Children.Add(toggle);
+        if (!on)
+        {
+            panel.Children.Add(Muted(Str(held, "kind") == "fixed"
+                ? "Turn on for maturity reminders and a place in the weekly portfolio note."
+                : "Turn on and SideCar watches it like a portfolio manager: unusual moves for this stock, filings, earnings and key dates, with advice in Workstream only when it matters.", 13));
+            return Card(panel);
+        }
+        var fileHost = new StackPanel { Spacing = 6 };
+        fileHost.Children.Add(Muted("Loading the position file…", 13));
+        panel.Children.Add(fileHost);
+        panel.Children.Add(Actions(Btn("Add a note", () => AddPositionNoteAsync(sym), "")));
+        _ = LoadPositionFileAsync(sym, fileHost);
+        return Card(panel);
+    }
+
+    private async Task LoadPositionFileAsync(string sym, StackPanel host)
+    {
+        JsonNode? f;
+        try { f = await Client.GetJsonAsync($"/api/stocks/position/{Enc(sym)}"); }
+        catch (Exception ex) when (ex is InvalidOperationException or KioskOfflineException or System.Text.Json.JsonException)
+        {
+            host.Children.Clear();
+            host.Children.Add(Muted("Couldn't load the position file: " + ex.Message, 13));
+            return;
+        }
+        if (_symbol != sym) return;
+        host.Children.Clear();
+        if (f is null || !Flag(f, "exists"))
+        {
+            host.Children.Add(Muted("The position file is being written (the monitor's next turn).", 13));
+            return;
+        }
+        void Section(string title, string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            host.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = Res("MutedText") });
+            host.Children.Add(Body(text, 14));
+        }
+        var notes = Arr(f, "userNotes").ToList();
+        if (notes.Count > 0)
+        {
+            host.Children.Add(new TextBlock { Text = "Your notes (the monitor follows these)", FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = Res("MutedText") });
+            foreach (var n in notes.AsEnumerable().Reverse().Take(6))
+                host.Children.Add(Colored($"{(When(n, "at") is { } at ? at.ToString("MMM d", Us) + ": " : "")}{Str(n, "text")}", "WarnBrush", 14));
+        }
+        Section("Thesis", Str(f, "thesis"));
+        Section("What matters", Str(f, "whatMatters"));
+        Section("What would change the view", Str(f, "whatWouldChange"));
+        Section("Key dates", string.Join("\n", Arr(f, "keyDates").Select(d => Str(d, "date") is { Length: > 0 } dd ? $"{dd}: {Str(d, "what")}" : Str(d, "what"))));
+        Section("Levels", Str(f, "levels"));
+        Section("Sensitivity", $"{D(f, "sensitivity")?.ToString("0.##", Us) ?? "1"}" + (Str(f, "sensitivityWhy") is { Length: > 0 } sw ? $" · {sw}" : ""));
+        Section("Next check", Str(f, "nextCheck"));
+        if (When(f, "lastReviewed") is { } lr)
+            host.Children.Add(Muted($"Last reviewed {lr.ToString("ddd MMM d, h:mm tt", Us)}" + (Str(f, "reviewed") is { Length: > 0 } rv ? $": {rv}" : ""), 12));
+        var log = Arr(f, "log").Take(5).ToList();
+        if (log.Count > 0)
+        {
+            host.Children.Add(new TextBlock { Text = "Recent looks", FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = Res("MutedText") });
+            foreach (var l in log)
+                host.Children.Add(Muted($"{(When(l, "at") is { } at ? at.ToString("MMM d h:mm tt", Us) : "")} · {Str(l, "reason")}" +
+                    (Str(l, "published") is { } pub && pub != "none" ? $" · sent {pub}" : "") + $": {Str(l, "summary")}", 12));
+        }
+    }
+
+    private async Task AddPositionNoteAsync(string sym)
+    {
+        var text = await Desk.AskTextAsync($"Note for the {sym} monitor", "e.g. I hold it for the dividend; don't suggest trimming below 5%", ok: "Save note");
+        if (string.IsNullOrWhiteSpace(text)) return;
+        if ((await Desk.Send($"/api/stocks/position/{Enc(sym)}/note", new JsonObject { ["text"] = text.Trim(), ["device"] = "desk" }, "Position note", "Note saved: the monitor will follow it.")).Accepted)
+            DrawRight();
     }
 
     private static Grid Stat(string label, string value, string brush = "TextFillColorPrimaryBrush")

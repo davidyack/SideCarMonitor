@@ -122,7 +122,8 @@ public sealed class StockTools
             .Where(StockImportReview.IsValidSymbol).Distinct().Take(20).ToList();
         if (symbols.Count == 0) return new { error = "Pass one or more symbols, e.g. LMT,NOC." };
         var quotes = new Dictionary<string, Tradier.Quote>(StringComparer.OrdinalIgnoreCase);
-        foreach (var s in symbols) if (_stocks.Quote(s) is { } q && (_stocks.Snapshot().AsOf ?? DateTime.MinValue) > DateTime.Now.AddMinutes(-20)) quotes[s] = q;
+        var freshCache = (_stocks.Snapshot().AsOf ?? DateTime.MinValue) > DateTime.Now.AddMinutes(-20);
+        foreach (var s in symbols) if (freshCache && _stocks.Quote(s) is { } q) quotes[s] = q;
         var missing = symbols.Where(s => !quotes.ContainsKey(s)).ToList();
         if (missing.Count > 0 && await _stocks.CheckSymbolsAsync(missing) is { } fresh)
             foreach (var (k, v) in fresh) quotes[k] = v;
@@ -150,7 +151,7 @@ public sealed class StockTools
                 },
             });
         }
-        return new { market = _stocks.Snapshot().Clock?.Description, quotes = list };
+        return new { market = _stocks.Clock.Clock?.Description, quotes = list };
     }
 
     // ---- stocks_history ----

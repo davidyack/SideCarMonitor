@@ -734,6 +734,11 @@ class SideCarClient(private val pairing: Pairing) {
         runCatching { call(Request.Builder().url("$base/api/stocks/quote/${enc(symbol)}").build()).use { json.decodeFromString<StQuoteInfo>(it.body.string()) } }.getOrNull()
     }
 
+    /** A monitored symbol's position file, or null when the kiosk can't be reached (and nothing is saved). */
+    suspend fun stocksPosition(symbol: String): StPositionFile? = withContext(Dispatchers.IO) {
+        runCatching { call(Request.Builder().url("$base/api/stocks/position/${enc(symbol)}").build()).use { json.decodeFromString<StPositionFile>(it.body.string()) } }.getOrNull()
+    }
+
     /** Chart points for range 1d, 1m, 1y or 5y (cached on the kiosk and here). */
     suspend fun stocksChart(symbol: String, range: String): StChart? = withContext(Dispatchers.IO) {
         runCatching { call(Request.Builder().url("$base/api/stocks/chart/${enc(symbol)}?range=$range").build()).use { json.decodeFromString<StChart>(it.body.string()) } }.getOrNull()
