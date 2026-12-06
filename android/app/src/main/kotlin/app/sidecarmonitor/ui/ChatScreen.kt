@@ -32,6 +32,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
@@ -86,8 +89,27 @@ fun ChatScreen(
     onClose: () -> Unit,
     onApprove: (String) -> Unit = {},
     onDiscard: (String) -> Unit = {},
+    onAddImages: (List<android.net.Uri>) -> Unit = {},
+    onRemoveImage: (String) -> Unit = {},
+    onDraftTaken: () -> Unit = {},
 ) {
     var input by remember { mutableStateOf("") }
+    // Text handed over by the share sheet's Ask SideCar: into the box once, ready for your question.
+    LaunchedEffect(state.chatDraft) {
+        state.chatDraft?.let { draft -> input = if (input.isBlank()) draft else "$input\n$draft"; onDraftTaken() }
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var attachMenu by remember { mutableStateOf(false) }
+    var cameraUri by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val room = (app.sidecarmonitor.data.Attachments.MAX_COUNT - state.pendingImages.size).coerceAtLeast(1)
+    val pickPhotos = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(app.sidecarmonitor.data.Attachments.MAX_COUNT)) { uris ->
+        if (uris.isNotEmpty()) onAddImages(uris.take(room))
+    }
+    val takePhoto = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.TakePicture()) { ok ->
+        val uri = cameraUri
+        if (ok && uri != null) onAddImages(listOf(android.net.Uri.parse(uri)))
+    }
     val listState = rememberLazyListState()
     val busy = state.assistant == AssistantState.Thinking || state.assistant == AssistantState.Speaking || state.assistant == AssistantState.Connecting
     val waiting = busy && (state.lines.lastOrNull()?.fromUser != false) // thinking, nothing streamed yet
@@ -132,7 +154,10 @@ fun ChatScreen(
             itemsIndexed(state.lines) { _, line ->
                 when {
                     line.fromUser -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        UserMessage(line.text)
+                        if (line.images.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            line.images.forEach { ImageThumb(it, if (line.images.size == 1) 180.dp else 96.dp) }
+                        }
+                        if (line.text.isNotBlank()) UserMessage(line.text)
                         line.outboxId?.let { id ->
                             val item = state.outbox.firstOrNull { it.id == id }
                             when (item?.status) {
@@ -165,8 +190,38 @@ fun ChatScreen(
         }
 
         // Composer, or the voice panel
+        if (!state.voiceMode && state.pendingImages.isNotEmpty())
+            androidx.compose.foundation.lazy.LazyRow(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(state.pendingImages.size) { i -> val path = state.pendingImages[i]; RemovableThumb(path, 72.dp) { onRemoveImage(path) } }
+            }
         if (state.voiceMode) VoicePanel(state, onDone = { onVoice(true) }, onExit = { onVoice(false) })
         else Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box {
+                RoundButton(Icons.Filled.AddPhotoAlternate, "Add a picture", SideCarColors.Panel) {
+                    if (state.pendingImages.size < app.sidecarmonitor.data.Attachments.MAX_COUNT) attachMenu = true
+                }
+                androidx.compose.material3.DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Take a photo", fontSize = 17.sp) }, modifier = Modifier.heightIn(min = 56.dp),
+                        leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) },
+                        onClick = {
+                            attachMenu = false
+                            val file = app.sidecarmonitor.data.Attachments.cameraFile(context)
+                            val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file)
+                            cameraUri = uri.toString()
+                            runCatching { takePhoto.launch(uri) }
+                        })
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Choose from gallery", fontSize = 17.sp) }, modifier = Modifier.heightIn(min = 56.dp),
+                        leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) },
+                        onClick = {
+                            attachMenu = false
+                            pickPhotos.launch(androidx.activity.result.PickVisualMediaRequest(
+                                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        })
+                }
+            }
             TextField(
                 value = input, onValueChange = { input = it },
                 modifier = Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(26.dp)),
@@ -179,7 +234,7 @@ fun ChatScreen(
             )
             when {
                 busy -> RoundButton(Icons.Filled.Stop, "Stop", SideCarColors.Panel) { onStop() }
-                input.isNotBlank() -> RoundButton(Icons.AutoMirrored.Filled.Send, "Send", UserBubble) { onSend(input.trim()); input = "" }
+                input.isNotBlank() || state.pendingImages.isNotEmpty() -> RoundButton(Icons.AutoMirrored.Filled.Send, "Send", UserBubble) { onSend(input.trim()); input = "" }
                 else -> RoundButton(Icons.Filled.Mic, "Voice mode", UserBubble) { onVoice(true) }
             }
         }

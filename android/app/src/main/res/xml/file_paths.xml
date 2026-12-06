@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Chat "Take a photo": the camera app writes the picture here (cache/camera), then it's downscaled into app storage. -->
+<paths>
+    <cache-path name="camera" path="camera/" />
+</paths>

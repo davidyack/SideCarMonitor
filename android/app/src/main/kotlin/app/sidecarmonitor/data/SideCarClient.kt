@@ -241,6 +241,13 @@ data class CalDay(val available: Boolean = false, val date: String = "", val cal
 @Serializable
 data class BriefInfo(val available: Boolean = false, val kind: String = "", val title: String = "", val at: String = "", val text: String = "", val dismissed: Boolean = false)
 
+/** What the kiosk made of something shared to SideCar (POST /api/share/analyze). */
+@Serializable
+data class ShareAnalysis(val kind: String = "other", val title: String = "", val summary: String = "", val suggested: List<String> = emptyList(), val url: String? = null)
+
+/** What a 404 means on a write: the kiosk is older than the phone app. */
+const val NOT_ON_KIOSK = "The kiosk doesn't know this yet (it needs an update)"
+
 /** One message from the agent over the chat WebSocket. */
 data class ChatEvent(val type: String, val id: String?, val text: String?, val name: String?, val message: String?)
 
@@ -318,10 +325,58 @@ class SideCarClient(private val pairing: Pairing) {
                     r.isSuccessful -> Outbox.Result.Sent(text)
                     r.code >= 500 || r.code == 408 || r.code == 429 -> Outbox.Result.Offline("Kiosk returned HTTP ${r.code}")
                     else -> Outbox.Result.Refused(runCatching { json.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
-                        ?: "The kiosk refused it (HTTP ${r.code})")
+                        ?: if (r.code == 404) NOT_ON_KIOSK else "The kiosk refused it (HTTP ${r.code})")
                 }
             }
         } catch (e: java.io.IOException) { Outbox.Result.Offline(e.message ?: "Can't reach the kiosk") }
+    }
+
+    /** Uploads a picture (POST /api/attachments, raw bytes). Sent's body is `{ "id": "att_...", "kind": "image" }`. */
+    suspend fun uploadAttachment(file: java.io.File, key: String): Outbox.Result = withContext(Dispatchers.IO) {
+        val type = when (file.extension.lowercase()) { "png" -> "image/png"; "webp" -> "image/webp"; else -> "image/jpeg" }
+        try {
+            val req = Request.Builder().url("$base/api/attachments?name=" + java.net.URLEncoder.encode(file.name, "UTF-8"))
+                .header("Idempotency-Key", key)
+                .post(file.readBytes().toRequestBody(type.toMediaType())).build()
+            uploadClient.newCall(req).execute().use { r ->
+                val text = r.body.string()
+                when {
+                    r.isSuccessful -> Outbox.Result.Sent(text)
+                    r.code >= 500 || r.code == 408 || r.code == 429 -> Outbox.Result.Offline("Kiosk returned HTTP ${r.code}")
+                    r.code == 404 -> Outbox.Result.Refused("The kiosk can't take pictures yet (it needs an update)")
+                    else -> Outbox.Result.Refused(runCatching { json.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
+                        ?: "The kiosk refused the picture (HTTP ${r.code})")
+                }
+            }
+        } catch (e: java.io.FileNotFoundException) { Outbox.Result.Refused("The picture is no longer on the phone") }
+        catch (e: java.io.IOException) { Outbox.Result.Offline(e.message ?: "Can't reach the kiosk") }
+    }
+
+    private val uploadClient: OkHttpClient by lazy { client.newBuilder().writeTimeout(60, TimeUnit.SECONDS).build() }
+    private val analyzeClient: OkHttpClient by lazy {
+        client.newBuilder().apply { interceptors().remove(OfflineCache.interceptor) }.readTimeout(150, TimeUnit.SECONDS).build()
+    }
+
+    /**
+     * Works out what something shared to SideCar is (POST /api/share/analyze, an agent turn: up to ~90 s). Throws
+     * IOException when the kiosk can't be reached and IllegalStateException with a readable reason otherwise.
+     */
+    suspend fun shareAnalyze(text: String?, url: String?, attachments: List<String>): ShareAnalysis = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            if (!text.isNullOrBlank()) put("text", text)
+            if (!url.isNullOrBlank()) put("url", url)
+            if (attachments.isNotEmpty()) put("attachments", kotlinx.serialization.json.JsonArray(attachments.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+        }.toString()
+        val req = Request.Builder().url("$base/api/share/analyze").post(body.toRequestBody("application/json".toMediaType())).build()
+        analyzeClient.newCall(req).execute().use { r ->
+            val t = r.body.string()
+            when {
+                r.isSuccessful -> json.decodeFromString<ShareAnalysis>(t)
+                r.code == 404 -> throw IllegalStateException("The kiosk can't look at shared things yet (it needs an update).")
+                else -> throw IllegalStateException(runCatching { json.parseToJsonElement(t).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
+                    ?: "The kiosk couldn't work it out (HTTP ${r.code})")
+            }
+        }
     }
 
     // Note sync needs the kiosk's live answers: no read cache (a saved copy would look like the kiosk's state).
@@ -382,8 +437,11 @@ class SideCarClient(private val pairing: Pairing) {
     }
 
     /** A queued chat message, answered as one turn (no live connection needed). Throws IOException to retry later. */
-    suspend fun ask(text: String, key: String): String = withContext(Dispatchers.IO) {
-        val body = buildJsonObject { put("text", text) }.toString()
+    suspend fun ask(text: String, key: String, attachments: List<String> = emptyList()): String = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("text", text)
+            if (attachments.isNotEmpty()) put("attachments", kotlinx.serialization.json.JsonArray(attachments.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+        }.toString()
         when (val r = postRaw("/api/ask", body, key)) {
             is Outbox.Result.Sent -> json.parseToJsonElement(r.body).jsonObject["reply"]?.jsonPrimitive?.content ?: ""
             is Outbox.Result.Offline -> throw java.io.IOException(r.reason)
@@ -402,6 +460,7 @@ class SideCarClient(private val pairing: Pairing) {
         path.startsWith("/api/calendar") -> "Calendar change"
         path.startsWith("/api/brief") -> "Brief"
         path.startsWith("/api/activity") -> "Activity"
+        path.startsWith("/api/share") -> "Shared item"
         else -> "Change"
     }
 
@@ -658,13 +717,16 @@ class SideCarClient(private val pairing: Pairing) {
             awaitClose { ws.close(1000, "bye") }
         }
 
-        fun send(text: String) =
-            socket?.send(buildJsonObject { put("type", "chat"); put("text", text) }.toString()) ?: false
+        fun send(text: String, attachments: List<String> = emptyList()) =
+            socket?.send(buildJsonObject {
+                put("type", "chat"); put("text", text)
+                if (attachments.isNotEmpty()) put("attachments", kotlinx.serialization.json.JsonArray(attachments.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+            }.toString()) ?: false
 
         /** Sends once the connection is open (a typed message can otherwise go out before it is). */
-        suspend fun sendWhenOpen(text: String): Boolean {
+        suspend fun sendWhenOpen(text: String, attachments: List<String> = emptyList()): Boolean {
             val ok = kotlinx.coroutines.withTimeoutOrNull(15_000) { opened.await() } ?: false
-            return ok && send(text)
+            return ok && send(text, attachments)
         }
 
         fun endConversation() = socket?.send("""{"type":"end_conversation"}""") ?: false

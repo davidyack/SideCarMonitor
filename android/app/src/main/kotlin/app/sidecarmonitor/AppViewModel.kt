@@ -1,6 +1,7 @@
 package app.sidecarmonitor
 
 import app.sidecarmonitor.data.Outbox
+import app.sidecarmonitor.data.Attachments
 import app.sidecarmonitor.data.OfflineCache
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
@@ -39,7 +40,9 @@ enum class AssistantState { Idle, Connecting, Listening, Thinking, Speaking }
 @kotlinx.serialization.Serializable
 data class ChatLine(val fromUser: Boolean, val text: String, val tools: List<String> = emptyList(), val error: Boolean = false,
                     /** Set while the message waits in the outbox (the kiosk was out of reach). */
-                    val outboxId: String? = null)
+                    val outboxId: String? = null,
+                    /** Pictures sent with the message (downscaled files in app storage). */
+                    val images: List<String> = emptyList())
 
 data class UiState(
     val paired: Boolean = false,
@@ -56,6 +59,10 @@ data class UiState(
     val outbox: List<Outbox.Item> = emptyList(),
     val micLevel: Float = 0f,
     val lines: List<ChatLine> = emptyList(),
+    /** Pictures waiting above the chat's message box (sent with the next message). */
+    val pendingImages: List<String> = emptyList(),
+    /** Text to put in the chat's message box (from the share sheet's Ask SideCar); the chat takes it once. */
+    val chatDraft: String? = null,
     val tasks: TasksPayload? = null,
     val openTask: TaskDetail? = null,
     val taskMessage: String? = null,
@@ -105,6 +112,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         OfflineCache.init(app)
+        runCatching { Attachments.prune(app) }
         store.load()?.let { usePairing(it) }
         viewModelScope.launch { Outbox.items.collect { items -> _state.update { it.copy(outbox = items) } } }
         // Replies to queued messages: into the chat (the question bubble stops showing "waiting").
@@ -399,6 +407,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(lines = emptyList(), voiceMode = false) }
     }
 
+    // ---- Chat pictures -------------------------------------------------------------------------
+
+    /** Pictures picked in the chat (gallery or camera): downscaled now and kept until sent (at most 4). */
+    fun addImages(uris: List<android.net.Uri>) {
+        viewModelScope.launch {
+            for (uri in uris) {
+                if (_state.value.pendingImages.size >= Attachments.MAX_COUNT) {
+                    setAssistant(_state.value.assistant, "Up to ${Attachments.MAX_COUNT} pictures per message"); break
+                }
+                val f = Attachments.prepare(getApplication(), uri)
+                if (f == null) { setAssistant(_state.value.assistant, "Couldn't read that picture"); continue }
+                _state.update { it.copy(pendingImages = it.pendingImages + f.absolutePath) }
+            }
+        }
+    }
+
+    fun removePendingImage(path: String) = _state.update { it.copy(pendingImages = it.pendingImages - path) }
+
+    /** The share sheet's Ask SideCar: opens the chat with the shared text in the box and the pictures attached. */
+    fun openChatWith(text: String, images: List<String>) {
+        _state.update {
+            it.copy(assistantOpen = true, chatDraft = text,
+                pendingImages = (it.pendingImages + images).distinct().take(Attachments.MAX_COUNT))
+        }
+    }
+
+    fun consumeChatDraft() = _state.update { it.copy(chatDraft = null) }
+
     fun closeAssistant() {
         stopTurn()
         // The conversation stays open until New chat, so the history you see is what SideCar remembers.
@@ -494,12 +530,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun stopDictation() = recorder.stop()
 
     fun sendText(text: String) {
-        if (text.isBlank()) return
+        val images = _state.value.pendingImages
+        if (text.isBlank() && images.isEmpty()) return
         voiceConversation = false
-        _state.update { it.copy(voiceMode = false) }
+        _state.update { it.copy(voiceMode = false, pendingImages = emptyList()) }
         stopTurn()
         turnJob = viewModelScope.launch {
-            try { respond(text.trim()) }
+            try { respond(text.trim(), images) }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { showError(e.message ?: "Something went wrong") }
         }
@@ -514,9 +551,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.assistant != AssistantState.Idle) setAssistant(AssistantState.Idle, "Tap Talk, or type below")
     }
 
-    private suspend fun respond(text: String) {
+    private suspend fun respond(text: String, images: List<String> = emptyList()) {
         val c = client ?: return
-        addLine(ChatLine(true, text))
+        addLine(ChatLine(true, text, images = images))
+        // If you're looking at a task, "it" means that task.
+        val context = _state.value.openTask?.row?.let { "[Context: the user is looking at task ${it.id} \"${it.title}\"]\n" } ?: ""
+        fun queueForLater() {
+            // Out of reach: the message (and its pictures) waits in the outbox and is answered when the kiosk is back.
+            chatJob?.cancel(); chat = null
+            val item = Outbox.queueAsk(context + text, images = images)
+            _state.update { s ->
+                val lines = s.lines.toMutableList()
+                val i = lines.indexOfLast { it.fromUser && it.text == text && it.images == images }
+                if (i >= 0) lines[i] = lines[i].copy(outboxId = item.id)
+                s.copy(lines = lines)
+            }
+            setAssistant(AssistantState.Idle, "Waiting to send: the kiosk is out of reach")
+        }
+        var attachmentIds = emptyList<String>()
+        if (images.isNotEmpty()) {
+            setAssistant(AssistantState.Thinking, if (images.size == 1) "Sending the picture…" else "Sending ${images.size} pictures…")
+            try { attachmentIds = Attachments.uploadAll(c, images) }
+            catch (e: java.io.IOException) { queueForLater(); return }
+            catch (e: IllegalStateException) { showError("Couldn't send the picture: ${e.message}"); return }
+        }
         setAssistant(AssistantState.Thinking, "Thinking…")
         val connection = ensureChat()
 
@@ -524,21 +582,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         replyId = null
         acceptedId = CompletableDeferred()
         replyDone = CompletableDeferred()
-        // If you're looking at a task, "it" means that task.
-        val context = _state.value.openTask?.row?.let { "[Context: the user is looking at task ${it.id} \"${it.title}\"]\n" } ?: ""
-        if (!connection.sendWhenOpen(context + text)) {
-            // Out of reach: the message waits in the outbox and is answered when the kiosk is back.
-            chatJob?.cancel(); chat = null
-            val item = Outbox.queueAsk(context + text)
-            _state.update { s ->
-                val lines = s.lines.toMutableList()
-                val i = lines.indexOfLast { it.fromUser && it.text == text }
-                if (i >= 0) lines[i] = lines[i].copy(outboxId = item.id)
-                s.copy(lines = lines)
-            }
-            setAssistant(AssistantState.Idle, "Waiting to send: the kiosk is out of reach")
-            return
-        }
+        if (!connection.sendWhenOpen(context + text, attachmentIds)) { queueForLater(); return }
 
         coroutineScope {
             // Speak while the reply is still streaming: each finished sentence is synthesized by the kiosk

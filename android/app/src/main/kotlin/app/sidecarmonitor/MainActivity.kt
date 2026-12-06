@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
         app.sidecarmonitor.reminders.Reminders.schedule(this)
         app.sidecarmonitor.reminders.WeatherAlerts.schedule(this)
+        if (savedInstanceState == null) handleShare(intent)
         setContent {
             SideCarTheme {
               // Surface sets the default text/icon color (white) for everything inside.
@@ -168,7 +169,8 @@ class MainActivity : ComponentActivity() {
                             app.sidecarmonitor.ui.ChatScreen(state, onSend = vm::sendText,
                                 onVoice = { on -> if (on) talk() else vm.setVoiceMode(false) },
                                 onStop = { vm.stopTurn() }, onNewChat = vm::newChat, onClose = vm::closeAssistant,
-                                onApprove = vm::approveOutbox, onDiscard = vm::discardOutbox)
+                                onApprove = vm::approveOutbox, onDiscard = vm::discardOutbox,
+                                onAddImages = vm::addImages, onRemoveImage = vm::removePendingImage, onDraftTaken = vm::consumeChatDraft)
                         }
                         if (chatDocked) Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(460.dp).background(SideCarColors.Panel).safeDrawingPadding()) { chat() }
                         else chat()
@@ -184,6 +186,22 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra("openChat", false)) vm.openAssistant(startListening = false)
+        handleShare(intent)
+    }
+
+    /** The share sheet's Ask SideCar: the chat opens with the shared text and pictures, ready for your question. */
+    private fun handleShare(intent: android.content.Intent?) {
+        intent ?: return
+        val images = intent.getStringArrayListExtra(EXTRA_SHARE_IMAGES)
+        val text = intent.getStringExtra(EXTRA_SHARE_TEXT)
+        if (images == null && text == null) return
+        intent.removeExtra(EXTRA_SHARE_IMAGES); intent.removeExtra(EXTRA_SHARE_TEXT)
+        vm.openChatWith(text.orEmpty(), images.orEmpty())
+    }
+
+    companion object {
+        const val EXTRA_SHARE_TEXT = "shareText"
+        const val EXTRA_SHARE_IMAGES = "shareImages"
     }
     override fun onStop() { super.onStop(); vm.stopPolling() }
 }

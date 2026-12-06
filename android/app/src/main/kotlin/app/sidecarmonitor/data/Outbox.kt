@@ -52,6 +52,8 @@ object Outbox {
         val path: String = "", val body: String = "", val text: String = "", val audioFile: String? = null, val taskId: String? = null,
         val status: String = "waiting", // waiting | confirm | approved | failed
         val error: String? = null, val attempts: Int = 0,
+        /** Pictures (downscaled files in app storage, see Attachments) uploaded just before it's sent; their ids go in "attachments". */
+        val images: List<String> = emptyList(),
     )
 
     /** A reply to a queued chat message (shown in the chat, or as a notification when the app isn't open). */
@@ -105,14 +107,41 @@ object Outbox {
      * Sends a write now if it can, else keeps it. Returns null when it was sent or is waiting (it will go), or the
      * kiosk's reason when it refused.
      */
-    suspend fun post(client: SideCarClient, path: String, body: String, label: String): String? {
-        val item = Item(newId(), "post", label, System.currentTimeMillis(), path = path, body = body)
-        upsert(item) // saved before the first try: even a crash mid-send doesn't lose it
-        return when (val r = client.postRaw(path, body, item.id)) {
-            is Result.Sent -> { remove(item.id); null }
-            is Result.Refused -> { remove(item.id); r.reason }
-            is Result.Offline -> { scheduleRetry(); null }
+    suspend fun post(client: SideCarClient, path: String, body: String, label: String, images: List<String> = emptyList()): String? =
+        when (val r = send(client, path, body, label, images)) {
+            is Result.Refused -> r.reason
+            else -> null
         }
+
+    /**
+     * Like [post], but returns what happened: Sent (with the kiosk's answer), Offline (kept; it goes when the kiosk is
+     * back) or Refused. [images] are uploaded first and their ids added to the JSON body as "attachments".
+     */
+    suspend fun send(client: SideCarClient, path: String, body: String, label: String, images: List<String> = emptyList()): Result {
+        val item = Item(newId(), "post", label, System.currentTimeMillis(), path = path, body = body, images = images)
+        upsert(item) // saved before the first try: even a crash mid-send doesn't lose it
+        val r = sendPost(client, item)
+        when (r) {
+            is Result.Sent -> remove(item.id)
+            is Result.Refused -> remove(item.id)
+            is Result.Offline -> scheduleRetry()
+        }
+        return r
+    }
+
+    /** One try at a "post" item: its pictures first (each upload is idempotent), then the write itself. */
+    private suspend fun sendPost(client: SideCarClient, item: Item): Result {
+        if (item.images.isEmpty()) return client.postRaw(item.path, item.body, item.id)
+        val ids = try { Attachments.uploadAll(client, item.images) }
+            catch (e: IOException) { return Result.Offline(e.message ?: "Can't reach the kiosk") }
+            catch (e: IllegalStateException) { return Result.Refused(e.message ?: "The kiosk refused the picture") }
+        return client.postRaw(item.path, withAttachments(item.body, ids), item.id)
+    }
+
+    /** Adds (or replaces) "attachments": [ids] in a JSON object body. */
+    fun withAttachments(body: String, ids: List<String>): String {
+        val o = runCatching { json.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject }.getOrNull() ?: kotlinx.serialization.json.JsonObject(emptyMap())
+        return kotlinx.serialization.json.JsonObject(o + ("attachments" to kotlinx.serialization.json.JsonArray(ids.map { kotlinx.serialization.json.JsonPrimitive(it) }))).toString()
     }
 
     /** Keeps a write whose first try (made with this same id as its key) couldn't reach the kiosk. */
@@ -121,9 +150,14 @@ object Outbox {
     }
 
     /** Queues a chat message (or a voice recording) that couldn't go live. */
-    fun queueAsk(text: String, audioFile: String? = null): Item {
-        val item = Item(newId(), if (audioFile != null) "voice-ask" else "ask",
-            if (audioFile != null) "Voice message" else "Message: ${text.take(40)}", System.currentTimeMillis(), text = text, audioFile = audioFile)
+    fun queueAsk(text: String, audioFile: String? = null, images: List<String> = emptyList()): Item {
+        val label = when {
+            audioFile != null -> "Voice message"
+            images.isNotEmpty() && text.isBlank() -> if (images.size == 1) "A picture" else "${images.size} pictures"
+            images.isNotEmpty() -> "Message with ${if (images.size == 1) "a picture" else "${images.size} pictures"}: ${text.take(40)}"
+            else -> "Message: ${text.take(40)}"
+        }
+        val item = Item(newId(), if (audioFile != null) "voice-ask" else "ask", label, System.currentTimeMillis(), text = text, audioFile = audioFile, images = images)
         upsert(item); scheduleRetry(); return item
     }
 
@@ -150,13 +184,15 @@ object Outbox {
                 if (item.status == "confirm") continue
                 val outcome: Result = try {
                     when (item.kind) {
-                        "post" -> client.postRaw(item.path, item.body, item.id)
+                        "post" -> sendPost(client, item)
                         "ask", "voice-ask" -> {
                             val text = if (item.kind == "voice-ask") client.listen(File(item.audioFile!!).readBytes()) else item.text
-                            if (text.isBlank()) Result.Refused("Couldn't make out the recording")
+                            if (text.isBlank() && item.images.isEmpty()) Result.Refused("Couldn't make out the recording")
                             else {
                                 if (item.kind == "voice-ask") upsert(item.copy(kind = "ask", text = text))
-                                val reply = client.ask(text, item.id)
+                                val ids = try { Attachments.uploadAll(client, item.images) }
+                                    catch (e: IllegalStateException) { throw RefusedException(e.message ?: "The kiosk refused the picture") }
+                                val reply = client.ask(text, item.id, ids)
                                 val answer = Answer(item.id, text, reply, System.currentTimeMillis())
                                 if (!answered.tryEmit(answer) || answered.subscriptionCount.value == 0) {
                                     _answers.value = _answers.value + answer; notifyAnswer(answer)
@@ -171,7 +207,8 @@ object Outbox {
                         }
                         else -> Result.Refused("Unknown item")
                     }
-                } catch (e: IOException) { Result.Offline(e.message ?: "offline") }
+                } catch (e: RefusedException) { Result.Refused(e.message ?: "Refused") }
+                catch (e: IOException) { Result.Offline(e.message ?: "offline") }
                 catch (e: Exception) { Result.Offline(e.message ?: "error") }
                 when (outcome) {
                     is Result.Sent -> remove(item.id)
@@ -182,6 +219,8 @@ object Outbox {
             true
         }
     }
+
+    private class RefusedException(message: String) : Exception(message)
 
     /** Background retry when there's a network (with backoff), even if the app is closed. */
     fun scheduleRetry() {
