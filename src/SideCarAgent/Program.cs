@@ -277,7 +277,7 @@ var stockTools = new[]
         async ([Description("Symbol, e.g. WES")] string symbol) =>
             await AskHostAsync("position_file_get", new { symbol }, 15)),
     HostTool("position_file_update",
-        [Description("Updates a monitored holding's position file. Only from position-monitor tasks, or when the user tells you something about the position in a conversation (then pass userNote with what they said). Fields left out stay as they are. Never put account dollar amounts in it.")]
+        [Description("Updates a monitored holding's position file. Only from position-monitor tasks, or when the user tells you something about the position in a conversation (then pass userNote with what they said). Fields left out stay as they are. Never put the account's or a portfolio's total value in it.")]
         async ([Description("Symbol, e.g. WES")] string symbol,
                [Description("Why own it, one short paragraph")] string? thesis = null,
                [Description("What matters for this name: drivers, metrics, macro links")] string? whatMatters = null,
@@ -605,9 +605,9 @@ var template = new CreateSessionOptions
 
             Stocks: stocks_positions (the user's holdings: weights, shares, per-share cost and gain %, never dollar amounts),
             stocks_quote, stocks_history, stocks_options_summary, stocks_fundamentals, sec_filings and sec_filing_text are
-            read-only market data and SEC filings. Never state account dollar values (position values, totals, dollar gains,
-            CD face values, cash amounts) unless the user asks on a screen where they've revealed them; talk in %, weights,
-            shares and per-share prices. You can't trade or touch accounts, and never offer to. Monitored holdings have a
+            read-only market data and SEC filings. Never state the account's total value or a portfolio's total value (not
+            even worked out from shares × price); gains / losses and today's change in $ or %, weights, shares and per-share
+            prices are fine. You can't trade or touch accounts, and never offer to. Monitored holdings have a
             position file (position_file_get); when the user tells you why they hold something or corrects the view ("I hold
             WES for the distribution"), save it with position_file_update(symbol, userNote=...) and say it's noted.
 

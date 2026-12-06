@@ -40,8 +40,9 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
     // A new portfolio's name while its import (CSV or screenshots) is read: the review saves into a new one with it.
     private string? _newName;
 
-    // Privacy: account dollar amounts show as Masked until the eye is clicked; they hide again 30 s after the last
-    // click, key or scroll on the page, and when the page is left. Never saved.
+    // Privacy: the account totals (the total across portfolios, each portfolio's value and its value line) show as Masked
+    // until the eye is clicked; today's change, gains / losses and per-holding values always show. Revealed totals hide
+    // again 30 s after the last click, key or scroll on the page, and when the page is left. Never saved.
     private const string Masked = "$•••••";
     private bool _revealed;
     private readonly DispatcherTimer _revealTimer = new() { Interval = TimeSpan.FromSeconds(30) };
@@ -49,15 +50,14 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
 
     public override string Title => "Stocks";
 
-    private string A(double? v) => v is null ? "--" : _revealed ? Money(v) : Masked;
+    /// <summary>An account total (all portfolios, or one portfolio's value): masked until revealed.</summary>
+    private string Total(double? v) => v is null ? "--" : _revealed ? Money(v) : Masked;
 
-    private string AChange(double? v, double? pct)
-    {
-        if (v is not { } d) return "--";
-        if (_revealed) return Change(d, pct);
-        var arrow = (pct ?? d) > 0 ? "▲ " : (pct ?? d) < 0 ? "▼ " : "";
-        return arrow + Masked + (pct is not null ? $" ({Pct(pct)})" : "");
-    }
+    /// <summary>A per-holding dollar amount (value, cost, cash, CD value): always shown.</summary>
+    private static string A(double? v) => v is null ? "--" : Money(v);
+
+    /// <summary>A change or gain / loss in dollars and percent: always shown.</summary>
+    private static string AChange(double? v, double? pct) => v is { } d ? Change(d, pct) : "--";
 
     private void SetReveal(bool on)
     {
@@ -66,7 +66,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         _revealed = on;
         if (on) _revealTimer.Start();
         _eye.Content = new FontIcon { Glyph = on ? "" : "", FontSize = 16 };
-        var label = on ? "Hide amounts" : "Show amounts for 30 seconds";
+        var label = on ? "Hide account totals" : "Show account totals for 30 seconds";
         AutomationProperties.SetName(_eye, label);
         ToolTipService.SetToolTip(_eye, label);
         if (changed) Draw();
@@ -235,11 +235,11 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         var priced = Int(t, "priced") > 0;
         var ins = new StackPanel { Spacing = 4 };
         ins.Children.Add(Muted("Insights", 13));
-        ins.Children.Add(new TextBlock { Text = priced ? A(D(t, "value")) : "--", FontSize = 32, FontWeight = FontWeights.SemiBold });
+        ins.Children.Add(new TextBlock { Text = priced ? Total(D(t, "value")) : "--", FontSize = 32, FontWeight = FontWeights.SemiBold });
         ins.Children.Add(Colored("Today " + AChange(priced ? D(t, "dayChange") : null, D(t, "dayChangePct")), UpDown(D(t, "dayChange"))));
         if (D(t, "gain") is { } gain)
             ins.Children.Add(Colored("Gain " + AChange(gain, D(t, "gainPct")) + (Int(t, "costCovered") < Int(t, "priced") ? $" · {Int(t, "costCovered")} of {Int(t, "priced")} with cost" : ""), UpDown(gain), 14));
-        if (!_revealed && priced) ins.Children.Add(Muted("Amounts are hidden: click the eye to show them for 30 seconds.", 12));
+        if (!_revealed && priced) ins.Children.Add(Muted("Account totals are hidden: click the eye to show them for 30 seconds.", 12));
         var alloc = _data["insights"]?["allocation"];
         if (D(alloc, "cashPct") is { } cp && D(alloc, "fixedPct") is { } fp && (cp > 0 || fp > 0))
             ins.Children.Add(Muted($"Cash {cp.ToString("0.#", Us)}% · Fixed income {fp.ToString("0.#", Us)}%", 13));
@@ -292,7 +292,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
         var text = new StackPanel { Spacing = 2 };
         text.Children.Add(Heading(Str(p, "name") ?? "Portfolio", 17));
-        text.Children.Add(new TextBlock { Text = priced ? A(D(p, "value")) : "--", FontSize = 22 });
+        text.Children.Add(new TextBlock { Text = priced ? Total(D(p, "value")) : "--", FontSize = 22 });
         text.Children.Add(Colored(AChange(priced ? D(p, "dayChange") : null, D(p, "dayChangePct")), UpDown(D(p, "dayChange")), 14));
         if (D(p, "gain") is { } gain) text.Children.Add(Colored("Gain " + AChange(gain, D(p, "gainPct")), UpDown(gain), 13));
         var movers = Arr(p, "topMovers").Select(mv => $"{Str(mv, "symbol")} {Pct(D(mv, "changePct"))}").ToList();
@@ -342,7 +342,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         Grid.SetColumn(more, 1);
         title.Children.Add(more);
         _right.Children.Add(title);
-        _right.Children.Add(new TextBlock { Text = priced ? A(D(p, "value")) : "--", FontSize = 30, FontWeight = FontWeights.SemiBold });
+        _right.Children.Add(new TextBlock { Text = priced ? Total(D(p, "value")) : "--", FontSize = 30, FontWeight = FontWeights.SemiBold });
         _right.Children.Add(Colored("Today " + AChange(priced ? D(p, "dayChange") : null, D(p, "dayChangePct")), UpDown(D(p, "dayChange"))));
         if (D(p, "gain") is { } gain) _right.Children.Add(Colored("Gain " + AChange(gain, D(p, "gainPct")), UpDown(gain)));
         var palloc = p["allocation"];

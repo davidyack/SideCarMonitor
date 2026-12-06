@@ -48,8 +48,8 @@ public sealed partial class Gateway
         dayChange = R(h.DayChange), value = R(h.Value),
     };
 
-    /// <summary>For /api/summary: today's change in percent, the market state, the top mover and whether the kiosk has
-    /// market data. Privacy: no dollar amounts here, so a home tile can never show an account total.</summary>
+    /// <summary>For /api/summary: today's change ($ and %), the market state, the top mover and whether the kiosk has
+    /// market data. Privacy: never the total value, so a home tile can never show an account total.</summary>
     private object? StocksSummary()
     {
         if (Stocks is not { } s) return null;
@@ -58,7 +58,7 @@ public sealed partial class Gateway
         var top = snap.Gainers.Concat(snap.Losers).OrderByDescending(h => Math.Abs(h.DayChangePercent ?? 0)).FirstOrDefault();
         return new
         {
-            dayChangePct = R(t.DayChangePercent),
+            dayChangePct = R(t.DayChangePercent), dayChange = R(t.DayChange),
             connected = snap.HasToken && snap.Problem is null, problem = snap.Problem,
             portfolios = snap.Portfolios.Count, priced = t.Priced, asOf = snap.AsOf,
             market = snap.Clock?.State,

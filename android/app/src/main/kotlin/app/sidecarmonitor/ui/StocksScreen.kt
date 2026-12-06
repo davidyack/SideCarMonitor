@@ -98,7 +98,7 @@ import kotlinx.serialization.json.put
  * pictures for a long list: thumbnails, then read one request each and merged on the kiosk; Add more on the review),
  * Rename, Delete). Holdings have kinds: stocks quote; cash, CDs / bonds and other carry a manual price "as of" a date.
  * A holding: price, ranges, volume, a 1D/1M/1Y/5Y chart and your position with Edit / Remove (a manual one: its price,
- * maturity and rate with Edit price / value). Privacy: dollar amounts are masked until the eye reveals them for 30 s
+ * maturity and rate with Edit price / value). Privacy: the account totals (total and portfolio values, value lines) are masked until the eye reveals them for 30 s
  * after the last touch (FLAG_SECURE while shown; hidden again on leaving or backgrounding). Imports are parsed on the kiosk
  * (live only) and land on a review list; the reviewed rows and every other change go through the outbox.
  * Tablets (two panes): the landing on the left, the portfolio / holding / form on the right.
@@ -120,7 +120,7 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val stale by OfflineCache.staleSince.collectAsState()
-    // Privacy: dollar amounts are masked until the eye is tapped; they hide again 30 s after the last touch on these
+    // Privacy: the account totals (total and portfolio values, value lines) are masked until the eye is tapped (today, gains and per-holding values always show); they hide again 30 s after the last touch on these
     // screens (each touch or scroll restarts it), when you leave Stocks or the app goes to the background. Never saved;
     // while revealed the window is FLAG_SECURE so the app switcher's snapshot can't show them.
     var revealed by remember { mutableStateOf(false) }
@@ -381,25 +381,22 @@ private class RevealState(val on: Boolean, val toggle: () -> Unit)
 
 private val LocalReveal = compositionLocalOf { RevealState(false) {} }
 
-/** An account dollar amount: masked until revealed. */
+/** An account total (all portfolios, or one portfolio's value): masked until revealed. */
 @Composable
-private fun acct(v: Double?): String = if (v == null) "--" else if (LocalReveal.current.on) StockFormat.money(v) else StockFormat.MASKED
+private fun total(v: Double?): String = if (v == null) "--" else if (LocalReveal.current.on) StockFormat.money(v) else StockFormat.MASKED
 
-/** An account change: arrow, masked dollars, percent (always shown). */
-@Composable
-private fun acctChange(v: Double?, pct: Double?): String {
-    if (v == null) return "--"
-    if (LocalReveal.current.on) return StockFormat.change(v, pct)
-    val d = pct ?: v
-    return (if (d > 0) "▲ " else if (d < 0) "▼ " else "") + StockFormat.MASKED + (if (pct != null) " (${StockFormat.pct(pct)})" else "")
-}
+/** A per-holding dollar amount (value, cost, cash, CD value): always shown. */
+private fun acct(v: Double?): String = StockFormat.money(v)
+
+/** A change or gain / loss: arrow, dollars and percent (always shown). */
+private fun acctChange(v: Double?, pct: Double?): String = if (v == null) "--" else StockFormat.change(v, pct)
 
 /** The eye: tap to show the amounts for 30 seconds (48 dp, like every touch target here). */
 @Composable
 private fun EyeButton() {
     val r = LocalReveal.current
     IconButton(onClick = r.toggle, modifier = Modifier.size(48.dp)) {
-        Icon(if (r.on) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, if (r.on) "Hide amounts" else "Show amounts for 30 seconds",
+        Icon(if (r.on) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, if (r.on) "Hide account totals" else "Show account totals for 30 seconds",
             tint = if (r.on) SideCarColors.Amber else Color.White)
     }
 }
@@ -528,11 +525,11 @@ private fun Insights(info: StocksInfo) {
     val t = info.totals
     Column(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Insights", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
-        Text(if (t.priced > 0) acct(t.value) else "--", fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
+        Text(if (t.priced > 0) total(t.value) else "--", fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
         Text("Today " + acctChange(t.dayChange.takeIf { t.priced > 0 }, t.dayChangePct), color = upDown(t.dayChange), fontSize = 16.sp)
         if (t.gain != null) Text("Gain " + acctChange(t.gain, t.gainPct) + if (t.costCovered < t.priced) " · ${t.costCovered} of ${t.priced} with cost" else "",
             color = upDown(t.gain), fontSize = 15.sp)
-        if (!LocalReveal.current.on && t.priced > 0) Text("Amounts are hidden: tap the eye to show them for 30 seconds.", fontSize = 13.sp, color = SideCarColors.Muted)
+        if (!LocalReveal.current.on && t.priced > 0) Text("Account totals are hidden: tap the eye to show them for 30 seconds.", fontSize = 13.sp, color = SideCarColors.Muted)
         info.insights.allocation?.let { a ->
             if ((a.cashPct ?: 0.0) > 0 || (a.fixedPct ?: 0.0) > 0)
                 Text("Cash ${"%.1f".format(a.cashPct ?: 0.0)}% · Fixed income ${"%.1f".format(a.fixedPct ?: 0.0)}%", fontSize = 13.sp, color = SideCarColors.Muted)
@@ -573,7 +570,7 @@ private fun PortfolioCard(p: StPortfolioCard, selected: Boolean, onClick: () -> 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(p.name, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (p.priced > 0) acct(p.value) else "--", fontSize = 22.sp)
+                Text(if (p.priced > 0) total(p.value) else "--", fontSize = 22.sp)
                 Text(acctChange(p.dayChange.takeIf { p.priced > 0 }, p.dayChangePct), color = if (selected) Color.White else upDown(p.dayChange), fontSize = 14.sp)
                 if (p.gain != null) Text("Gain " + acctChange(p.gain, p.gainPct), color = if (selected) Color.White else upDown(p.gain), fontSize = 13.sp)
             }
@@ -610,7 +607,7 @@ private fun PortfolioDetail(
         if (p == null) { Text("Loading…", Modifier.padding(16.dp), color = SideCarColors.Muted); return@Column }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val priced = p.holdings.any { it.value != null }
-            Text(if (priced) acct(p.value) else "--", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (priced) total(p.value) else "--", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
             Text("Today " + acctChange(p.dayChange.takeIf { priced }, p.dayChangePct), color = upDown(p.dayChange), fontSize = 15.sp)
             if (p.gain != null) Text("Gain " + acctChange(p.gain, p.gainPct), color = upDown(p.gain), fontSize = 15.sp)
             p.allocation?.let { a ->

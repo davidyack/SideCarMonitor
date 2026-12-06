@@ -84,9 +84,10 @@ public sealed record MonitorEnvelope(string Publish, string Title, string Body, 
 }
 
 /// <summary>
-/// Keeps account dollar amounts out of Workstream cards (unit tested). The agent's tools never hand it dollar values,
-/// but it could work one out (shares × price): any dollar figure in a card that lands within 1.5% of one of the
-/// user's own amounts (a position's value, cost basis or gain, a portfolio or the total) is masked as "$•••".
+/// Keeps the account totals out of Workstream cards (unit tested). The agent's tools never hand it total values, but it
+/// could work one out (shares × price): any dollar figure in a card that lands within 1.5% of one of the amounts the
+/// kiosk passes in (the total across portfolios and each portfolio's value) is masked as "$•••". Gains / losses,
+/// today's change and per-holding values are allowed in cards and aren't passed in.
 /// Company figures (revenue, a share price) are left alone unless they happen to match.
 /// </summary>
 public static class MonitorPrivacy

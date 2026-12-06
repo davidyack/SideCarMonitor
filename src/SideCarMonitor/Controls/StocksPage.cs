@@ -30,7 +30,9 @@ public sealed partial class StocksPage : UserControl
 
     private enum View { Overview, Portfolio, Holding, AddPortfolio, RenamePortfolio, HoldingForm, Review, Screenshots, AddToPortfolio }
 
-    // Privacy: every account dollar amount shows as Masked until the eye is tapped; it hides again after RevealSeconds
+    // Privacy: the account totals (the total across portfolios and each portfolio's value, and the portfolio value
+    // sparkline) show as Masked until the eye is tapped; today's change, gains / losses and per-holding values always show.
+    // Revealed totals hide again after RevealSeconds
     // without a touch on the page (each touch or scroll restarts the count, so it doesn't vanish mid-read), when the page
     // is left, and so also when the kiosk goes idle. Never saved.
     private const string Masked = "$•••••";
@@ -197,19 +199,22 @@ public sealed partial class StocksPage : UserControl
     private void UpdateEye()
     {
         if (_eye.Content is StackPanel sp && sp.Children.OfType<FontIcon>().FirstOrDefault() is { } icon) icon.Glyph = _revealed ? "" : "";
-        var label = _revealed ? "Hide amounts" : "Show amounts for 30 seconds";
+        var label = _revealed ? "Hide account totals" : "Show account totals for 30 seconds";
         AutomationProperties.SetName(_eye, label);
         ToolTipService.SetToolTip(_eye, label);
         _eye.Background = Res<Brush>(_revealed ? "TileAmber" : "PanelBorder");
     }
 
-    /// <summary>An account dollar amount: masked until revealed.</summary>
-    private string Acct(decimal v, bool signed = false) => _revealed ? Money(v, signed) : Masked;
+    /// <summary>An account total (all portfolios, or one portfolio's value): masked until revealed.</summary>
+    private string Total(decimal v) => _revealed ? Money(v) : Masked;
 
-    private string Acct(decimal? v) => v is { } x ? Acct(x) : "--";
+    /// <summary>A per-holding dollar amount (value, cost, cash, CD value): always shown.</summary>
+    private static string Acct(decimal v, bool signed = false) => Money(v, signed);
 
-    /// <summary>An account change: arrow, masked dollars, percent (always shown).</summary>
-    private string AcctChange(decimal amount, decimal? pct) => $"{Arrow(pct ?? amount)} {Acct(amount, signed: true)}" + (pct is { } p ? $" ({Pct(p)})" : "");
+    private static string Acct(decimal? v) => v is { } x ? Acct(x) : "--";
+
+    /// <summary>A change or gain / loss: arrow, dollars and percent (always shown).</summary>
+    private static string AcctChange(decimal amount, decimal? pct) => $"{Arrow(pct ?? amount)} {Acct(amount, signed: true)}" + (pct is { } p ? $" ({Pct(p)})" : "");
 
     /// <summary>Opens the page on the overview.</summary>
     public void Show()
@@ -357,12 +362,12 @@ public sealed partial class StocksPage : UserControl
         var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24 };
         var value = new StackPanel();
         value.Children.Add(Caption("Total value", "MutedText"));
-        value.Children.Add(new TextBlock { Text = t.Priced > 0 ? Acct(t.Value) : "--", FontSize = Font("FontBig"), FontWeight = FontWeights.SemiBold });
+        value.Children.Add(new TextBlock { Text = t.Priced > 0 ? Total(t.Value) : "--", FontSize = Font("FontBig"), FontWeight = FontWeights.SemiBold });
         top.Children.Add(value);
         top.Children.Add(Figure("Today", t.Priced > 0 ? AcctChange(t.DayChange, t.DayChangePercent) : "--", t.DayChange));
         top.Children.Add(Figure("Total gain", t.Gain is { } g ? AcctChange(g, t.GainPercent) : "--", t.Gain));
         stack.Children.Add(top);
-        if (!_revealed && t.Priced > 0) stack.Children.Add(Caption("Amounts are hidden: tap the eye at the top to show them for 30 seconds.", "MutedText"));
+        if (!_revealed && t.Priced > 0) stack.Children.Add(Caption("Account totals are hidden: tap the eye at the top to show them for 30 seconds.", "MutedText"));
         if (t.Gain is not null && t.CostCovered < t.Priced) stack.Children.Add(Caption($"Gain covers {t.CostCovered} of {t.Priced} holdings (the rest have no cost basis).", "MutedText"));
         if (t.Unpriced > 0) stack.Children.Add(Caption($"{t.Unpriced} holding{(t.Unpriced == 1 ? "" : "s")} without a price yet.", "MutedText"));
         if (s.Allocation.CashPercent is { } cp && s.Allocation.FixedPercent is { } fp && (cp > 0 || fp > 0))
@@ -408,7 +413,7 @@ public sealed partial class StocksPage : UserControl
         var f = v.Figures;
         var stack = new StackPanel { Spacing = 4 };
         stack.Children.Add(new TextBlock { Text = v.Portfolio.Name, FontSize = Font("FontTitle"), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-        stack.Children.Add(new TextBlock { Text = f.Priced > 0 ? Acct(f.Value) : v.Portfolio.Holdings.Count == 0 ? "Empty" : "--", FontSize = Font("FontTileValue") });
+        stack.Children.Add(new TextBlock { Text = f.Priced > 0 ? Total(f.Value) : v.Portfolio.Holdings.Count == 0 ? "Empty" : "--", FontSize = Font("FontTileValue") });
         stack.Children.Add(Text(f.Priced > 0 ? "Today " + AcctChange(f.DayChange, f.DayChangePercent) : " ", "FontBody", Brush(f.DayChange)));
         if (f.Gain is { } g) stack.Children.Add(Text("Gain " + AcctChange(g, f.GainPercent), "FontCaption", Brush(g)));
         if (v.Series.Count >= 2)
@@ -444,7 +449,7 @@ public sealed partial class StocksPage : UserControl
         _subtitle.Text = StatusLine(snap);
 
         var summary = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24 };
-        summary.Children.Add(Figure("Value", f.Priced > 0 ? Acct(f.Value) : "--", null));
+        summary.Children.Add(Figure("Value", f.Priced > 0 ? Total(f.Value) : "--", null));
         summary.Children.Add(Figure("Today", f.Priced > 0 ? AcctChange(f.DayChange, f.DayChangePercent) : "--", f.DayChange));
         summary.Children.Add(Figure("Total gain", f.Gain is { } g ? AcctChange(g, f.GainPercent) : "--", f.Gain));
         _body.Children.Add(Panel(summary));

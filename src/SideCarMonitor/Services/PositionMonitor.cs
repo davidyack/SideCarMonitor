@@ -25,8 +25,8 @@ namespace SideCarMonitor.Services;
 /// Turns run one at a time as background "mon-" turns (8 minutes) with the stock / filing tools (kiosk-answered,
 /// read-only), web_search and Context.dev read tools; they may update the position file and book follow-ups for their
 /// own symbols, nothing else. The reply's envelope goes to Workstream (record_prepared / record_signal /
-/// record_decision, "SideCar > position monitor"), or Activity when CoWorkStream is down. Account dollar amounts never
-/// reach a card (<see cref="MonitorPrivacy"/>); approving a card only records the decision: SideCar never trades.
+/// record_decision, "SideCar > position monitor"), or Activity when CoWorkStream is down. The account's and each
+/// portfolio's total value never reach a card (<see cref="MonitorPrivacy"/>; gains / losses and today's change may); approving a card only records the decision: SideCar never trades.
 /// Runs are logged to %APPDATA%\SideCarMonitor\monitor.log (time, symbols, reason, ok/error, card kind; no content);
 /// state (budget, queue, de-dupe, filings seen) in %LOCALAPPDATA%\SideCarMonitor\monitor-state.json.
 /// </summary>
@@ -629,28 +629,13 @@ public sealed class PositionMonitor
 
     // ---- Publishing ----
 
-    /// <summary>The user's own dollar amounts (position values, cost bases, gains, portfolio and total values), to mask.</summary>
+    /// <summary>The account totals (the total across portfolios and each portfolio's value), which must never reach a
+    /// card. Gains / losses, today's change and per-holding values are allowed.</summary>
     private List<decimal> SensitiveAmounts()
     {
         var snap = _stocks.Snapshot();
-        var list = new List<decimal> { snap.Total.Value, snap.Total.DayChange };
-        if (snap.Total.Cost is { } c) list.Add(c);
-        if (snap.Total.Gain is { } g) list.Add(g);
-        foreach (var v in snap.Portfolios)
-        {
-            list.Add(v.Figures.Value);
-            list.Add(v.Figures.DayChange);
-            if (v.Figures.Gain is { } pg) list.Add(pg);
-            if (v.Figures.Cost is { } pc) list.Add(pc);
-            foreach (var h in v.Figures.Holdings)
-            {
-                if (h.Value is { } hv) list.Add(hv);
-                if (h.Cost is { } hc) list.Add(hc);
-                if (h.Gain is { } hg) list.Add(hg);
-                if (h.DayChange is { } hd) list.Add(hd);
-                if (h.Kind is HoldingKinds.Fixed or HoldingKinds.Cash) list.Add(h.Shares); // face value / cash amount
-            }
-        }
+        var list = new List<decimal> { snap.Total.Value };
+        foreach (var v in snap.Portfolios) list.Add(v.Figures.Value);
         return list;
     }
 
@@ -749,8 +734,8 @@ public sealed class PositionMonitor
             already covers.
 
             Rules:
-            - NEVER put account dollar amounts in anything: no position values, totals, gains in dollars, cost bases, CD face values
-              or cash amounts. Use %, weights, shares and per-share prices only.
+            - NEVER state the account's total value or a portfolio's total value (not even worked out from shares × price).
+              Gains / losses and today's change in $ or %, weights and per-share prices are fine.
             - Never trade or suggest that you will; approving a card only records the user's decision.
             - Quiet unless it matters. Don't repeat earlier advice (see each file's recent log) unless something changed; say what changed.
             - Lead with the point; a few short lines; cite sources as [text](url).
@@ -774,11 +759,11 @@ public sealed class PositionMonitor
         "followup" => "Task: do the follow-up you booked earlier, then decide if anything is worth telling.",
         "sweep" => "Task: a light end-of-day sweep across all the names above. Check today's quotes (one stocks_quote call for all), skim for news only on names that moved unusually for them or have a pending item, and stay brief. Publish at most one card covering what matters across names, usually none. Update a position file only where something changed.",
         "weekly" => "Task: the weekly review of this position. Look at recent results and guidance, new filings, news and analyst changes, options activity, peers and macro drivers, dividend / distribution safety, its weight and how it behaved this week vs its own norms. Refresh every section of the position file and record what you reviewed. Publish a prepared review only if there's something worth reading; a decision if action is warranted.",
-        "portfolio" => "Task: the weekly portfolio-level note. Use stocks_positions: concentration, correlated bets (same sector or macro driver), the CD ladder and upcoming maturities, cash drag, and how the monitored names fit together. Publish a short prepared note if anything stands out (weights in %, never dollars); otherwise none.",
+        "portfolio" => "Task: the weekly portfolio-level note. Use stocks_positions: concentration, correlated bets (same sector or macro driver), the CD ladder and upcoming maturities, cash drag, and how the monitored names fit together. Publish a short prepared note if anything stands out (weights in %, never the account or portfolio total value); otherwise none.",
         _ => "Task: take a look and decide if anything is worth telling.",
     };
 
-    /// <summary>The holdings involved: position files, weights and per-share context (never dollar amounts).</summary>
+    /// <summary>The holdings involved: position files, weights and per-share context (never total values).</summary>
     private string HoldingsContext(Work work, StocksService.StocksSnapshot snap)
     {
         var sb = new StringBuilder();

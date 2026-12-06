@@ -148,10 +148,10 @@ data class StPositionFile(
 @Serializable
 data class StTopMover(val symbol: String = "", val changePct: Double? = null)
 
-/** The home tile's numbers, from /api/summary. Privacy: percent only, no dollar amounts. */
+/** The home tile's numbers, from /api/summary. Privacy: today's change ($ and %), never the account total. */
 @Serializable
 data class StocksSummary(
-    val dayChangePct: Double? = null, val connected: Boolean = false,
+    val dayChangePct: Double? = null, val dayChange: Double? = null, val connected: Boolean = false,
     val problem: String? = null, val portfolios: Int = 0, val priced: Int = 0, val asOf: String? = null,
     val market: String? = null, val topMover: StTopMover? = null,
 )

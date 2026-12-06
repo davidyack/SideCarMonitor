@@ -9,7 +9,7 @@ namespace SideCarMonitor.Services;
 /// The agent's stock and filing tools, answered by the kiosk (the agent never gets the Tradier token, and every
 /// Tradier call still goes through <see cref="Tradier"/> / <see cref="TradierPolicy"/>: market data only). All
 /// read-only and allowed in background turns, except position_file_update (monitor turns and the user's own chats).
-/// Privacy: nothing here hands the agent an account dollar amount: positions come as shares, cost and price per share,
+/// Privacy: nothing here hands the agent an account total (or any dollar amount): positions come as shares, cost and price per share,
 /// gain %, and weights; CD / bond face values and cash amounts are left out (their weight is given instead).
 /// </summary>
 public sealed class StockTools
@@ -81,7 +81,7 @@ public sealed class StockTools
         var today = DateOnly.FromDateTime(DateTime.Today);
         return new
         {
-            note = "No dollar amounts by design: weights are % of the portfolio and of everything. Never state or work out account dollar values in anything you publish.",
+            note = "No account totals by design: weights are % of the portfolio and of everything. Never state or work out the account's or a portfolio's total value; gains / losses and today's change in $ are fine.",
             asOf = snap.AsOf?.ToString("yyyy-MM-dd HH:mm"), market = snap.Clock?.Description,
             allocation = new { cashPct = R(snap.Allocation.CashPercent, 1), fixedIncomePct = R(snap.Allocation.FixedPercent, 1) },
             concentration = snap.Concentration.Select(c => new { portfolio = c.Portfolio ?? "all portfolios", symbol = c.Symbol, weightPct = R(c.Weight, 1) }),

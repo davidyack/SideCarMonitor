@@ -35,7 +35,7 @@ and the agent uses judgement.
 ## Fixed guardrails
 - Never trades or touches the Tradier account; approving a card only records the decision. Tradier stays read-only market data
   via `TradierPolicy`; anything else only through an approval card, never automatic orders.
-- No dollar amounts in cards (%, shares, prices only) - same privacy rule as the Stocks screens.
+- Never the account's or a portfolio's total value in cards; gains / losses and today's moves in $ or %, shares and prices are fine (same privacy rule as the Stocks screens: only account totals are masked).
 - The agent never gets the Tradier token; stock/filing tools are kiosk-answered, read-only.
 - Every run logged; failures are System events.
 
@@ -66,7 +66,7 @@ and the agent uses judgement.
 - **Research tools** (kiosk-answered, read-only): `stocks_positions`, `stocks_quote`, `stocks_history`, `stocks_options_summary`,
   `stocks_fundamentals`, `sec_filings`, `sec_filing_text`, `position_file_get/update`, plus web_search, Context.dev read tools and decide.
 - **Delivery**: `record_prepared` / `record_signal` / `record_decision` ("SideCar > position monitor"), Activity as the fallback;
-  account dollar amounts masked before publishing; nothing ever trades.
+  any figure matching the account's or a portfolio's total value is masked before publishing (gains / losses and today's moves in $ are allowed); nothing ever trades.
 - **SEC EDGAR**: `Services/SecEdgar.cs` with the honest User-Agent above (sec.gov only), < 5 req/s, cached ticker map and
   submissions, filing text cut to MD&A / risk factors / guidance / 8-K items + press release.
 - Not built yet: short interest and analyst rating feeds beyond what web_search / Context.dev find; briefs mentioning the monitor.
