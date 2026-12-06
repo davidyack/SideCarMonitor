@@ -1,9 +1,22 @@
 namespace SideCarTasks;
 
-/// <summary>One imported row as the phone and desk review it: ticked or not, and why it's flagged (null = fine).</summary>
+/// <summary>
+/// One imported row as the phone and desk review it: ticked or not, and why it's flagged (null = fine). Picture is the
+/// screenshot it was read from (1, 2, ...; 0 = a CSV, a row added by hand, or a single picture).
+/// </summary>
 public sealed record ReviewedHolding(
     string Symbol, string? Description, decimal? Shares, decimal? CostPerShare, decimal? TotalCost,
-    bool IsCash, string? Account, bool? Known, bool Include, string? Flag);
+    bool IsCash, string? Account, bool? Known, bool Include, string? Flag, int Picture = 0);
+
+/// <summary>What identifies an import row when several screenshots are merged (cost per share, account and description optional).</summary>
+public sealed record ImportRowKey(string Symbol, decimal? Shares, decimal? Cost, string? Account = null, string? Description = null);
+
+/// <summary>
+/// How one more picture's rows join the review: <see cref="Add"/> = indexes of the new rows to append (in order),
+/// <see cref="TwiceIncoming"/> / <see cref="TwiceExisting"/> = rows (new / already in the review) to flag
+/// <see cref="StockImportReview.TwiceFlag"/>, <see cref="Duplicates"/> = new rows dropped as repeats.
+/// </summary>
+public sealed record PictureMergePlan(IReadOnlyList<int> Add, IReadOnlySet<int> TwiceIncoming, IReadOnlySet<int> TwiceExisting, int Duplicates);
 
 /// <summary>
 /// The import review rules the kiosk page uses, for the gateway's import endpoints: a row starts ticked when it has a
@@ -34,6 +47,86 @@ public static class StockImportReview
         if (cost is null) return "No cost basis";
         return null;
     }
+
+    public const string TwiceFlag = "Appears twice with different shares — check";
+
+    /// <summary>
+    /// Merging screenshots of one long holdings list: overlapping pictures repeat rows. A new row is a repeat (dropped)
+    /// when a row already in the review (from another picture) has the same symbol (or, without a symbol, the same
+    /// description), the same shares, the same cost per share when both have one (to the cent), and no different
+    /// account; each review row absorbs at most one repeat per picture. The same symbol with different shares is kept
+    /// and both sides are flagged (never summed silently). Rows inside one picture are never compared with each other.
+    /// </summary>
+    public static PictureMergePlan PlanPicture(IReadOnlyList<ImportRowKey> existing, IReadOnlyList<ImportRowKey> incoming)
+    {
+        var add = new List<int>();
+        var twiceIn = new HashSet<int>();
+        var twiceEx = new HashSet<int>();
+        var used = new HashSet<int>();
+        var duplicates = 0;
+        for (var i = 0; i < incoming.Count; i++)
+        {
+            var n = incoming[i];
+            var id = Identity(n);
+            if (id is null) { add.Add(i); continue; }
+            var same = new List<int>();
+            for (var j = 0; j < existing.Count; j++)
+                if (Identity(existing[j]) == id && SameAccount(existing[j].Account, n.Account)) same.Add(j);
+            var match = same.FirstOrDefault(j => !used.Contains(j) && existing[j].Shares == n.Shares && SameCost(existing[j].Cost, n.Cost), -1);
+            if (match >= 0) { used.Add(match); duplicates++; continue; }
+            add.Add(i);
+            // Only a different share count is a conflict; a repeat already absorbed (same shares) isn't.
+            var differ = same.Where(j => existing[j].Shares != n.Shares).ToList();
+            if (differ.Count > 0) { twiceIn.Add(i); foreach (var j in differ) twiceEx.Add(j); }
+        }
+        return new PictureMergePlan(add, twiceIn, twiceEx, duplicates);
+    }
+
+    /// <summary>
+    /// Adds one picture's reviewed rows to the review rows so far (see <see cref="PlanPicture"/>): kept rows get
+    /// <paramref name="picture"/>; flagged new rows start unticked (the first one keeps its tick); cash keeps its own flag.
+    /// </summary>
+    public static IReadOnlyList<ReviewedHolding> MergePicture(IReadOnlyList<ReviewedHolding> existing, IReadOnlyList<ReviewedHolding> incoming, int picture) =>
+        MergePicture(existing, incoming, picture, out _);
+
+    public static IReadOnlyList<ReviewedHolding> MergePicture(IReadOnlyList<ReviewedHolding> existing, IReadOnlyList<ReviewedHolding> incoming, int picture, out int duplicates)
+    {
+        var plan = PlanPicture(existing.Select(Key).ToList(), incoming.Select(Key).ToList());
+        duplicates = plan.Duplicates;
+        var result = existing.Select((r, j) => plan.TwiceExisting.Contains(j) && !r.IsCash ? r with { Flag = TwiceFlag } : r).ToList();
+        foreach (var i in plan.Add)
+        {
+            var r = incoming[i] with { Picture = picture };
+            if (plan.TwiceIncoming.Contains(i) && !r.IsCash) r = r with { Flag = TwiceFlag, Include = false };
+            result.Add(r);
+        }
+        return result;
+    }
+
+    /// <summary>Merges several pictures' reviewed rows, numbering the pictures from <paramref name="firstPicture"/>.</summary>
+    public static IReadOnlyList<ReviewedHolding> Merge(IEnumerable<IReadOnlyList<ReviewedHolding>> pictures, int firstPicture = 1)
+    {
+        IReadOnlyList<ReviewedHolding> all = [];
+        var n = firstPicture;
+        foreach (var p in pictures) all = MergePicture(all, p, n++);
+        return all;
+    }
+
+    public static ImportRowKey Key(ReviewedHolding r) =>
+        new(r.Symbol, r.Shares, r.CostPerShare ?? (r.TotalCost is { } t && r.Shares is { } s && s != 0 ? t / s : null), r.Account, r.Description);
+
+    private static string? Identity(ImportRowKey k)
+    {
+        var sym = StockMath.NormalizeSymbol(k.Symbol);
+        if (sym.Length > 0) return "S:" + sym;
+        var d = k.Description?.Trim();
+        return string.IsNullOrEmpty(d) ? null : "D:" + d.ToUpperInvariant();
+    }
+
+    private static bool SameAccount(string? a, string? b) =>
+        string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b) || string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private static bool SameCost(decimal? a, decimal? b) => a is null || b is null || Math.Abs(a.Value - b.Value) < 0.01m;
 
     /// <summary>A symbol the gateway accepts in a URL or body: letters, digits and . - / ^, 1-15 long.</summary>
     public static bool IsValidSymbol(string? s) =>
