@@ -18,8 +18,9 @@ namespace SideCarDesk.Pages;
 /// Insights (total, today, gain, market, movers, concentration) and a card per portfolio with a month sparkline.
 /// Right: the selected portfolio's holdings (sort, Add holding with symbol search, Import CSV, screenshot, Rename,
 /// Delete) or a holding's price, ranges, volume, 1D/1M/1Y/5Y chart and your position (Edit, Remove). Imports are
-/// parsed on the kiosk, live only (a file picker, a dropped .csv, or a picture picked, pasted with Ctrl+V or dropped),
-/// and open a review dialog; the reviewed rows and every other change go through the outbox (Desk.Send).
+/// parsed on the kiosk, live only (a file picker or a dropped .csv; screenshots, several for a long list, picked, pasted
+/// with Ctrl+V or dropped onto a list with thumbnails, then read one by one), and open a review dialog (Add more
+/// screenshots merges more in); the reviewed rows and every other change go through the outbox (Desk.Send).
 /// </summary>
 public sealed class StocksPage(Desk desk) : DeskPage(desk)
 {
@@ -109,8 +110,11 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         var root = new Grid { AllowDrop = true, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition());
+        root.RowDefinitions.Insert(1, new RowDefinition { Height = GridLength.Auto });
         root.Children.Add(top);
-        Grid.SetRow(body, 1);
+        Grid.SetRow(_shotsPanel, 1);
+        root.Children.Add(_shotsPanel);
+        Grid.SetRow(body, 2);
         root.Children.Add(body);
 
         // Drop a .csv or a picture anywhere on the page; Ctrl+V pastes a screenshot.
@@ -118,7 +122,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         {
             if (!e.DataView.Contains(StandardDataFormats.StorageItems) && !e.DataView.Contains(StandardDataFormats.Bitmap)) return;
             e.AcceptedOperation = DataPackageOperation.Copy;
-            if (e.DragUIOverride is { } ui) ui.Caption = "Import holdings";
+            if (e.DragUIOverride is { } ui) ui.Caption = e.DataView.Contains(StandardDataFormats.Bitmap) || _parked is not null || _shots.Count > 0 ? "Add to the screenshots" : "Import holdings";
         };
         root.Drop += async (_, e) =>
         {
@@ -165,7 +169,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
             : KioskOffline ? "Kiosk out of reach · showing saved data" + (AsOf(_data) is { } a ? " " + a : "")
             : !Flag(_data, "hasToken") ? "The kiosk has no Tradier token: portfolios work, prices don't"
             : Str(_data, "problem");
-        _status.Text = _importing ? "Reading the import on the kiosk…" : why ?? AsOf(_data) ?? "";
+        _status.Text = _progress ?? (_importing ? "Reading the import on the kiosk…" : why ?? AsOf(_data) ?? "");
         _status.Foreground = Res(why is null && !_importing ? "MutedText" : "WarnBrush");
         DrawLeft(available);
         DrawRight();
@@ -597,17 +601,17 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
                 ViewMode = Microsoft.Windows.Storage.Pickers.PickerViewMode.Thumbnail,
             };
             foreach (var ext in new[] { ".png", ".jpg", ".jpeg", ".webp", ".bmp" }) picker.FileTypeFilter.Add(ext);
-            var file = await picker.PickSingleFileAsync();
-            if (file is null) return;
-            await ImportImageAsync(() => ImageAttachments.FromFileAsync(file.Path), Path.GetFileName(file.Path));
+            var picked = await picker.PickMultipleFilesAsync();
+            if (picked is null || picked.Count == 0) return;
+            await AddShotsAsync(picked.Select(p => ((Func<Task<PendingImage>>)(() => ImageAttachments.FromFileAsync(p.Path)), Path.GetFileName(p.Path))).ToList());
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
         {
-            Desk.Say($"Couldn't open that picture: {ex.Message}", error: true);
+            Desk.Say($"Couldn't open the picture picker: {ex.Message}", error: true);
         }
     }
 
-    /// <summary>Ctrl+V or the button: a copied screenshot (or a copied .csv / picture file). False when there's nothing to import.</summary>
+    /// <summary>Ctrl+V or the button: a copied screenshot (or copied .csv / picture files). False when there's nothing to import.</summary>
     private async Task<bool> PasteAsync(bool fromButton)
     {
         DataPackageView view;
@@ -623,6 +627,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         return true;
     }
 
+    /// <summary>A dropped or pasted .csv is imported; pictures (one or several) join the screenshots waiting to be read.</summary>
     private async Task ImportFromDataAsync(DataPackageView view)
     {
         try
@@ -638,28 +643,29 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
                     await ImportCsvAsync(bytes, csv.Name);
                     return;
                 }
-                if (files.FirstOrDefault(f => ImageAttachments.IsImageFile(f.Name) || f.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)) is { } img)
+                var images = files.Where(f => ImageAttachments.IsImageFile(f.Name) || f.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)).ToList();
+                if (images.Count > 0)
                 {
-                    await ImportImageAsync(async () =>
+                    await AddShotsAsync(images.Select(img => ((Func<Task<PendingImage>>)(async () =>
                     {
                         if (!string.IsNullOrEmpty(img.Path) && File.Exists(img.Path)) return await ImageAttachments.FromFileAsync(img.Path);
                         using var s = await img.OpenReadAsync();
                         return await ImageAttachments.FromStreamAsync(s);
-                    }, img.Name);
+                    }), img.Name)).ToList());
                     return;
                 }
             }
             if (view.Contains(StandardDataFormats.Bitmap))
             {
                 var reference = await view.GetBitmapAsync();
-                await ImportImageAsync(async () =>
+                await AddShotsAsync([((Func<Task<PendingImage>>)(async () =>
                 {
                     using var s = await reference.OpenReadAsync();
                     return await ImageAttachments.FromStreamAsync(s);
-                }, "pasted screenshot");
+                }), "pasted screenshot")]);
                 return;
             }
-            Desk.Say("Drop a .csv positions file or a screenshot of your holdings.", error: true);
+            Desk.Say("Drop a .csv positions file or screenshots of your holdings.", error: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException or ArgumentException)
         {
@@ -672,22 +678,6 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         if (bytes.Length > 2 * 1024 * 1024) { Desk.Say("That file is over 2 MB.", error: true); return; }
         var text = System.Text.Encoding.UTF8.GetString(bytes);
         await RunImportAsync(() => Client.PostOnceAsync("/api/stocks/import/csv", new JsonObject { ["csv"] = text }, TimeSpan.FromMinutes(2)), source);
-    }
-
-    private async Task ImportImageAsync(Func<Task<PendingImage>> make, string source)
-    {
-        PendingImage image;
-        try { image = await make(); }
-        catch (Exception ex) when (ex is not OperationCanceledException) { Desk.Say($"Couldn't open that picture: {ex.Message}", error: true); return; }
-        try
-        {
-            await RunImportAsync(async () =>
-            {
-                var id = await Client.UploadAttachmentAsync(image.File);
-                return await Client.PostOnceAsync("/api/stocks/import/image", new JsonObject { ["attachment"] = id }, TimeSpan.FromMinutes(3));
-            }, source);
-        }
-        finally { ImageAttachments.Delete([image.File]); }
     }
 
     private async Task RunImportAsync(Func<Task<(int Status, JsonNode? Body)>> send, string source)
@@ -709,23 +699,224 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         await ReviewAsync(r.Body!, source);
     }
 
-    private sealed record ReviewRow(CheckBox Include, TextBox Symbol, TextBox Shares, TextBox Cost, string? Account);
+    // ---- Screenshots: a long holdings list takes several; they wait here (thumbnails, remove) until Read ----
 
-    /// <summary>Tick the rows to keep, fix symbol / shares / cost, pick the portfolio, then save (outbox).</summary>
-    private async Task ReviewAsync(JsonNode review, string source)
+    private const int MaxShots = 10;
+    private readonly List<(PendingImage Image, string Name)> _shots = [];
+    private readonly StackPanel _shotsPanel = new() { Spacing = 8, Margin = new Thickness(24, 0, 24, 10), Visibility = Visibility.Collapsed };
+    private string? _progress;
+    // A review set aside to add more screenshots to (its rows as edited, and where it was going).
+    private JsonNode? _parked;
+    private string _parkedSource = "";
+    private int _parkedTarget;
+    private string _parkedName = "Imported";
+
+    private async Task AddShotsAsync(IReadOnlyList<(Func<Task<PendingImage>> Make, string Name)> items)
+    {
+        foreach (var (make, name) in items)
+        {
+            if (_shots.Count >= MaxShots) { Desk.Say($"That's the most at once ({MaxShots}). Read these, then add more from the review.", error: true); break; }
+            try { _shots.Add((await make(), name)); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { Desk.Say($"Couldn't open {name}: {ex.Message}", error: true); }
+        }
+        DrawShots();
+    }
+
+    private void ClearShots()
+    {
+        ImageAttachments.Delete(_shots.Select(s => s.Image.File));
+        _shots.Clear();
+    }
+
+    private void DrawShots()
+    {
+        _shotsPanel.Children.Clear();
+        if (_shots.Count == 0 && _parked is null) { _shotsPanel.Visibility = Visibility.Collapsed; return; }
+        _shotsPanel.Visibility = Visibility.Visible;
+        var parkedRows = Arr(_parked, "rows").Count();
+        var inner = new StackPanel { Spacing = 8 };
+        inner.Children.Add(Heading(_parked is not null
+            ? $"Add screenshots to the review ({parkedRows} row{(parkedRows == 1 ? "" : "s")} so far)"
+            : $"Screenshots to read ({_shots.Count})", 16));
+        inner.Children.Add(Muted("One per screen of your holdings list: pick several, drop them here or paste with Ctrl+V. Overlaps are fine, repeated rows are dropped.", 13));
+        if (_shots.Count > 0)
+        {
+            var thumbs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            for (var i = 0; i < _shots.Count; i++)
+            {
+                var shot = _shots[i];
+                var cell = new Grid { Width = 120, Height = 120 };
+                cell.Children.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), BorderBrush = Res("PanelBorder"),
+                    Child = new Image { Source = Thumb(shot.Image.Jpeg, 240), Stretch = Stretch.UniformToFill },
+                });
+                cell.Children.Add(new Border
+                {
+                    Background = Res("PanelBackground"), Padding = new Thickness(6, 2, 6, 2), CornerRadius = new CornerRadius(4),
+                    HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(4),
+                    Child = new TextBlock { Text = (i + 1).ToString(Us), FontSize = 12 },
+                });
+                var remove = new Button
+                {
+                    Content = new FontIcon { Glyph = "", FontSize = 10 }, Padding = new Thickness(5), MinWidth = 0, MinHeight = 0,
+                    HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(2),
+                    CornerRadius = new CornerRadius(12), IsEnabled = !_importing,
+                };
+                ToolTipService.SetToolTip(remove, $"Remove {shot.Name}");
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, $"Remove picture {i + 1}");
+                remove.Click += (_, _) =>
+                {
+                    if (_importing) return;
+                    _shots.Remove(shot);
+                    ImageAttachments.Delete([shot.Image.File]);
+                    DrawShots();
+                };
+                cell.Children.Add(remove);
+                ToolTipService.SetToolTip(cell, shot.Name);
+                thumbs.Children.Add(cell);
+            }
+            inner.Children.Add(new ScrollViewer
+            {
+                Content = thumbs, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollMode = ScrollMode.Disabled,
+            });
+        }
+        var read = Btn(_shots.Count == 1 ? "Read 1 picture" : $"Read {_shots.Count} pictures", ReadShotsAsync, "", accent: true);
+        read.IsEnabled = _shots.Count > 0 && !_importing;
+        var add = Btn(_shots.Count == 0 ? "Pick screenshots" : "Add more", PickImageAsync, "");
+        var paste = Btn("Paste", () => PasteAsync(fromButton: true), "");
+        add.IsEnabled = paste.IsEnabled = !_importing && _shots.Count < MaxShots;
+        var items = new List<UIElement> { read, add, paste };
+        if (_parked is not null)
+        {
+            var back = Btn("Back to review", async () => { var r = _parked; if (r is null) return; _parked = null; ClearShots(); DrawShots(); await ReviewAsync(r, _parkedSource, _parkedTarget, _parkedName); }, "");
+            back.IsEnabled = !_importing;
+            items.Add(back);
+        }
+        var cancel = Btn(_parked is not null ? "Discard import" : "Cancel", () => { _parked = null; ClearShots(); DrawShots(); }, "");
+        cancel.IsEnabled = !_importing;
+        items.Add(cancel);
+        inner.Children.Add(Actions(items.ToArray()));
+        _shotsPanel.Children.Add(Card(inner));
+    }
+
+    private static Microsoft.UI.Xaml.Media.Imaging.BitmapImage Thumb(byte[] jpeg, int px)
+    {
+        var bi = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage { DecodePixelHeight = px };
+        _ = LoadAsync();
+        return bi;
+
+        async Task LoadAsync()
+        {
+            try
+            {
+                using var s = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+                using (var w = new Windows.Storage.Streams.DataWriter(s.GetOutputStreamAt(0)))
+                {
+                    w.WriteBytes(jpeg);
+                    await w.StoreAsync();
+                    w.DetachStream();
+                }
+                s.Seek(0);
+                await bi.SetSourceAsync(s);
+            }
+            catch (Exception) { /* the thumbnail just stays empty */ }
+        }
+    }
+
+    /// <summary>
+    /// Sends the pictures one request each (so it can say "Reading picture 2 of 4"), each with the review so far: the
+    /// kiosk reads the picture and merges it in (repeats from overlapping screenshots dropped, the same symbol with
+    /// different shares kept and flagged), so the last answer is the whole review. A picture that fails is skipped
+    /// with a warning; the rest still count.
+    /// </summary>
+    private async Task ReadShotsAsync()
+    {
+        if (_importing || _shots.Count == 0) return;
+        var shots = _shots.ToList();
+        var parked = _parked;
+        JsonNode? review = parked;
+        var existing = (parked?["rows"] as JsonArray)?.DeepClone() as JsonArray ?? [];
+        var picture = existing.Select(r => Int(r, "picture")).DefaultIfEmpty(0).Max() + 1;
+        var warnings = new List<string>();
+        string? stop = null;
+        _importing = true;
+        DrawShots();
+        try
+        {
+            for (var i = 0; i < shots.Count; i++, picture++)
+            {
+                var shot = shots[i];
+                _progress = shots.Count == 1 ? "Reading the screenshot on the kiosk…" : $"Reading picture {i + 1} of {shots.Count} on the kiosk…";
+                Draw();
+                var id = await Client.UploadAttachmentAsync(shot.Image.File);
+                // `attachment` too, so a kiosk without multi-picture support still reads the first one.
+                var body = new JsonObject
+                {
+                    ["attachment"] = id, ["attachments"] = new JsonArray(id), ["existing"] = existing.DeepClone(), ["firstPicture"] = picture,
+                };
+                var (status, resp) = await Client.PostOnceAsync("/api/stocks/import/image", body, TimeSpan.FromMinutes(3));
+                if (status is >= 200 and <= 299 && Flag(resp, "ok"))
+                {
+                    if (resp?["pictures"] is null && existing.Count > 0) { stop = "The kiosk needs an update to read several screenshots into one import."; break; }
+                    review = resp;
+                    existing = (resp?["rows"] as JsonArray)?.DeepClone() as JsonArray ?? [];
+                    foreach (var w in Arr(resp, "warnings")) if (w?.GetValue<string>() is { } ws) warnings.Add(ws);
+                }
+                else if (status == 404 && Str(resp, "error") is null) { stop = "The kiosk doesn't support importing yet (it needs an update)."; break; }
+                else warnings.Add($"Picture {picture} ({shot.Name}) couldn't be read: {Str(resp, "error") ?? $"HTTP {status}"}");
+                _shots.Remove(shot);
+                ImageAttachments.Delete([shot.Image.File]);
+            }
+        }
+        catch (KioskOfflineException) { stop = "Importing needs the kiosk, and it's out of reach. The pictures are still here: try again when it's back."; }
+        catch (TimeoutException) { stop = "The kiosk took too long reading a picture. The rest are still here: try again."; }
+        catch (InvalidOperationException ex) { stop = ex.Message; }
+        finally
+        {
+            _importing = false;
+            _progress = null;
+            Draw();
+        }
+        if (stop is not null) Desk.Say(stop, error: true);
+        if (review is null || (review == parked && _shots.Count > 0))
+        {
+            DrawShots();
+            if (stop is null && warnings.Count > 0) Desk.Say(string.Join(" ", warnings), error: true);
+            return;
+        }
+        var result = review.DeepClone();
+        result["warnings"] = new JsonArray(warnings.Distinct().Select(w => (JsonNode?)w).ToArray());
+        var source = parked is not null ? _parkedSource : shots.Count == 1 ? shots[0].Name : $"{shots.Count} screenshots";
+        int? target = parked is not null ? _parkedTarget : null;
+        var name = parked is not null ? _parkedName : null;
+        _parked = null;
+        DrawShots();
+        await ReviewAsync(result, source, target, name);
+    }
+
+    private sealed record ReviewRow(CheckBox Include, TextBox Symbol, TextBox Shares, TextBox Cost, JsonNode Original);
+
+    /// <summary>
+    /// Tick the rows to keep, fix symbol / shares / cost, pick the portfolio, then save (outbox). Add more screenshots
+    /// sets the review aside (rows as edited) and opens the screenshot list; reading them merges into it and reopens this.
+    /// </summary>
+    private async Task ReviewAsync(JsonNode review, string source, int? targetIndex = null, string? newName = null)
     {
         var portfolios = Arr(_data, "portfolios").Where(p => p is not null).Select(p => (Id: Str(p, "id")!, Name: Str(p, "name") ?? "Portfolio")).ToList();
         var target = new ComboBox { Header = "Save into", MinWidth = 260 };
         target.Items.Add("New portfolio");
         foreach (var p in portfolios) target.Items.Add(p.Name);
         var current = portfolios.FindIndex(p => p.Id == _pid);
-        target.SelectedIndex = current >= 0 ? current + 1 : 0;
-        var name = new TextBox { Header = "New portfolio's name", Text = "Imported", MinWidth = 260 };
+        target.SelectedIndex = targetIndex is { } ti && ti >= 0 && ti <= portfolios.Count ? ti : current >= 0 ? current + 1 : 0;
+        var name = new TextBox { Header = "New portfolio's name", Text = newName ?? "Imported", MinWidth = 260 };
         name.Visibility = target.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
         target.SelectionChanged += (_, _) => name.Visibility = target.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         var head = new StackPanel { Spacing = 6 };
-        var rowsJson = Arr(review, "rows").Where(r => r is not null).ToList();
+        var rowsJson = Arr(review, "rows").Where(r => r is not null).Select(r => r!).ToList();
+        var manyPictures = rowsJson.Select(r => Int(r, "picture")).Where(p => p > 0).Distinct().Count() > 1;
         head.Children.Add(Muted($"{source} · {Str(review, "format")} · {rowsJson.Count} row{(rowsJson.Count == 1 ? "" : "s")}" + (Flag(review, "checked") ? "" : " · symbols not checked"), 13));
         foreach (var w in Arr(review, "warnings")) if (w?.GetValue<string>() is { } ws) head.Children.Add(Colored(ws, "WarnBrush", 13));
         head.Children.Add(Row(target, name));
@@ -743,10 +934,11 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
                 new TextBox { Text = Str(r, "symbol") ?? "", PlaceholderText = "Symbol" },
                 new TextBox { Text = Shares(D(r, "shares")), PlaceholderText = "Shares" },
                 new TextBox { Text = D(r, "costPerShare") is { } c ? Shares(c) : "", PlaceholderText = "Cost/sh" },
-                Str(r, "account"));
+                r);
             rows.Add(row);
             var flag = Str(r, "flag");
-            var info = Muted(string.Join(" · ", new[] { Str(r, "description"), row.Account, flag }.Where(s => !string.IsNullOrEmpty(s))), 12);
+            var pictureNote = manyPictures && Int(r, "picture") is > 0 and var pn ? $"Picture {pn}" : null;
+            var info = Muted(string.Join(" · ", new[] { Str(r, "description"), Str(r, "account"), pictureNote, flag }.Where(s => !string.IsNullOrEmpty(s))), 12);
             if (flag is not null and not "No cost basis") info.Foreground = Res("WarnBrush");
             info.VerticalAlignment = VerticalAlignment.Center;
             UIElement[] cells = [row.Include, row.Symbol, row.Shares, row.Cost, info];
@@ -759,8 +951,36 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
             i++;
         }
         if (rows.Count == 0) head.Children.Add(Muted("Nothing to import was found."));
+        var isImage = Str(review, "format")?.StartsWith("Screenshot", StringComparison.Ordinal) == true;
+        if (isImage) head.Children.Add(Muted("More of the list on another screen? Add more screenshots: they're read and merged into this review (repeated rows dropped).", 12));
         var content = Stack(12, head, new ScrollViewer { Content = grid, MaxHeight = 560 });
-        if (!await Desk.DialogAsync("Review import", content, "Save ticked rows", 1000)) return;
+        var choice = await Desk.DialogChoiceAsync("Review import", content, "Save ticked rows", isImage ? "Add more screenshots" : null, 1000);
+        if (choice == ContentDialogResult.Secondary)
+        {
+            // Set the review aside as edited; the screenshot list opens for more pictures.
+            var edited = new JsonArray();
+            foreach (var r in rows)
+            {
+                var o = r.Original.DeepClone().AsObject();
+                o["include"] = r.Include.IsChecked == true;
+                o["symbol"] = r.Symbol.Text.Trim().ToUpperInvariant();
+                var sh = ParseNum(r.Shares.Text);
+                var cost = ParseNum(r.Cost.Text);
+                if (sh != D(r.Original, "shares")) { o["shares"] = sh; o.Remove("totalCost"); }
+                if (cost != D(r.Original, "costPerShare")) { o["costPerShare"] = cost; o.Remove("totalCost"); }
+                edited.Add(o);
+            }
+            var parked = review.DeepClone();
+            parked["rows"] = edited;
+            _parked = parked;
+            _parkedSource = source;
+            _parkedTarget = target.SelectedIndex;
+            _parkedName = name.Text;
+            DrawShots();
+            Desk.Say("Pick, drop or paste the other screenshots, then Read.");
+            return;
+        }
+        if (choice != ContentDialogResult.Primary) return;
 
         var keep = new JsonArray();
         foreach (var r in rows.Where(r => r.Include.IsChecked == true))
@@ -770,7 +990,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
             if (sym.Length == 0 || sym.Contains(' ') || n is not > 0) continue;
             var o = new JsonObject { ["symbol"] = sym, ["shares"] = n };
             if (ParseNum(r.Cost.Text) is >= 0 and var c) o["costPerShare"] = c;
-            if (r.Account is { } a) o["note"] = $"Imported from {a}";
+            if (Str(r.Original, "account") is { } a) o["note"] = $"Imported from {a}";
             keep.Add(o);
         }
         if (keep.Count == 0) { Desk.Say("Nothing to save: tick rows with a symbol and shares.", error: true); return; }

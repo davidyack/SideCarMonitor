@@ -64,6 +64,20 @@ public sealed class Desk(KioskClient client, AudioPlayer player, DispatcherQueue
         return await d.ShowAsync() == ContentDialogResult.Primary;
     }
 
+    /// <summary>Like <see cref="DialogAsync"/> with an optional second button (null = none): Primary, Secondary or None (closed).</summary>
+    public async Task<ContentDialogResult> DialogChoiceAsync(string title, UIElement content, string primary, string? secondary, double width = 1200)
+    {
+        var d = new ContentDialog
+        {
+            Title = title, Content = content, PrimaryButtonText = primary, CloseButtonText = "Close",
+            DefaultButton = ContentDialogButton.Close, XamlRoot = root(),
+        };
+        if (secondary is not null) d.SecondaryButtonText = secondary;
+        d.Resources["ContentDialogMaxWidth"] = width;
+        d.Resources["ContentDialogMaxHeight"] = 1400.0;
+        return await d.ShowAsync();
+    }
+
     /// <summary>Asks for a line (or several) of text. Null when cancelled.</summary>
     public async Task<string?> AskTextAsync(string title, string placeholder, string initial = "", bool multiline = false, string ok = "OK")
     {
