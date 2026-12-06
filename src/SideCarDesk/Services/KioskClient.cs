@@ -407,16 +407,30 @@ public sealed class ChatConnection : IAsyncDisposable
         _ = Task.Run(ReceiveLoopAsync);
     }
 
-    /// <summary>A chat message; <paramref name="attachments"/> are ids from /api/attachments (the text may be empty then).</summary>
-    public Task SendChatAsync(string text, IReadOnlyList<string>? attachments = null)
+    /// <summary>
+    /// A chat message; <paramref name="attachments"/> are ids from /api/attachments (the text may be empty then).
+    /// <paramref name="conversation"/> is the saved chat it belongs to ("chat_" + 12 hex) and <paramref name="local"/>
+    /// asks for the kiosk's own model instead of the cloud.
+    /// </summary>
+    public Task SendChatAsync(string text, IReadOnlyList<string>? attachments = null, string? conversation = null, bool local = false)
     {
         var msg = new JsonObject { ["type"] = "chat", ["text"] = text };
         if (attachments is { Count: > 0 }) msg["attachments"] = new JsonArray([.. attachments.Select(a => (JsonNode)a)]);
+        if (conversation is not null)
+        {
+            msg["conversation"] = conversation;
+            msg["model"] = local ? "local" : "cloud";
+        }
         return SendAsync(msg);
     }
 
-    /// <summary>New chat: the kiosk ends the agent's conversation so the next message starts fresh.</summary>
-    public Task EndConversationAsync() => SendAsync(new JsonObject { ["type"] = "end_conversation" });
+    /// <summary>New chat or switching chats: the kiosk ends that conversation (its memory pass); it stays saved.</summary>
+    public Task EndConversationAsync(string? conversation = null)
+    {
+        var msg = new JsonObject { ["type"] = "end_conversation" };
+        if (conversation is not null) msg["conversation"] = conversation;
+        return SendAsync(msg);
+    }
 
     private async Task SendAsync(JsonObject msg)
     {

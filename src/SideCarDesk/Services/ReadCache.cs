@@ -46,6 +46,13 @@ public static class ReadCache
         return $"Kiosk offline · {old}";
     }
 
+    /// <summary>Forgets a saved answer (e.g. a chat deleted for good, so it doesn't come back offline).</summary>
+    public static void Remove(string path)
+    {
+        lock (Gate)
+            try { File.Delete(FileFor(path)); } catch (IOException) { }
+    }
+
     public static void Put(string path, string text)
     {
         lock (Gate)
