@@ -67,6 +67,8 @@ data class ActivityItem(
     val cleared: Boolean = false,
     /** One line of context, e.g. a weather alert's "from NW, average 11 mph; forecast had gusts of 9 mph". */
     val detail: String = "",
+    /** What the picture shows in words, one sentence per person, animal or vehicle (arrives after the label; null until then). */
+    val description: String? = null,
 )
 
 @Serializable

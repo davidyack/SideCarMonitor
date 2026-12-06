@@ -166,6 +166,35 @@ public partial class App : Application
             return;
         }
 
+        // "--describe-test <out.txt> <image.jpg> [cameraName] [brief]": writes the camera event description the way a motion
+        // event gets it (EventDescriber: same prompt, downscale and timeout), for checking the wording.
+        if (cl.Contains("--describe-test", StringComparer.OrdinalIgnoreCase))
+        {
+            var rest = cl.SkipWhile(x => !x.Equals("--describe-test", StringComparison.OrdinalIgnoreCase)).Skip(1).ToList();
+            _ = Task.Run(async () =>
+            {
+                string result;
+                try
+                {
+                    var (settings, _) = AppSettings.Load();
+                    var credential = new Azure.Identity.ChainedTokenCredential(
+                        new Azure.Identity.AzureCliCredential(), new Azure.Identity.InteractiveBrowserCredential());
+                    var vision = Services.Vision.Create(settings.Assistant, credential) ?? throw new InvalidOperationException("No Foundry project in settings.");
+                    var camera = rest.ElementAtOrDefault(2) ?? "Camera";
+                    var watches = settings.Cameras.FirstOrDefault(c => c.Name.Equals(camera, StringComparison.OrdinalIgnoreCase))?.Watches;
+                    var brief = string.Equals(rest.ElementAtOrDefault(3), "brief", StringComparison.OrdinalIgnoreCase);
+                    var started = DateTime.Now;
+                    result = await new Services.EventDescriber(vision).DescribeAsync(File.ReadAllBytes(rest[1]), camera, watches, brief)
+                             ?? "(no description: the call failed or timed out)";
+                    result += $"\n\n[{(DateTime.Now - started).TotalSeconds:0.0}s, camera {camera}{(brief ? ", brief" : "")}]";
+                }
+                catch (Exception ex) { result = $"{ex.GetType().Name}: {ex.Message}"; }
+                File.WriteAllText(rest.ElementAtOrDefault(0) ?? Path.Combine(Path.GetTempPath(), "describe-test.txt"), result);
+                Environment.Exit(0);
+            });
+            return;
+        }
+
         // "--share-test <out.txt> <url-or-text> [image]": the Share fallback rules (no agent in the CLI) and, with an image,
         // the attachment path: stored like POST /api/attachments, then looked at the way a chat turn with it would be.
         if (cl.Contains("--share-test", StringComparer.OrdinalIgnoreCase))

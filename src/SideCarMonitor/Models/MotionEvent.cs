@@ -118,6 +118,27 @@ public sealed class MotionEvent : INotifyPropertyChanged
         set { _verdict = value; OnChanged(); OnChanged(nameof(VerdictText)); OnChanged(nameof(Worth)); }
     }
 
+    private string _description = "";
+    /// <summary>
+    /// What's in the picture in words, one sentence per person, animal or vehicle (Vision, see EventDescriber), or empty.
+    /// Arrives after the labels; never used by <see cref="Worth"/>.
+    /// </summary>
+    public string Description => _description;
+    public bool HasDescription => _description.Length > 0;
+    /// <summary>Which picture the description is of (a later picture's description wins).</summary>
+    public int DescriptionPicture { get; private set; }
+
+    /// <summary>Sets the description of picture n unless a later picture already has one. Call on the UI thread.</summary>
+    public bool SetDescription(string? text, int picture)
+    {
+        if (string.IsNullOrWhiteSpace(text) || picture < DescriptionPicture) return false;
+        _description = text.Trim();
+        DescriptionPicture = picture;
+        OnChanged(nameof(Description));
+        OnChanged(nameof(HasDescription));
+        return true;
+    }
+
     /// <summary>e.g. "Delivery · Look now", or empty before the picture is judged.</summary>
     public string VerdictText => _verdict?.Summary ?? (_alert && _detail.Length > 0 && Source != "weather" ? $"Look now \u00B7 {_detail}" : _detail);
 
