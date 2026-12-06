@@ -129,6 +129,7 @@ public sealed class LinkedInPage : DeskPage
         var author = Str(p, "author") ?? "";
         var signal = Flag(p, "signal");
         var tags = new List<Border>();
+        if (Flag(p, "shared")) tags.Add(Fluent.Tag("Shared by you"));
         if (Flag(p, "promoted")) tags.Add(Fluent.Tag("Promoted", Fluent.Caution, Fluent.Hex(0x1AFCE100)));
         if (Str(p, "context") is { Length: > 0 } context) tags.Add(Fluent.Tag(context));
         if (Str(p, "yours") is { } yours) tags.Add(Fluent.Tag(yours == "signal" ? "You marked it useful" : "You marked it noise"));
@@ -142,9 +143,40 @@ public sealed class LinkedInPage : DeskPage
         };
         if (Str(p, "authorUrl") is { Length: > 0 } url) actions.Add(Fluent.Quiet("See profile", async () => await ShowPersonAsync(url, author), ""));
         if (Str(p, "link") is { Length: > 0 } link) actions.Add(Fluent.Quiet("Open on LinkedIn", () => Desk.OpenUrl(link), ""));
+        // Analyze comments (posts with their own link): the kiosk reads the comments, the assistant sums them up (kept).
+        if (Str(p, "analysis") is { Length: > 0 } analysis)
+            actions.Add(Fluent.Quiet("Comments analysis", async () => await Desk.ShowAsync("Post and comments", AnalysisView(analysis))));
+        else if (Flag(p, "postLink"))
+            actions.Add(Fluent.Quiet("Analyze comments", async () => await AnalyzeAsync(id)));
 
         var meta = string.Join(" · ", new[] { Str(p, "age"), Str(p, "headline") }.Where(s => !string.IsNullOrWhiteSpace(s)));
         return FeedParts.Post(tags, Str(p, "text") ?? "", author, meta, actions);
+    }
+
+    private static UIElement AnalysisView(string analysis) =>
+        new ScrollViewer { Content = IdeasList.Markdown(analysis), MaxHeight = 600, Width = 720 };
+
+    private bool _analyzing;
+
+    /// <summary>POST /api/linkedin/analyze-post for a kept post: sent once (never queued), can take a few minutes.</summary>
+    private async Task AnalyzeAsync(string id)
+    {
+        if (_analyzing) return;
+        _analyzing = true;
+        string? error = null, analysis = null;
+        try
+        {
+            var (code, body) = await Client.PostOnceAsync("/api/linkedin/analyze-post", new JsonObject { ["id"] = id }, TimeSpan.FromMinutes(7));
+            if (code < 400 && Str(body, "analysis") is { Length: > 0 } a) analysis = a;
+            else error = Str(body, "error") ?? (code == 404 ? "The kiosk doesn't know this yet (update it)." : $"The kiosk returned HTTP {code}.");
+        }
+        catch (Exception ex) when (ex is Services.KioskOfflineException or TimeoutException or UnauthorizedAccessException)
+        {
+            error = ex is TimeoutException ? "No analysis yet; the kiosk may still be working on it. Try again in a minute." : ex.Message;
+        }
+        finally { _analyzing = false; }
+        if (analysis is not null) { await Desk.ShowAsync("Post and comments", AnalysisView(analysis)); await LoadAsync(); }
+        else await Desk.ShowAsync("Analyze comments", new TextBlock { Text = error, TextWrapping = TextWrapping.Wrap, Width = 520 });
     }
 
     private Border SourceCard(JsonNode? s)

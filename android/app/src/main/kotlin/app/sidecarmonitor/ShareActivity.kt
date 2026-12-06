@@ -53,7 +53,7 @@ class ShareActivity : ComponentActivity() {
                 androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = Fluent.Page, contentColor = Fluent.Text) {
                     val state by model.state.collectAsStateWithLifecycle()
                     androidx.compose.runtime.LaunchedEffect(state.finished) { if (state.finished) finish() }
-                    ShareScreen(state, onAction = model::act, onClose = ::finish, onAsk = ::askSideCar)
+                    ShareScreen(state, onAction = model::act, onClose = ::finish, onAsk = ::askSideCar, onAnalyzePost = model::analyzePost)
                 }
             }
         }
@@ -88,7 +88,16 @@ data class ShareUi(
     val result: String? = null,
     val resultOk: Boolean = true,
     val finished: Boolean = false,
+    /** "Analyze post and comments" (LinkedIn links): running, its result, or why it couldn't. */
+    val postAnalyzing: Boolean = false,
+    val postAnalysis: String? = null,
+    val postAnalysisError: String? = null,
 ) {
+    /** A LinkedIn post link (linkedin.com/posts/, /feed/update/, /pulse/ or a lnkd.in short link): its comments can be analyzed. */
+    val isLinkedInPost: Boolean get() = linkUrl?.let {
+        Regex("""^https?://((www\.|[a-z]{2}\.)?linkedin\.com/(posts|feed/update|pulse)/|lnkd\.in/)""", RegexOption.IGNORE_CASE).containsMatchIn(it)
+    } == true
+
     val title: String get() = analysis?.title?.takeIf { it.isNotBlank() } ?: subject?.takeIf { it.isNotBlank() }
         ?: text.lineSequence().firstOrNull { it.isNotBlank() && it.trim() != url }?.trim()?.take(90)
         ?: url ?: if (images.size > 1) "${images.size} pictures" else "A picture"
@@ -160,6 +169,26 @@ class ShareModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Analyze post and comments: the kiosk reads the post's comments and the assistant sums them up (a minute or two).
+     * Live only: it needs the kiosk, so offline it says so instead of queueing.
+     */
+    fun analyzePost() {
+        val s = _state.value
+        if (s.postAnalyzing || s.working != null) return
+        val c = client ?: run { _state.update { it.copy(postAnalysisError = "Pair this phone with the kiosk first (Settings in the SideCar app).") }; return }
+        _state.update { it.copy(postAnalyzing = true, postAnalysisError = null) }
+        viewModelScope.launch {
+            if (!reachable) reachable = runCatching { c.connect() }.getOrDefault(false)
+            if (!reachable) {
+                _state.update { it.copy(postAnalyzing = false, postAnalysisError = "Analyzing needs the kiosk, and it's out of reach right now. Try again when you're back in reach.") }
+                return@launch
+            }
+            val (analysis, error) = c.linkedInAnalyzePost(s.linkUrl)
+            _state.update { it.copy(postAnalyzing = false, postAnalysis = analysis, postAnalysisError = error) }
+        }
+    }
+
     /** Runs an action: "note" here on the phone, the rest on the kiosk through the outbox. */
     fun act(action: String, whenText: String?) {
         if (_state.value.working != null) return
@@ -179,7 +208,11 @@ class ShareModel(app: Application) : AndroidViewModel(app) {
         val body = buildJsonObject {
             put("action", action)
             put("title", s.title)
-            if (s.text.isNotBlank()) put("text", s.text)
+            // After Analyze post and comments, the analysis is what's saved (with the link).
+            val text = s.postAnalysis?.let { a ->
+                "Post and comments analysis:\n$a" + (s.text.takeIf { it.isNotBlank() && it.trim() != s.linkUrl }?.let { "\n\n$it" } ?: "")
+            } ?: s.text
+            if (text.isNotBlank()) put("text", text)
             s.linkUrl?.let { put("url", it) }
             s.analysis?.summary?.takeIf { it.isNotBlank() }?.let { put("summary", it) }
             s.analysis?.kind?.let { put("kind", it) }
@@ -207,6 +240,7 @@ class ShareModel(app: Application) : AndroidViewModel(app) {
         val body = buildString {
             s.analysis?.summary?.takeIf { it.isNotBlank() }?.let { append(it.trim()).append("\n\n") }
             s.linkUrl?.let { append(it).append("\n\n") }
+            s.postAnalysis?.let { append("## Post and comments analysis\n\n").append(it.trim()).append("\n\n") }
             val rest = s.text.takeIf { it.isNotBlank() && it.trim() != s.linkUrl }
             if (rest != null) append(rest.lines().joinToString("\n") { "> $it" }).append("\n\n")
             for (path in s.images) {
