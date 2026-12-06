@@ -20,7 +20,44 @@ public sealed partial class LinkedInPage : UserControl
 
     public event Action? HomeRequested;
 
-    public LinkedInPage() => InitializeComponent();
+    private readonly BriefingReader _reader = new();
+
+    public LinkedInPage()
+    {
+        InitializeComponent();
+        Grid.SetRowSpan(_reader, 2); // View covers the page
+        ((Grid)Content).Children.Add(_reader);
+    }
+
+    /// <summary>View: the briefing as text (written first if there's no current one), with its posts one tap away.</summary>
+    private async Task ViewAsync()
+    {
+        if (_feed is null) return;
+        if (!_feed.HasBriefingText || _feed.State.PodcastCleared || _feed.PodcastHasNews)
+        {
+            if (_feed.PodcastCandidates == 0) { _briefingNote = "All caught up: no new signal posts to brief. Run now to check for more."; Render(keepScroll: true); return; }
+            var before = _feed.State.PodcastStatus;
+            _feed.State.PodcastStatus = "preparing"; RenderBriefingBar();
+            var error = await Task.Run(() => _feed.PrepareBriefingTextAsync());
+            if (error is not null)
+            {
+                if (_feed.State.PodcastStatus == "preparing") _feed.State.PodcastStatus = before;
+                _briefingNote = error; Render(keepScroll: true); return;
+            }
+            RenderBriefingBar();
+        }
+        _reader.Show("LinkedIn briefing", _feed.State.PodcastAt, BriefingText.Paragraphs(_feed.State.PodcastScript, _feed.State.PodcastPostIds),
+            id => _feed.State.Posts.TryGetValue(id, out var p) ? PostCard(p) : null,
+            id => _feed.TagPostAsync(id, ""),
+            () =>
+            {
+                StopBriefing();
+                var n = _feed.ClearPodcastPosts();
+                _briefingNote = $"Cleared {n} posts from the feed (still on their profiles)";
+                Render(keepScroll: false);
+                return n;
+            });
+    }
 
     /// <summary>The idea radar (Ideas tab), set by the window.</summary>
     public IdeaRadar? Ideas { get; set; }
@@ -245,7 +282,8 @@ public sealed partial class LinkedInPage : UserControl
                 SubtitleText.Text = $"Couldn't make the briefing: {s.PodcastStatus[7..].Trim()}";
             }
             else
-                BriefingBar.Children.Add(BarButton("\uE768", "Play briefing", "TileCobalt", () => _ = PlayBriefingAsync()));
+                BriefingBar.Children.Add(BarButton("\uE768", "Play", "TileCobalt", () => _ = PlayBriefingAsync()));
+            if (s.PodcastStatus != "preparing") BriefingBar.Children.Add(BarButton("\uE8A5", "View", "PanelBorder", () => _ = ViewAsync()));
             return;
         }
         BriefingBar.Children.Add(Playing ? BarButton("\uE769", "Pause", "TileCobalt", () => { _player!.Pause(); RenderBriefingBar(); })

@@ -102,6 +102,21 @@ public sealed class Gateway : IAsyncDisposable
     /// <summary>Speaks text to WAV in the assistant's voice (for brief playback on the phone).</summary>
     public Func<string, Task<byte[]>>? Synthesize { get; set; }
 
+    /// <summary>A written briefing for the View page: paragraphs as text runs and post references ({ t } / { p }),
+    /// and each referenced post's full details.</summary>
+    private static object BriefingTextJson(string script, List<string> ids, DateTime? at, bool cleared, bool hasNews, Func<string, object?> post)
+    {
+        var paragraphs = BriefingText.Paragraphs(script, ids);
+        var posts = paragraphs.SelectMany(p => p).Where(x => x.PostId is not null).Select(x => x.PostId!).Distinct()
+            .Select(id => (id, json: post(id))).Where(x => x.json is not null).ToDictionary(x => x.id, x => x.json);
+        return new
+        {
+            at, cleared, hasNews, available = script.Length > 0,
+            paragraphs = paragraphs.Select(p => p.Select(x => x.PostId is null ? (object)new { t = x.Text } : new { p = x.PostId })),
+            posts,
+        };
+    }
+
     private static object XPostJson(XItem p) => new
     {
         id = p.Id, author = p.Author, username = p.Username, authorId = p.AuthorId, text = p.Text, created = p.Created,
@@ -122,6 +137,7 @@ public sealed class Gateway : IAsyncDisposable
                 listCandidates = x.ListCandidates.Take(25).Select(a => new { a.Name, a.Username, a.Seen, signal = a.Signal + a.YourSignal }),
                 noisy = x.NoisyAccounts.Take(15).Select(a => new { a.Id, a.Name, a.Username, a.Seen, noise = a.Seen - a.Signal }),
                 podcast = new { status = s.PodcastStatus, at = s.PodcastAt, seconds = Math.Round(s.PodcastSeconds), posts = s.PodcastPostIds.Count, cleared = s.PodcastCleared, candidates = x.PodcastCandidates, hasNews = x.PodcastHasNews,
+                    text = x.HasBriefingText, audio = x.BriefingAudioReady,
                     segments = s.PodcastSegments.Select(g => new { start = g.Start, posts = g.PostIds }) },
             });
         });
@@ -134,6 +150,13 @@ public sealed class Gateway : IAsyncDisposable
         app.MapGet("/api/x/podcast/audio", () => X is { } x && File.Exists(x.PodcastPath)
             ? Results.File(File.ReadAllBytes(x.PodcastPath), "audio/wav", enableRangeProcessing: true) : Results.NotFound());
         app.MapPost("/api/x/podcast/clear", () => X is { } x ? Results.Ok(new { cleared = x.ClearPodcastPosts() }) : Results.NotFound());
+        // View (read instead of listen): write the text only if needed, then read it with each paragraph's posts in place.
+        app.MapPost("/api/x/podcast/text", () => { if (X is { } x) _ = Task.Run(x.PrepareBriefingTextAsync); return Results.Ok(new { ok = true }); });
+        app.MapGet("/api/x/podcast/text", () => X is not { } x ? Results.NotFound() : Results.Json(BriefingTextJson(
+            x.State.PodcastScript, x.State.PodcastPostIds, x.State.PodcastAt, x.State.PodcastCleared, x.PodcastHasNews,
+            id => x.State.Posts.GetValueOrDefault(id) is { } p ? XPostJson(p) : null)));
+        app.MapPost("/api/x/podcast/tag-post", async (JsonObject b) => X is { } x
+            ? Results.Ok(new { reply = await x.TagPostAsync(b["id"]?.GetValue<string>() ?? "", b["text"]?.GetValue<string>() ?? "") }) : Results.NotFound());
         // Tag (was Interrupt; the old path stays for phones not yet updated).
         foreach (var path in new[] { "/api/x/podcast/tag", "/api/x/podcast/interrupt" })
             app.MapPost(path, async (JsonObject b) => X is { } x
@@ -447,6 +470,7 @@ public sealed class Gateway : IAsyncDisposable
                 {
                     status = s.PodcastStatus, at = s.PodcastAt, seconds = Math.Round(s.PodcastSeconds), posts = s.PodcastPostIds.Count,
                     cleared = s.PodcastCleared, candidates = li.PodcastCandidates, hasNews = li.PodcastHasNews,
+                    text = li.HasBriefingText, audio = li.BriefingAudioReady,
                     segments = s.PodcastSegments.Select(g => new { start = g.Start, posts = g.PostIds }),
                 },
             });
@@ -477,6 +501,17 @@ public sealed class Gateway : IAsyncDisposable
             app.MapPost(path, async (JsonObject body) => LinkedIn is { } li
                 ? Results.Ok(new { reply = await li.TagAsync(body["text"]?.GetValue<string>() ?? "", body["position"]?.GetValue<double>() ?? 0) })
                 : Results.NotFound());
+        app.MapPost("/api/linkedin/podcast/text", () =>
+        {
+            if (LinkedIn is not { } li) return Results.NotFound();
+            _ = Task.Run(() => li.PrepareBriefingTextAsync());
+            return Results.Ok(new { ok = true });
+        });
+        app.MapGet("/api/linkedin/podcast/text", () => LinkedIn is not { } li ? Results.NotFound() : Results.Json(BriefingTextJson(
+            li.State.PodcastScript, li.State.PodcastPostIds, li.State.PodcastAt, li.State.PodcastCleared, li.PodcastHasNews,
+            id => li.State.Posts.GetValueOrDefault(id) is { } p ? PostJson(p) : null)));
+        app.MapPost("/api/linkedin/podcast/tag-post", async (JsonObject b) => LinkedIn is { } li
+            ? Results.Ok(new { reply = await li.TagPostAsync(b["id"]?.GetValue<string>() ?? "", b["text"]?.GetValue<string>() ?? "") }) : Results.NotFound());
         app.MapPost("/api/linkedin/podcast/clear", () =>
         {
             if (LinkedIn is not { } li) return Results.NotFound();

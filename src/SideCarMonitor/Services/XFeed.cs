@@ -281,10 +281,38 @@ public sealed class XFeed(XClient x, EventJudge? decision, AgentHost? agent)
     /// </summary>
     public bool PodcastHasNews => State.PodcastAt is not { } made || Signal.Any(p => p.FirstSeen > made && !State.PodcastPostIds.Contains(p.Id));
 
+    /// <summary>There's a written briefing (it may not have audio yet).</summary>
+    public bool HasBriefingText => State.PodcastScript.Length > 0 && State.PodcastAt is not null;
+
+    /// <summary>The written briefing has its audio recorded.</summary>
+    public bool BriefingAudioReady => State.PodcastFile.Length > 0 && File.Exists(PodcastPath);
+
+    /// <summary>View: makes sure there's a current written briefing (writes one if there's news), without audio.</summary>
+    public async Task<string?> PrepareBriefingTextAsync()
+    {
+        if (agent is null) return "The assistant isn't available.";
+        if (!await _gate.WaitAsync(0)) return "Busy, try again in a moment";
+        try { return HasBriefingText && !State.PodcastCleared && !PodcastHasNews ? null : await WriteBriefingAsync(); } // after Done: a new one
+        finally { Progress?.Invoke(""); _gate.Release(); }
+    }
+
+    /// <summary>Play: a current written briefing (written first if there's news), then its audio, recorded from that same text.</summary>
     public async Task<string?> PreparePodcastAsync()
     {
         if (agent is null || Voice is null) return "The assistant or voice isn't available.";
         if (!await _gate.WaitAsync(0)) return "Busy, try again in a moment";
+        try
+        {
+            if (!HasBriefingText || State.PodcastCleared || PodcastHasNews) { if (await WriteBriefingAsync() is { } error) return error; }
+            if (!BriefingAudioReady) return await RecordBriefingAsync();
+            State.PodcastStatus = "ready"; Save();
+            return null;
+        }
+        finally { Progress?.Invoke(""); _gate.Release(); }
+    }
+
+    private async Task<string?> WriteBriefingAsync()
+    {
         try
         {
             var posts = Signal.Take(25).ToList();
@@ -292,31 +320,54 @@ public sealed class XFeed(XClient x, EventJudge? decision, AgentHost? agent)
             State.PodcastStatus = "preparing"; Save();
             Progress?.Invoke("Writing the briefing…");
             // A tech exec's rundown: every post covered, merged or skipped; no repeats across LinkedIn and X (BriefingWriter).
-            var written = await BriefingWriter.WriteAsync(agent, "xr-", "X", Interests, posts.Select(p => ($"{p.Author} (@{p.Username})", p.Text)).ToList());
-            var script = written.Script;
-            Progress?.Invoke("Recording the audio…");
-            var (wav, segments) = await Voice.SynthesizeNarrationAsync(script, CancellationToken.None);
-            var file = $"x-briefing-{DateTime.Now:yyyyMMdd-HHmmss}.wav";
-            await File.WriteAllBytesAsync(Path.Combine(AudioFolder, file), wav);
-            State.PodcastFile = file;
-            foreach (var old in Directory.EnumerateFiles(AudioFolder, "x-briefing*.wav").Where(f => Path.GetFileName(f) != file))
-                try { File.Delete(old); } catch { }
-            State.PodcastSegments = segments.Select(sg => new PodcastSegment
-            {
-                Start = sg.StartSeconds, Text = sg.Text,
-                PostIds = sg.Refs.Select(r => int.TryParse(r[1..], out var n) && n >= 1 && n <= posts.Count ? posts[n - 1].Id : null)
-                    .Where(i => i is not null).Select(i => i!).ToList(),
-            }).ToList();
-            State.PodcastAt = DateTime.Now; State.PodcastPostIds = posts.Select(p => p.Id).ToList();
-            State.PodcastSeconds = Math.Max(0, wav.Length - 44) / 48000.0; State.PodcastScript = script;
-            State.PodcastCleared = false; State.PodcastStatus = "ready";
+            var written = await BriefingWriter.WriteAsync(agent!, "xr-", "X", Interests, posts.Select(p => ($"{p.Author} (@{p.Username})", p.Text)).ToList());
+            var ids = posts.Select(p => p.Id).ToList();
+            foreach (var old in Directory.EnumerateFiles(AudioFolder, "x-briefing*.wav"))
+                try { File.Delete(old); } catch { /* still open in a player; cleaned up next time */ }
+            State.PodcastFile = ""; State.PodcastSeconds = 0;
+            State.PodcastScript = written.Script; State.PodcastPostIds = ids; State.PodcastAt = DateTime.Now;
+            State.PodcastSegments = BriefingText.Segments(written.Script, ids);
+            State.PodcastCleared = false; State.PodcastStatus = "written";
             Save();
-            BriefingLedger.Record("X", State.PodcastAt!.Value, script.Split("\n\n"));
-            SystemEvents.Report("X briefing ready", $"{written.Covered} of {written.Posts} posts covered, {written.Skipped} skipped, {written.Words} words");
+            BriefingLedger.Record("X", State.PodcastAt!.Value, written.Script.Split("\n\n"));
+            SystemEvents.Report("X briefing written", $"{written.Covered} of {written.Posts} posts covered, {written.Skipped} skipped, {written.Words} words");
             return null;
         }
         catch (Exception ex) { State.PodcastStatus = $"failed: {ex.Message}"; Save(); return ex.Message; }
-        finally { Progress?.Invoke(""); _gate.Release(); }
+    }
+
+    private async Task<string?> RecordBriefingAsync()
+    {
+        try
+        {
+            State.PodcastStatus = "preparing"; Save();
+            Progress?.Invoke("Recording the audio…");
+            var ids = State.PodcastPostIds;
+            var (wav, segments) = await Voice!.SynthesizeNarrationAsync(State.PodcastScript, CancellationToken.None);
+            var file = $"x-briefing-{DateTime.Now:yyyyMMdd-HHmmss}.wav";
+            await File.WriteAllBytesAsync(Path.Combine(AudioFolder, file), wav);
+            State.PodcastFile = file;
+            State.PodcastSegments = segments.Select(sg => new PodcastSegment
+            {
+                Start = sg.StartSeconds, Text = sg.Text,
+                PostIds = sg.Refs.Select(r => int.TryParse(r[1..], out var n) && n >= 1 && n <= ids.Count ? ids[n - 1] : null)
+                    .Where(i => i is not null).Select(i => i!).ToList(),
+            }).ToList();
+            State.PodcastSeconds = Math.Max(0, wav.Length - 44) / 48000.0;
+            State.PodcastStatus = "ready";
+            Save();
+            return null;
+        }
+        catch (Exception ex) { State.PodcastStatus = $"failed: {ex.Message}"; Save(); return ex.Message; }
+    }
+
+    /// <summary>Tag from the reading view: an "X Followup: ..." to-do for that post; what you said becomes a note.</summary>
+    public Task<string> TagPostAsync(string postId, string said)
+    {
+        if (Tasks is null) return Task.FromResult("The to-do list isn't available.");
+        if (State.Posts.GetValueOrDefault(postId) is not { } p) return Task.FromResult("That post isn't here any more.");
+        var post = new BriefingTag.Post($"{p.Author} (@{p.Username})", p.Text, p.Link);
+        return Task.FromResult(BriefingTag.Save(Tasks, agent, "X", "xr-", said, 0, State.PodcastAt, BriefingText.ParagraphFor(State.PodcastSegments, postId), [post]));
     }
 
     /// <summary>Tag: an "X Followup: ..." to-do linked to the post playing; what you said becomes a note on it.</summary>

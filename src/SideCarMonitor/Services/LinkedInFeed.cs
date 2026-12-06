@@ -349,11 +349,39 @@ public sealed class LinkedInFeed
     /// <summary>Signal posts not yet in a cleared episode: what the next episode would cover.</summary>
     public int PodcastCandidates => Signal.Count();
 
-    /// <summary>The agent writes a 3-4 minute script from your signal posts; the kiosk voices it.</summary>
+    /// <summary>There's a written briefing (it may not have audio yet).</summary>
+    public bool HasBriefingText => State.PodcastScript.Length > 0 && State.PodcastAt is not null;
+
+    /// <summary>The written briefing has its audio recorded.</summary>
+    public bool BriefingAudioReady => State.PodcastFile.Length > 0 && File.Exists(PodcastPath);
+
+    /// <summary>View: makes sure there's a current written briefing (writes one if there's news), without audio.</summary>
+    public async Task<string?> PrepareBriefingTextAsync()
+    {
+        if (_agent is null) return "The assistant isn't available.";
+        if (!await _podcastGate.WaitAsync(0)) return "Already preparing";
+        try { return HasBriefingText && !State.PodcastCleared && !PodcastHasNews ? null : await WriteBriefingAsync(); } // after Done: a new one
+        finally { Progress?.Invoke(""); _podcastGate.Release(); }
+    }
+
+    /// <summary>Play: a current written briefing (the agent writes a ~3 minute script from your signal posts if
+    /// there's news), then its audio, voiced from that same text.</summary>
     public async Task<string?> PreparePodcastAsync()
     {
         if (_agent is null || Voice is null) return "The assistant or voice isn't available.";
         if (!await _podcastGate.WaitAsync(0)) return "Already preparing";
+        try
+        {
+            if (!HasBriefingText || State.PodcastCleared || PodcastHasNews) { if (await WriteBriefingAsync() is { } error) return error; }
+            if (!BriefingAudioReady) return await RecordBriefingAsync();
+            State.PodcastStatus = "ready"; Save();
+            return null;
+        }
+        finally { Progress?.Invoke(""); _podcastGate.Release(); }
+    }
+
+    private async Task<string?> WriteBriefingAsync()
+    {
         try
         {
             var posts = Signal.Take(20).ToList();
@@ -362,31 +390,18 @@ public sealed class LinkedInFeed
             Save();
             Progress?.Invoke("Writing the episode\u2026");
             // A tech exec's rundown: every post covered, merged or skipped; no repeats across LinkedIn and X (BriefingWriter).
-            var written = await BriefingWriter.WriteAsync(_agent, "li-", "LinkedIn", Interests, posts.Select(p => (p.Author, p.Text)).ToList());
-            var script = written.Script;
-            Progress?.Invoke("Recording the audio\u2026");
-            var (wav, segments) = await Voice.SynthesizeNarrationAsync(script, CancellationToken.None);
-            State.PodcastSegments = segments.Select(sg => new PodcastSegment
-            {
-                Start = sg.StartSeconds, Text = sg.Text,
-                PostIds = sg.Refs.Select(r => int.TryParse(r[1..], out var n) && n >= 1 && n <= posts.Count ? posts[n - 1].Id : null)
-                    .Where(id => id is not null).Select(id => id!).ToList(),
-            }).ToList();
-            var file = $"linkedin-briefing-{DateTime.Now:yyyyMMdd-HHmmss}.wav";
-            await File.WriteAllBytesAsync(Path.Combine(AudioFolder, file), wav);
-            var previous = State.PodcastFile;
-            State.PodcastFile = file;
-            foreach (var old in Directory.EnumerateFiles(AudioFolder, "linkedin-*.wav").Where(f => Path.GetFileName(f) != file))
+            var written = await BriefingWriter.WriteAsync(_agent!, "li-", "LinkedIn", Interests, posts.Select(p => (p.Author, p.Text)).ToList());
+            var ids = posts.Select(p => p.Id).ToList();
+            foreach (var old in Directory.EnumerateFiles(AudioFolder, "linkedin-*.wav"))
                 try { File.Delete(old); } catch { /* still open in a player; cleaned up next time */ }
-            State.PodcastAt = DateTime.Now;
-            State.PodcastPostIds = posts.Select(p => p.Id).ToList();
-            State.PodcastSeconds = Math.Max(0, wav.Length - 44) / 48000.0; // 24 kHz, 16-bit mono
-            State.PodcastScript = script;
+            State.PodcastFile = ""; State.PodcastSeconds = 0;
+            State.PodcastScript = written.Script; State.PodcastPostIds = ids; State.PodcastAt = DateTime.Now;
+            State.PodcastSegments = BriefingText.Segments(written.Script, ids);
             State.PodcastCleared = false;
-            State.PodcastStatus = "ready";
+            State.PodcastStatus = "written";
             Save();
-            BriefingLedger.Record("LinkedIn", State.PodcastAt.Value, script.Split("\n\n"));
-            SystemEvents.Report("LinkedIn briefing ready", $"{written.Covered} of {written.Posts} posts covered, {written.Skipped} skipped, {written.Words} words");
+            BriefingLedger.Record("LinkedIn", State.PodcastAt.Value, written.Script.Split("\n\n"));
+            SystemEvents.Report("LinkedIn briefing written", $"{written.Covered} of {written.Posts} posts covered, {written.Skipped} skipped, {written.Words} words");
             return null;
         }
         catch (Exception ex)
@@ -395,11 +410,46 @@ public sealed class LinkedInFeed
             Save();
             return ex.Message;
         }
-        finally
+    }
+
+    private async Task<string?> RecordBriefingAsync()
+    {
+        try
         {
-            Progress?.Invoke("");
-            _podcastGate.Release();
+            State.PodcastStatus = "preparing";
+            Save();
+            Progress?.Invoke("Recording the audio\u2026");
+            var ids = State.PodcastPostIds;
+            var (wav, segments) = await Voice!.SynthesizeNarrationAsync(State.PodcastScript, CancellationToken.None);
+            State.PodcastSegments = segments.Select(sg => new PodcastSegment
+            {
+                Start = sg.StartSeconds, Text = sg.Text,
+                PostIds = sg.Refs.Select(r => int.TryParse(r[1..], out var n) && n >= 1 && n <= ids.Count ? ids[n - 1] : null)
+                    .Where(id => id is not null).Select(id => id!).ToList(),
+            }).ToList();
+            var file = $"linkedin-briefing-{DateTime.Now:yyyyMMdd-HHmmss}.wav";
+            await File.WriteAllBytesAsync(Path.Combine(AudioFolder, file), wav);
+            State.PodcastFile = file;
+            State.PodcastSeconds = Math.Max(0, wav.Length - 44) / 48000.0; // 24 kHz, 16-bit mono
+            State.PodcastStatus = "ready";
+            Save();
+            return null;
         }
+        catch (Exception ex)
+        {
+            State.PodcastStatus = $"failed: {ex.Message}";
+            Save();
+            return ex.Message;
+        }
+    }
+
+    /// <summary>Tag from the reading view: a "LinkedIn Followup: ..." to-do for that post; what you said becomes a note.</summary>
+    public Task<string> TagPostAsync(string postId, string said)
+    {
+        if (Tasks is null) return Task.FromResult("The to-do list isn't available.");
+        if (State.Posts.GetValueOrDefault(postId) is not { } p) return Task.FromResult("That post isn't here any more.");
+        return Task.FromResult(BriefingTag.Save(Tasks, _agent, "LinkedIn", "li-", said, 0, State.PodcastAt,
+            BriefingText.ParagraphFor(State.PodcastSegments, postId), [new BriefingTag.Post(p.Author, p.Text, p.Link)]));
     }
 
     /// <summary>Set by the kiosk: Interrupt saves to-dos here.</summary>

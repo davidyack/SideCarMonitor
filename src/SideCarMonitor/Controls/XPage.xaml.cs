@@ -22,7 +22,44 @@ public sealed partial class XPage : UserControl
 
     public event Action? HomeRequested;
 
-    public XPage() => InitializeComponent();
+    private readonly BriefingReader _reader = new();
+
+    public XPage()
+    {
+        InitializeComponent();
+        Grid.SetRowSpan(_reader, 2); // View covers the page
+        ((Grid)Content).Children.Add(_reader);
+    }
+
+    /// <summary>View: the briefing as text (written first if there's no current one), with its posts one tap away.</summary>
+    private async Task ViewAsync()
+    {
+        if (_feed is null) return;
+        if (!_feed.HasBriefingText || _feed.State.PodcastCleared || _feed.PodcastHasNews)
+        {
+            if (_feed.PodcastCandidates == 0) { _note = "All caught up: no new signal posts to brief. Tap Update to check for more."; Render(true); return; }
+            var before = _feed.State.PodcastStatus;
+            _feed.State.PodcastStatus = "preparing"; RenderBriefingBar();
+            var err = await Task.Run(() => _feed.PrepareBriefingTextAsync());
+            if (err is not null)
+            {
+                if (_feed.State.PodcastStatus == "preparing") _feed.State.PodcastStatus = before;
+                _note = err; Render(true); return;
+            }
+            RenderBriefingBar();
+        }
+        _reader.Show("X briefing", _feed.State.PodcastAt, BriefingText.Paragraphs(_feed.State.PodcastScript, _feed.State.PodcastPostIds),
+            id => _feed.State.Posts.TryGetValue(id, out var p) ? PostCard(p) : null,
+            id => _feed.TagPostAsync(id, ""),
+            () =>
+            {
+                _player?.Pause(); _player?.Dispose(); _player = null; _clock?.Stop(); _nowIds = [];
+                var n = _feed.ClearPodcastPosts();
+                _note = $"Cleared {n} posts from the feed";
+                Render(false);
+                return n;
+            });
+    }
 
     /// <summary>The idea radar (Ideas tab), set by the window.</summary>
     public IdeaRadar? Ideas { get; set; }
@@ -319,7 +356,8 @@ public sealed partial class XPage : UserControl
         {
             BriefingBar.Children.Add(s.PodcastStatus == "preparing" ? BarButton("\uE916", "Preparing\u2026", "PanelBorder", () => { })
                 : s.PodcastStatus.StartsWith("failed") ? BarButton("\uE7BA", "Retry briefing", "AlertBrush", () => _ = PlayAsync())
-                : BarButton("\uE768", "Play briefing", "TileCobalt", () => _ = PlayAsync()));
+                : BarButton("\uE768", "Play", "TileCobalt", () => _ = PlayAsync()));
+            if (s.PodcastStatus != "preparing") BriefingBar.Children.Add(BarButton("\uE8A5", "View", "PanelBorder", () => _ = ViewAsync()));
             if (s.PodcastStatus.StartsWith("failed")) SubtitleText.Text = $"Couldn't make the briefing: {s.PodcastStatus[7..].Trim()}";
             return;
         }
