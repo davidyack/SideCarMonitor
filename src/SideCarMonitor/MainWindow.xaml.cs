@@ -110,13 +110,42 @@ public sealed partial class MainWindow : Window
         Closed += OnClosed;
 
         // The kiosk lives on its own touchscreen: no taskbar button or Alt+Tab entry; the tray icon shows it or quits.
-        AppWindow.IsShownInSwitchers = false;
+        HideFromTaskbar();
+        Activated += (_, _) => HideFromTaskbar(); // Windows only honours it once the window is showing
         _tray = new TrayIcon("SideCar kiosk");
         _tray.OpenRequested += ShowKiosk;
         _tray.QuitRequested += () => Close();
     }
 
     private TrayIcon? _tray;
+
+    // WinUI resets the window's ex-styles, so ask the taskbar itself to drop the button (ITaskbarList.DeleteTab),
+    // and keep it out of Alt+Tab. Re-applied on activation and after full-screen changes, which can bring it back.
+    private void HideFromTaskbar()
+    {
+        try { AppWindow.IsShownInSwitchers = false; } catch (Exception) { }
+        try
+        {
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            _taskbar ??= (ITaskbarList)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11d0-958A-006097C9A090"))!)!;
+            _taskbar.HrInit();
+            _taskbar.DeleteTab(hwnd);
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[taskbar] {ex.Message}"); }
+    }
+
+    private ITaskbarList? _taskbar;
+
+    [System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("56FDF342-FD6D-11d0-958A-006097C9A090"),
+     System.Runtime.InteropServices.InterfaceType(System.Runtime.InteropServices.ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ITaskbarList
+    {
+        void HrInit();
+        void AddTab(IntPtr hwnd);
+        void DeleteTab(IntPtr hwnd);
+        void ActivateTab(IntPtr hwnd);
+        void SetActiveAlt(IntPtr hwnd);
+    }
 
     private void ShowKiosk()
     {
@@ -153,6 +182,7 @@ public sealed partial class MainWindow : Window
     private void SetFullScreen(bool on)
     {
         AppWindow.SetPresenter(on ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
+        HideFromTaskbar();
         FullScreenButtonText.Text = on ? "Exit full screen" : "Full screen";
     }
 
