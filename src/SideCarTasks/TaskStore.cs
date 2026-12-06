@@ -63,7 +63,20 @@ public sealed class TaskStore
     {
         var tmp = _path + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(data, Json));
-        if (File.Exists(_path)) File.Replace(tmp, _path, null);
-        else File.Move(tmp, _path);
+        // Windows briefly refuses the replace while another process (antivirus, indexer, Dropbox) has the file open
+        // ("Unable to remove the file to be replaced"); retry a few times before giving up.
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                if (File.Exists(_path)) File.Replace(tmp, _path, null);
+                else File.Move(tmp, _path);
+                return;
+            }
+            catch (IOException) when (attempt < 6)
+            {
+                Thread.Sleep(25 * attempt);
+            }
+        }
     }
 }
