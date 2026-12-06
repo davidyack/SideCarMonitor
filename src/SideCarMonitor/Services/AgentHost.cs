@@ -104,11 +104,10 @@ public sealed class AgentHost : IAsyncDisposable
         });
         _ = Task.Run(() => DrainErrorsAsync(_process.Stderr));
 
-        await SendTokenAsync(ct);
-        // Entra tokens last about an hour; refresh well before that.
+        // Each send schedules the next one from the token's own expiry (see SendTokenAsync).
         _tokenTimer?.Dispose();
-        _tokenTimer = new Timer(_ => _ = SendTokenAsync(CancellationToken.None), null,
-            TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(30));
+        _tokenTimer = new Timer(_ => _ = SendTokenAsync(CancellationToken.None), null, Timeout.Infinite, Timeout.Infinite);
+        await SendTokenAsync(ct);
 
         await _ready.Task.WaitAsync(TimeSpan.FromSeconds(60), ct);
     }
@@ -300,15 +299,22 @@ public sealed class AgentHost : IAsyncDisposable
 
     private async Task SendTokenAsync(CancellationToken ct)
     {
+        // The credential returns its cached token until ~5 minutes before expiry, so a fixed 30-minute timer could
+        // hand the agent a token that dies before the next send (401s until then). Instead send again 4 minutes
+        // before this one expires (inside that window, so a fresh token comes back), at most every 30 minutes.
+        var next = TimeSpan.FromMinutes(1);
         try
         {
             var token = await _credential.GetTokenAsync(new TokenRequestContext(Scopes), ct);
             await WriteAsync(new { type = "token", value = token.Token }, ct);
+            var left = token.ExpiresOn - DateTimeOffset.UtcNow - TimeSpan.FromMinutes(4);
+            next = left < TimeSpan.FromSeconds(30) ? TimeSpan.FromSeconds(30) : left > TimeSpan.FromMinutes(30) ? TimeSpan.FromMinutes(30) : left;
         }
         catch (Exception ex)
         {
             Post(() => Error?.Invoke(null, $"Couldn't get an Azure sign-in token: {ex.Message}"));
         }
+        try { _tokenTimer?.Change(next, Timeout.InfiniteTimeSpan); } catch (ObjectDisposedException) { }
     }
 
     private async Task WriteAsync(object message, CancellationToken ct)
