@@ -65,6 +65,15 @@ public sealed class AssistantSettings
     /// <summary>PMCollab's MCP server (ideas are sent there as Brain signals; sign in with --pmcollab-login).</summary>
     public string PmCollabMcp { get; set; } = "https://dev1.pmcollab.ai/mcp/pmc";
 
+    /// <summary>
+    /// Lets the agent use Context.dev's MCP server (web search, crawl, company/brand/people data) through the kiosk:
+    /// tools context_tools and context_call. On by default (set false to turn it off). Key: %APPDATA%\SideCarMonitor\context-dev-key.txt.
+    /// </summary>
+    public bool ContextDev { get; set; } = true;
+
+    /// <summary>Context.dev's MCP endpoint.</summary>
+    public string ContextDevMcp { get; set; } = "https://mcp.context.dev/mcp";
+
     /// <summary>Minutes before a meeting that the prep heads-up arrives (0 turns it off).</summary>
     public int MeetingPrepMinutes { get; set; } = 30;
 
