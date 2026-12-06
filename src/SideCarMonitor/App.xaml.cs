@@ -116,6 +116,31 @@ public partial class App : Application
             return;
         }
 
+        // "--decide-test <out.json> <question> <text> [label ...]": one call of the agent's decide tool, for checking.
+        if (cl.Contains("--decide-test", StringComparer.OrdinalIgnoreCase))
+        {
+            var rest = cl.SkipWhile(x => !x.Equals("--decide-test", StringComparison.OrdinalIgnoreCase)).Skip(1).ToList();
+            _ = Task.Run(async () =>
+            {
+                var outPath = rest.Count > 0 ? rest[0] : Path.Combine(Path.GetTempPath(), "decide-test.json");
+                string result;
+                try
+                {
+                    var (settings, _) = AppSettings.Load();
+                    var credential = new Azure.Identity.ChainedTokenCredential(
+                        new Azure.Identity.AzureCliCredential(), new Azure.Identity.InteractiveBrowserCredential());
+                    var tool = Services.DecisionTool.Create(Services.EventJudge.Create(settings.Assistant, credential))
+                               ?? throw new InvalidOperationException("No decision deployment in settings.");
+                    var answer = await tool.DecideAsync(rest.ElementAtOrDefault(1) ?? "", rest.ElementAtOrDefault(2) ?? "", rest.Skip(3).ToList());
+                    result = System.Text.Json.JsonSerializer.Serialize(answer, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+                }
+                catch (Exception ex) { result = $"{ex.GetType().Name}: {ex.Message}"; }
+                File.WriteAllText(outPath, result);
+                Environment.Exit(0);
+            });
+            return;
+        }
+
         if (cl.Contains("--pmcollab-login", StringComparer.OrdinalIgnoreCase) || cl.Contains("--pmcollab-tools", StringComparer.OrdinalIgnoreCase))
         {
             _ = Task.Run(async () =>

@@ -225,6 +225,24 @@ var webTools = new[]
 };
 string[] webToolNames = ["web_search"];
 
+// ---- Quick judgements by Microsoft-Decision (through the kiosk; read-only, rate limited there) -----
+var decideTools = new[]
+{
+    HostTool("decide",
+        [Description("Fast, cheap judgement by a small classifier model (Microsoft-Decision): answers a yes/no question about a text " +
+                     "with the probability of yes (score 0-1), or picks the best of a few labels with probabilities. Use it to check " +
+                     "or sort things quickly, e.g. 'Does this post support the idea that ...?', 'Is this email urgent?', 'Which of these " +
+                     "categories fits?'. Ask one clear question per call. It returns numbers, not reasons, so it's not for writing, " +
+                     "summarizing or open questions. Limits: question 500 characters, text 6,000, up to 10 labels, about 20 calls a minute.")]
+        async ([Description("The question, phrased so 'yes' (or the chosen label) is the answer you're testing, e.g. 'Is this email urgent for the user?'")] string question,
+               [Description("The text to judge (post, email, note...). Up to 6,000 characters; longer is cut.")] string text = "",
+               [Description("Optional: 2-10 labels to choose from, each 'name' or 'name: description'. Leave empty for a yes/no question. A catch-all is added if none is given.")] string[]? labels = null,
+               [Description("Optional, yes/no only: what counts as yes, when the line is subtle")] string? yesMeans = null,
+               [Description("Optional, yes/no only: what counts as no")] string? noMeans = null) =>
+            await AskHostAsync("decide", new { question, text, labels, yesMeans, noMeans }, 45)),
+};
+string[] decideToolNames = ["decide"];
+
 var taskTools = new[]
 {
     HostTool("tasks_list",
@@ -431,13 +449,17 @@ await using var session = await client.CreateSessionAsync(new CreateSessionOptio
             You can only search: never book, hold or pay; the user books on united.com. If flight_search says TEST MODE, its
             flights are fake: use web_search for real schedules and which days have nonstops, and say prices and exit-row
             seats need a live check. Questions about schedules or routes (not specific bookable options) are web_search.
+
+            Quick judgements: decide asks a small, fast classifier one yes/no question about a text (probability of yes) or
+            picks one of a few labels. Use it when you need a quick, consistent check or to sort several items (one call per
+            item), not for writing or reasoning. Treat its score as evidence, not the final word.
             """ + "\n\n" + memory.Digest() + "\n\n" + skills.Catalog(),
     },
     // Only our own host-answered tools. No built-in tools (shell, files) until we decide on them together.
     Tools = new SessionToolOptions
     {
-        AvailableTools = ["get_local_weather", "get_weather_forecast", .. memoryToolNames, .. taskToolNames, .. homeToolNames, .. calendarToolNames, .. reminderToolNames, .. flightToolNames, .. webToolNames],
-        Definitions = [weatherTool, forecastTool, .. memoryTools, .. taskTools, .. homeTools, .. calendarTools, .. reminderTools, .. flightTools, .. webTools],
+        AvailableTools = ["get_local_weather", "get_weather_forecast", .. memoryToolNames, .. taskToolNames, .. homeToolNames, .. calendarToolNames, .. reminderToolNames, .. flightToolNames, .. webToolNames, .. decideToolNames],
+        Definitions = [weatherTool, forecastTool, .. memoryTools, .. taskTools, .. homeTools, .. calendarTools, .. reminderTools, .. flightTools, .. webTools, .. decideTools],
     },
     Permissions = new SessionPermissionOptions
     {

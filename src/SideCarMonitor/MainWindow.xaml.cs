@@ -726,6 +726,9 @@ public sealed partial class MainWindow : Window
         UpdateReminderBar();
     }
 
+    // ---- decide: quick judgements by Microsoft-Decision (read-only, rate limited) ----
+    private DecisionTool? _decide;
+
     // ---- Web search (Foundry Web IQ) ----
     private WebSearch? _webSearch;
 
@@ -1349,6 +1352,7 @@ public sealed partial class MainWindow : Window
         _judge = EventJudge.Create(a, credential);
         _webSearch = WebSearch.Create(a, credential);
         if (_judge is not null) _judge.Interests = a.Interests;
+        _decide = DecisionTool.Create(_judge);
         if (a.MeetingPrepMinutes > 0)
         {
             _meetingPrep = new MeetingPrep(_agent) { LeadMinutes = a.MeetingPrepMinutes, UseWeb = a.MeetingPrepWebSearch };
@@ -1427,6 +1431,9 @@ public sealed partial class MainWindow : Window
                 ArgInt(call, "hours", 24, 0, 220), ArgInt(call, "days", 3, 0, 10), ArgInt(call, "pastHours", 0, 0, 24))),
             "flight_search" => FlightSearchAsync(call),
             "web_search" => WebSearchAsync(call),
+            "decide" => _decide is null
+                ? Task.FromResult<object?>(new { error = "The decision model isn't set up (assistant.decisionDeployment)." })
+                : Task.Run<object?>(() => _decide.HandleAsync(call.Args as System.Text.Json.Nodes.JsonObject)),
             _ when call.Name.StartsWith("reminder_") => Task.FromResult<object?>(_reminders?.Handle(call, _agent?.TurnText(call.Turn)) ?? new { error = "Reminders aren't available." }),
             _ when call.Name.StartsWith("calendar_") => _calendarTools is null
                 ? Task.FromResult<object?>(new { error = "Calendars aren't set up." })

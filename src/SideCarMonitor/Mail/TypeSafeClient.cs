@@ -75,8 +75,8 @@ namespace SideCarMonitor.Mail
         /// SideCar: send to Microsoft-Decision on Foundry (same System One API) with an Entra token per request,
         /// instead of TypeSafe with an API key. <paramref name="endpoint"/> is the full systemone URL.
         /// </summary>
-        public TypeSafeClient(Uri endpoint, string model, Func<CancellationToken, Task<string>> bearer)
-            : this(new HttpClient(), new TypeSafeOptions { Model = model, Timeout = TimeSpan.FromSeconds(90), MaxRetries = 4 })
+        public TypeSafeClient(Uri endpoint, string model, Func<CancellationToken, Task<string>> bearer, TimeSpan? timeout = null, int maxRetries = 4)
+            : this(new HttpClient(), new TypeSafeOptions { Model = model, Timeout = timeout ?? TimeSpan.FromSeconds(90), MaxRetries = maxRetries })
         {
             _endpoint = endpoint;
             _bearer = bearer;
