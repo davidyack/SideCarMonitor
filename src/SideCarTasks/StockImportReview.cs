@@ -12,6 +12,9 @@ public sealed record ReviewedHolding(
 /// <summary>What identifies an import row when several screenshots are merged (cost per share, account and description optional).</summary>
 public sealed record ImportRowKey(string Symbol, decimal? Shares, decimal? Cost, string? Account = null, string? Description = null);
 
+/// <summary>A holding (held or imported) for matching a re-import: its key, kind, name, shares (amount, face) and maturity.</summary>
+public sealed record HeldKey(string Symbol, string Kind, string? Name, decimal Shares, DateOnly? Maturity = null);
+
 /// <summary>
 /// How one more picture's rows join the review: <see cref="Add"/> = indexes of the new rows to append (in order),
 /// <see cref="TwiceIncoming"/> / <see cref="TwiceExisting"/> = rows (new / already in the review) to flag
@@ -209,6 +212,68 @@ public static class StockImportReview
         string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b) || string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
 
     private static bool SameCost(decimal? a, decimal? b) => a is null || b is null || Math.Abs(a.Value - b.Value) < 0.01m;
+
+    // ---- Re-import ("replace" mode): which holdings an import replaces, and which it leaves out ----
+
+    /// <summary>
+    /// Which held holding each import row replaces in "replace" mode (the held symbol per import row, null = a new
+    /// holding). The same key first (symbol, CUSIP, or the cash / CD key); then, since a CSV keys cash and CDs by ticker /
+    /// CUSIP and a screenshot may key them by a hash of the name (CASH-…, FI-…), a fallback: a CD / bond matches a held
+    /// CD / bond with the same name, or the same face value and maturity; cash matches held cash with the same name, or
+    /// the only unmatched held cash when the import has just one unmatched cash row. Each held holding matches once.
+    /// </summary>
+    public static IReadOnlyList<string?> MatchHeld(IReadOnlyList<HeldKey> held, IReadOnlyList<HeldKey> incoming)
+    {
+        var result = new string?[incoming.Count];
+        var taken = new HashSet<int>();
+        // 1. The same key.
+        for (var i = 0; i < incoming.Count; i++)
+        {
+            var sym = StockMath.NormalizeSymbol(incoming[i].Symbol);
+            var j = IndexOf(held, h => StockMath.NormalizeSymbol(h.Symbol) == sym, taken);
+            if (j >= 0) { taken.Add(j); result[i] = held[j].Symbol; }
+        }
+        // 2. CDs / bonds by name, then by face + maturity; cash by name.
+        for (var i = 0; i < incoming.Count; i++)
+        {
+            if (result[i] is not null) continue;
+            var n = incoming[i];
+            var kind = HoldingKinds.Normalize(n.Kind);
+            if (kind is not (HoldingKinds.Fixed or HoldingKinds.Cash)) continue;
+            var name = NormName(n.Name);
+            var j = name.Length == 0 ? -1 : IndexOf(held, h => HoldingKinds.Normalize(h.Kind) == kind && NormName(h.Name) == name, taken);
+            if (j < 0 && kind == HoldingKinds.Fixed && n.Maturity is { } m)
+                j = IndexOf(held, h => HoldingKinds.Normalize(h.Kind) == kind && h.Maturity == m && Math.Abs(h.Shares - n.Shares) < 0.01m, taken);
+            if (j >= 0) { taken.Add(j); result[i] = held[j].Symbol; }
+        }
+        // 3. The one remaining cash on each side.
+        var cashIn = Enumerable.Range(0, incoming.Count).Where(i => result[i] is null && HoldingKinds.Normalize(incoming[i].Kind) == HoldingKinds.Cash).ToList();
+        var cashHeld = Enumerable.Range(0, held.Count).Where(j => !taken.Contains(j) && HoldingKinds.Normalize(held[j].Kind) == HoldingKinds.Cash).ToList();
+        if (cashIn.Count == 1 && cashHeld.Count == 1) { taken.Add(cashHeld[0]); result[cashIn[0]] = held[cashHeld[0]].Symbol; }
+        return result;
+    }
+
+    /// <summary>Held holdings that no import row matches (see <see cref="MatchHeld"/>): "Not in this import", offered
+    /// for removal (unticked by default) when re-importing an account in replace mode, in the held order.</summary>
+    public static IReadOnlyList<HeldKey> NotInImport(IReadOnlyList<HeldKey> held, IReadOnlyList<HeldKey> incoming)
+    {
+        var matched = new HashSet<string>(MatchHeld(held, incoming).OfType<string>(), StringComparer.OrdinalIgnoreCase);
+        return held.Where(h => !matched.Contains(h.Symbol)).ToList();
+    }
+
+    private static int IndexOf(IReadOnlyList<HeldKey> held, Func<HeldKey, bool> match, HashSet<int> taken)
+    {
+        for (var j = 0; j < held.Count; j++) if (!taken.Contains(j) && match(held[j])) return j;
+        return -1;
+    }
+
+    /// <summary>A name compared loosely: upper case, letters and digits, single spaces.</summary>
+    public static string NormName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return "";
+        var chars = name.ToUpperInvariant().Select(c => char.IsLetterOrDigit(c) ? c : ' ').ToArray();
+        return string.Join(' ', new string(chars).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+    }
 
     /// <summary>A symbol the gateway accepts in a URL or body: letters, digits and . - / ^, 1-15 long.</summary>
     public static bool IsValidSymbol(string? s) =>

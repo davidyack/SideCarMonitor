@@ -9,8 +9,33 @@ namespace SideCarDesk;
 /// </summary>
 public sealed partial class MainWindow
 {
+    private bool _stocksPrivacyHooked;
+
+    /// <summary>
+    /// Privacy: revealed Stocks totals hide when the window is minimized or loses focus (another app in front, a
+    /// file picker), not only on leaving the page or after 5 idle minutes. Hooked once, the first time the home tiles
+    /// are drawn (that's right after start, before Stocks can be opened).
+    /// </summary>
+    private void HookStocksPrivacy()
+    {
+        if (_stocksPrivacyHooked) return;
+        _stocksPrivacyHooked = true;
+        Activated += (_, e) => { if (e.WindowActivationState == Microsoft.UI.Xaml.WindowActivationState.Deactivated) ConcealStocks(); };
+        AppWindow.Changed += (_, _) =>
+        {
+            if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized } || !AppWindow.IsVisible)
+                ConcealStocks();
+        };
+    }
+
+    private void ConcealStocks()
+    {
+        if (_pages.TryGetValue("Stocks", out var page) && page is Pages.StocksPage stocks) stocks.Conceal();
+    }
+
     private void DrawStocksTile()
     {
+        HookStocksPrivacy();
         if (_summary is null) return;
         if (_summary["stocks"] is not { } st)
         {

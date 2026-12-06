@@ -73,6 +73,7 @@ import app.sidecarmonitor.AppViewModel
 import app.sidecarmonitor.data.OfflineCache
 import app.sidecarmonitor.data.Outbox
 import app.sidecarmonitor.data.StChart
+import app.sidecarmonitor.data.stocksImportMissing
 import app.sidecarmonitor.data.StHolding
 import app.sidecarmonitor.data.StMover
 import app.sidecarmonitor.data.StPortfolio
@@ -129,10 +130,19 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
     // screens (each touch or scroll restarts it), when you leave Stocks or the app goes to the background. Never saved;
     // while revealed the window is FLAG_SECURE so the app switcher's snapshot can't show them.
     var revealed by remember { mutableStateOf(false) }
-    var lastTouch by remember { mutableStateOf(0L) }
+    // The last touch is a plain holder, not state: touches while revealed must not recompose the whole screen.
+    val lastTouch = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     var newName by remember { mutableStateOf<String?>(null) } // a new portfolio's name while its import is read
     var parkedName by remember { mutableStateOf("Imported") } // the review's new-portfolio name
-    LaunchedEffect(revealed, lastTouch) { if (revealed) { delay(REVEAL_MS); revealed = false } }
+    // One timer loop per reveal: conceals once 5 min have passed since the last touch.
+    LaunchedEffect(revealed) {
+        if (!revealed) return@LaunchedEffect
+        while (true) {
+            val left = lastTouch.get() + REVEAL_MS - System.currentTimeMillis()
+            if (left <= 0) { revealed = false; break }
+            delay(left.coerceAtMost(REVEAL_MS))
+        }
+    }
     val activity = context as? android.app.Activity
     DisposableEffect(revealed) {
         if (revealed) activity?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
@@ -144,7 +154,7 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs) }
     }
-    val reveal = RevealState(revealed) { revealed = !revealed; lastTouch = System.currentTimeMillis() }
+    val reveal = remember(revealed) { RevealState(revealed) { lastTouch.set(System.currentTimeMillis()); revealed = !revealed } }
 
     LaunchedEffect(reload) {
         while (true) {
@@ -310,7 +320,7 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
             onBack = onBack, onRefresh = { reload++ },
             onOpen = { portfolioId = it; symbol = null; form = ""; message = null },
             onAdd = { form = "newPortfolio"; message = null },
-            retirement = { RetirementPanel(vm, revealed = revealed, onInteract = { lastTouch = System.currentTimeMillis() }, modifier = Modifier.fillMaxSize()) })
+            retirement = { RetirementPanel(vm, revealed = revealed, onInteract = { lastTouch.set(System.currentTimeMillis()) }, modifier = Modifier.fillMaxSize()) })
     }
     val right: @Composable () -> Unit = {
         val p = portfolio?.takeIf { it.id == portfolioId }
@@ -348,11 +358,14 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
                 onAddMore = { rows, dest, name ->
                     parked = review!!.copy(rows = rows); parkedDest = dest; parkedName = name
                     clearShots(); message = null; form = "shots"; launchPicker()
-                }) { target, name, rows, replace ->
+                },
+                onMissing = { target, rows -> vm.kiosk?.stocksImportMissing(target, rows) }) { target, name, rows, replace, remove ->
                 val id = target ?: StockFormat.newPortfolioId()
                 val body = buildJsonObject {
                     if (target == null) put("name", name) else put("mode", if (replace) "replace" else "add")
                     put("rows", buildJsonArray { rows.forEach { add(it) } })
+                    // Held holdings the import left out that you ticked to remove (replace mode only).
+                    if (target != null && replace && remove.isNotEmpty()) put("remove", buildJsonArray { remove.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
                 }
                 write("/api/stocks/portfolios/$id/holdings/bulk", body, "Saved ${rows.size} holding${if (rows.size == 1) "" else "s"}") {
                     form = ""; review = null; portfolioId = id; symbol = null
@@ -384,7 +397,7 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
     CompositionLocalProvider(LocalReveal provides reveal) {
         // Every touch (or scroll) anywhere on Stocks restarts the 5 min while the amounts show; nothing is consumed.
         Box(Modifier.fillMaxSize().pointerInput(Unit) {
-            awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); if (revealed) lastTouch = System.currentTimeMillis() } }
+            awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); lastTouch.set(System.currentTimeMillis()) } }
         }) {
             // Insights and Retirement get the whole screen; Accounts on a big tablet is list + detail side by side.
             if (twoPane && tab == StocksTab.Accounts) Row(Modifier.fillMaxSize()) {
@@ -396,6 +409,10 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
 }
 
 private const val REVEAL_MS = 300_000L
+
+/** A left-out holding's name: its symbol, or for a made-up key (FI-…, CASH…, OT-…) its name. */
+private fun missingLabel(m: app.sidecarmonitor.data.StMissing): String =
+    if (m.symbol.startsWith("FI-") || m.symbol.startsWith("CASH") || m.symbol.startsWith("OT-")) m.name?.takeIf { it.isNotBlank() } ?: m.symbol else m.symbol
 
 /** Whether this screen shows dollar amounts right now, and the eye's toggle. */
 internal class RevealState(val on: Boolean, val toggle: () -> Unit)
@@ -605,6 +622,7 @@ private fun PortfolioDetail(
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AccountSummary(p)
             p.concentration.forEach { Text("⚠ ${it.symbol} is ${StockFormat.weight(it.weight, 0)} of this account", fontSize = 14.sp, color = SideCarColors.Amber) }
+            LargeFundNotes(p.largeFunds, ofThisAccount = true)
             val line = p.sparkline.filterNotNull()
             if (line.size >= 2 && LocalReveal.current.on) StockLine(line, if (line.last() >= line.first()) SideCarColors.Ok else SideCarColors.Alert, Modifier.fillMaxWidth().height(80.dp))
             val yields = p.insights?.income?.holdings.orEmpty().associateBy { it.symbol }
@@ -755,7 +773,9 @@ private fun ManualHoldingDetail(h: StHolding, message: String?, onBack: () -> Un
                 "cash" -> Stat("Amount", acct(h.value))
                 "fixed" -> {
                     Stat("Face value", acct(h.faceValue ?: h.shares))
-                    Stat("Price", h.price?.let { "${StockFormat.shares(it)}% of par" } ?: "Not set")
+                    Stat("Price", h.price?.let { StockFormat.par(it) } ?: "Not set")
+                    // Cost is stored per $1 of face: shown as % of par like the price ("99.50% of par").
+                    Stat("Average cost", h.costPerShare?.let { StockFormat.parCost(it) } ?: "Not known")
                     Stat("Rate", h.rate?.let { "${StockFormat.shares(it)}%" } ?: "--")
                     Stat("Maturity", h.maturity ?: "--")
                     if (!h.matured && h.maturityNote != null) Stat("", h.maturityNote)
@@ -1145,12 +1165,46 @@ private fun ShotsScreen(
 private fun ReviewScreen(
     review: StReview, target: String?, initialName: String, portfolios: List<StPortfolioCard>, busy: Boolean, message: String?, onBack: () -> Unit,
     onAddMore: (rows: List<app.sidecarmonitor.data.StReviewRow>, dest: String?, name: String) -> Unit,
-    onSave: (target: String?, name: String, rows: List<kotlinx.serialization.json.JsonObject>, replace: Boolean) -> Unit,
+    onMissing: suspend (target: String, rows: List<kotlinx.serialization.json.JsonObject>) -> List<app.sidecarmonitor.data.StMissing>?,
+    onSave: (target: String?, name: String, rows: List<kotlinx.serialization.json.JsonObject>, replace: Boolean, remove: List<String>) -> Unit,
 ) {
     val rows = remember(review) { mutableStateListOf<EditRow>().apply { addAll(review.rows.map(::EditRow)) } }
     var dest by remember(review) { mutableStateOf(target) }
     var name by remember(review) { mutableStateOf(initialName) }
     var replace by remember(review) { mutableStateOf(true) }
+    // "Not in this import": the target's holdings this replace-mode import leaves out, asked of the kiosk live; each
+    // can be ticked to remove (unticked by default). Hidden when the kiosk can't be asked.
+    var missing by remember(review) { mutableStateOf<List<app.sidecarmonitor.data.StMissing>>(emptyList()) }
+    val removeTicked = remember(review) { mutableStateListOf<String>() }
+    fun saveable(r: EditRow): Boolean {
+        if (!r.include || (StockFormat.parse(r.shares) ?: 0.0) <= 0) return false
+        if (r.kind == "stock" && (r.symbol.isBlank() || r.symbol.contains(' '))) return false
+        if ((r.kind == "fixed" || r.kind == "other") && StockFormat.parse(r.price) == null) return false
+        return true
+    }
+    fun bodyOf(r: EditRow) = buildJsonObject {
+        val s = r.symbol.trim()
+        if (s.isNotEmpty() && !s.contains(' ')) put("symbol", s)
+        put("shares", StockFormat.parse(r.shares)!!)
+        put("kind", r.kind)
+        if (r.kind != "cash") StockFormat.parse(r.cost)?.takeIf { it >= 0 }?.let { put("costPerShare", it) }
+        if (r.kind == "fixed" || r.kind == "other") put("price", StockFormat.parse(r.price)!!)
+        if (r.kind != "stock") {
+            val d = r.description?.takeIf { it.isNotBlank() && it != "--" } ?: if (r.kind == "cash") "Cash" else null
+            d?.let { put("name", it) }
+            if (r.kind == "fixed") { r.original.maturity?.let { put("maturity", it) }; r.original.rate?.let { put("rate", it) } }
+        }
+        r.account?.let { put("note", "Imported from $it") }
+    }
+    val tickedBodies = rows.filter(::saveable).map(::bodyOf)
+    val missingKey = dest?.takeIf { replace }?.let { it to tickedBodies.toString() }
+    LaunchedEffect(missingKey) {
+        val key = missingKey ?: run { missing = emptyList(); return@LaunchedEffect }
+        delay(600) // typing in a row restarts this: ask once the edits settle
+        val found = onMissing(key.first, tickedBodies).orEmpty()
+        missing = found
+        removeTicked.retainAll(found.map { it.symbol }.toSet())
+    }
     val isImage = review.format.startsWith("Screenshot")
     val manyPictures = review.rows.map { it.picture }.filter { it > 0 }.distinct().size > 1
     Column(Modifier.fillMaxSize()) {
@@ -1197,31 +1251,31 @@ private fun ReviewScreen(
             Text("Cash is saved as its amount, CDs and bonds as face value × price (% of par), Other at the price shown, as of today. Tap a kind to change it.",
                 fontSize = 13.sp, color = SideCarColors.Muted)
             if (isImage) Chip("Add more screenshots", enabled = !busy) { onAddMore(rows.map { it.edited() }, dest, name) }
-            fun saveable(r: EditRow): Boolean {
-                if (!r.include || (StockFormat.parse(r.shares) ?: 0.0) <= 0) return false
-                if (r.kind == "stock" && (r.symbol.isBlank() || r.symbol.contains(' '))) return false
-                if ((r.kind == "fixed" || r.kind == "other") && StockFormat.parse(r.price) == null) return false
-                return true
+            val showMissing = dest != null && replace && missing.isNotEmpty()
+            if (showMissing) {
+                Column(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(8.dp)) {
+                    Text("Not in this import: " + missing.joinToString(", ") { missingLabel(it) } + " — remove?",
+                        fontSize = 14.sp, color = SideCarColors.Amber, fontWeight = FontWeight.SemiBold)
+                    Text("Sold or moved since the last import? Tick the ones to remove; unticked ones stay as they are.", fontSize = 13.sp, color = SideCarColors.Muted)
+                    missing.forEach { m ->
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(m.symbol in removeTicked, { on -> if (on) { if (m.symbol !in removeTicked) removeTicked.add(m.symbol) } else removeTicked.remove(m.symbol) },
+                                colors = CheckboxDefaults.colors(checkedColor = SideCarColors.Crimson))
+                            Column(Modifier.weight(1f)) {
+                                Text(missingLabel(m),
+                                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(listOfNotNull(StockFormat.kindLabel(m.kind), m.name?.takeIf { it.isNotBlank() }, m.value?.let { acct(it) }).joinToString(" · "),
+                                    fontSize = 13.sp, color = SideCarColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
             }
             val ticked = rows.filter(::saveable)
-            Chip("Save ${ticked.size} holding${if (ticked.size == 1) "" else "s"}", color = SideCarColors.Emerald,
+            val removing = if (showMissing) removeTicked.filter { s -> missing.any { it.symbol == s } } else emptyList()
+            Chip("Save ${ticked.size} holding${if (ticked.size == 1) "" else "s"}" + if (removing.isNotEmpty()) " · remove ${removing.size}" else "", color = SideCarColors.Emerald,
                 enabled = ticked.isNotEmpty() && !busy && (dest != null || name.isNotBlank())) {
-                onSave(dest, name.trim(), ticked.map { r ->
-                    buildJsonObject {
-                        val s = r.symbol.trim()
-                        if (s.isNotEmpty() && !s.contains(' ')) put("symbol", s)
-                        put("shares", StockFormat.parse(r.shares)!!)
-                        put("kind", r.kind)
-                        if (r.kind != "cash") StockFormat.parse(r.cost)?.takeIf { it >= 0 }?.let { put("costPerShare", it) }
-                        if (r.kind == "fixed" || r.kind == "other") put("price", StockFormat.parse(r.price)!!)
-                        if (r.kind != "stock") {
-                            val d = r.description?.takeIf { it.isNotBlank() && it != "--" } ?: if (r.kind == "cash") "Cash" else null
-                            d?.let { put("name", it) }
-                            if (r.kind == "fixed") { r.original.maturity?.let { put("maturity", it) }; r.original.rate?.let { put("rate", it) } }
-                        }
-                        r.account?.let { put("note", "Imported from $it") }
-                    }
-                }, replace)
+                onSave(dest, name.trim(), ticked.map(::bodyOf), replace, removing)
             }
             Spacer(Modifier.heightIn(min = 96.dp))
         }

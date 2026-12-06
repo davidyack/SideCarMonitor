@@ -93,12 +93,16 @@ public sealed partial class Gateway
             {
                 up = snap.Gainers.Select(h => MoverJson(h, snap.Quotes)),
                 down = snap.Losers.Select(h => MoverJson(h, snap.Quotes)),
+                // Individual stocks over 20% only (never cash, CDs, bond funds or diversified funds); largeFunds: a softer
+                // "large fund position" note for a diversified fund over 50%.
                 concentration = snap.Concentration.Select(c => new { portfolio = c.Portfolio, symbol = c.Symbol, weight = R(c.Weight, 1) }),
+                largeFunds = (snap.LargeFunds ?? []).Select(c => new { portfolio = c.Portfolio, symbol = c.Symbol, weight = R(c.Weight, 1) }),
                 allocation = AllocationJson(snap.Allocation),
                 maturities = snap.Maturities.Select(MaturityJson),
                 // The portfolio-manager view (StocksInsights): percentages for totals, $ only for moves, gains and income.
                 story = iv?.Story, market = iv?.Market, attribution = iv?.Attribution, exposure = iv?.Exposure, income = iv?.Income,
                 calendar = iv?.Calendar, monitor = iv?.Monitor, performance = iv?.Performance, source = iv?.Source, builtAt = iv?.BuiltAt,
+                maturitySummary = iv?.Maturities,
             },
             portfolios = snap.Portfolios.Select(v => new
             {
@@ -128,7 +132,8 @@ public sealed partial class Gateway
             value = R(v.Figures.Value), dayChange = R(v.Figures.DayChange), dayChangePct = R(v.Figures.DayChangePercent),
             cost = R(v.Figures.Cost), gain = R(v.Figures.Gain), gainPct = R(v.Figures.GainPercent),
             sparkline = v.Series.Select(p => R(p.Value)),
-            concentration = StockMath.Concentrated(v.Figures).Select(c => new { symbol = c.Symbol, weight = R(c.Weight, 1) }),
+            concentration = StockMath.Concentrated(v.Figures, classify: StocksService.Classifier(v.Portfolio.Holdings, snap.Quotes)).Where(c => !c.Fund).Select(c => new { symbol = c.Symbol, weight = R(c.Weight, 1) }),
+            largeFunds = StockMath.Concentrated(v.Figures, classify: StocksService.Classifier(v.Portfolio.Holdings, snap.Quotes)).Where(c => c.Fund).Select(c => new { symbol = c.Symbol, weight = R(c.Weight, 1) }),
             allocation = AllocationJson(v.Allocation),
             insights = Insights?.ForPortfolio(id),
             holdings = v.Figures.Holdings.Select(h =>
@@ -510,10 +515,39 @@ public sealed partial class Gateway
                 id = s.AddPortfolio(Str(b, "name") ?? "Imported", id == "new" ? null : id).Id;
             }
             // mode "replace": a holding already in the portfolio is updated to the imported amount (re-importing the same
-            // account doesn't double it); "add" (the default, older clients) adds the shares.
-            s.ImportHoldings(id, holdings, replace: string.Equals(Str(b, "mode"), "replace", StringComparison.OrdinalIgnoreCase));
+            // account doesn't double it; cash / CDs keyed differently, CUSIP vs a name hash, still match); "add" (the
+            // default, older clients) adds the shares. remove: held symbols the import left out that you ticked to remove
+            // ("Not in this import"), replace mode only.
+            var replace = string.Equals(Str(b, "mode"), "replace", StringComparison.OrdinalIgnoreCase);
+            var remove = replace && b["remove"] is JsonArray ra
+                ? ra.Take(500).Select(n => n is JsonValue v && v.TryGetValue<string>(out var x) ? StockMath.NormalizeSymbol(Unescape(x)) : "").Where(StockImportReview.IsValidSymbol).ToList()
+                : [];
+            s.ImportHoldings(id, holdings, replace, remove);
             foreach (var (sym, on) in monitorFlags) s.SetMonitor(id, sym, on);
-            return Results.Json(new { ok = true, id, saved = holdings.Count, skipped });
+            return Results.Json(new { ok = true, id, saved = holdings.Count, skipped, removed = remove.Count });
+        });
+
+        // Before a replace-mode save: the holdings of the portfolio this import leaves out ({rows} as for holdings/bulk),
+        // for the review's "Not in this import: X, Y — remove?" (unticked by default). Read-only, live only.
+        app.MapPost("/api/stocks/portfolios/{id}/import/missing", async (string id, HttpRequest req) =>
+        {
+            if (Stocks is not { } s) return Refuse("Stocks is turned off on the kiosk", 404);
+            if (s.Find(id) is null) return Results.Json(new { ok = true, missing = Array.Empty<object>() }); // a new portfolio: nothing held
+            var (b, err) = await ReadBody(req);
+            if (b is null) return err!;
+            if (b["rows"] is not JsonArray rows) return Refuse("No rows");
+            var holdings = rows.Take(500).OfType<JsonObject>().Select(o => HoldingFrom(o).Holding).OfType<StocksService.Holding>().ToList();
+            var snap = s.Snapshot();
+            var figures = snap.Portfolios.FirstOrDefault(v => v.Portfolio.Id == id)?.Figures.Holdings ?? [];
+            return Results.Json(new
+            {
+                ok = true,
+                missing = s.NotInImport(id, holdings).Select(h => new
+                {
+                    symbol = h.Symbol, name = h.Name ?? snap.Quotes.GetValueOrDefault(h.Symbol)?.Description, kind = h.KindOrStock, shares = h.Shares,
+                    value = R(figures.FirstOrDefault(f => f.Symbol == h.Symbol)?.Value),
+                }),
+            });
         });
 
         // ---- Position monitoring ----

@@ -51,6 +51,8 @@ import app.sidecarmonitor.data.StContribution
 import app.sidecarmonitor.data.StHolding
 import app.sidecarmonitor.data.StInsights
 import app.sidecarmonitor.data.StLadderRung
+import app.sidecarmonitor.data.StConcentration
+import app.sidecarmonitor.data.StMaturitySummary
 import app.sidecarmonitor.data.StPerfRow
 import app.sidecarmonitor.data.StPoint
 import app.sidecarmonitor.data.StPortfolio
@@ -123,6 +125,51 @@ internal fun InsightCard(title: String, key: String, modifier: Modifier = Modifi
 
 @Composable
 private fun Caption(text: String, color: Color = SideCarColors.Muted) = Text(text, fontSize = 12.sp, color = color)
+
+/** Which maturity lines are expanded, remembered for the app session (by key). */
+private object MaturityOpenMemory { val open = mutableSetOf<String>() }
+
+/**
+ * CD / bond maturities collapsed to one tappable line ("CD/bond maturities: $25K next 7 days · …", amber when one has
+ * matured); tap to open the buckets (label + face) and each CD (name or symbol, maturity, rate, face). Per-holding
+ * amounts: never masked.
+ */
+@Composable
+internal fun MaturitySummaryLine(s: StMaturitySummary, key: String) {
+    if (s.buckets.isEmpty() && s.line.isBlank()) return
+    var open by remember(key) { mutableStateOf(key in MaturityOpenMemory.open) }
+    val matured = s.buckets.any { it.key == "matured" && it.items.isNotEmpty() }
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable {
+            open = !open
+            if (open) MaturityOpenMemory.open += key else MaturityOpenMemory.open -= key
+        }, verticalAlignment = Alignment.CenterVertically) {
+            Text((if (matured) "⚠ " else "⏳ ") + "CD/bond maturities: " + s.line, Modifier.weight(1f), fontSize = 14.sp,
+                color = if (matured) SideCarColors.Amber else Color.White)
+            Text(if (open) "▲" else "▼", fontSize = 13.sp, color = SideCarColors.Muted)
+        }
+        if (open) s.buckets.forEach { b ->
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                Text(b.label, Modifier.weight(1f), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (b.key == "matured") SideCarColors.Amber else SideCarColors.Muted)
+                NumText(StockFormat.whole(b.face), size = 13.sp)
+            }
+            b.items.forEach { i ->
+                Caption("   " + listOfNotNull(i.name?.takeIf { it.isNotBlank() } ?: i.symbol, i.maturity?.let { StockFormat.date(it) },
+                    i.rate?.let { StockFormat.weight(it, 2) }, StockFormat.whole(i.face) + " face").joinToString(" · "))
+            }
+        }
+    }
+}
+
+/** Diversified funds over 50% of an account: a plain note, not a warning. */
+@Composable
+internal fun LargeFundNotes(funds: List<StConcentration>, ofThisAccount: Boolean) {
+    funds.forEach {
+        Text("Large fund position: ${it.symbol} is ${StockFormat.weight(it.weight, 0)} of " + (if (ofThisAccount) "this account" else it.portfolio ?: "everything"),
+            fontSize = 13.sp, color = SideCarColors.Muted)
+    }
+}
 
 /** The whole Insights tab: stacked cards, two columns on tablets. Narrative first. */
 @Composable
@@ -222,7 +269,8 @@ private fun MarketCard(ins: StInsights) {
                     NumText(i.changeBps?.let { (if (it > 0) "▲ " else if (it < 0) "▼ " else "") + StockFormat.bps(it) } ?: "--", Modifier.width(110.dp), color = upDown(i.changeBps))
                 } else {
                     NumText(StockFormat.num(i.last), Modifier.width(80.dp))
-                    NumText(StockFormat.arrowPct(i.changePct), Modifier.width(110.dp), color = upDown(i.changePct))
+                    // No change (an index while the market is closed): "—", never a made-up 0.00%.
+                    NumText(i.changePct?.let { StockFormat.arrowPct(it) } ?: "—", Modifier.width(110.dp), color = upDown(i.changePct))
                 }
             }
         }
@@ -315,17 +363,20 @@ private fun ExposureCard(ins: StInsights) {
             if (e.sectorsKnown < e.stocks) Caption("Sector known for ${e.sectorsKnown} of ${e.stocks} stocks so far (fundamentals still loading).")
         }
         if (e.clusters.isNotEmpty()) {
-            Text("Moves together", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            // Exposure, not a risk warning: neutral colours, no ⚠.
+            Text("Holdings that move together (exposure)", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
             e.clusters.forEach { c ->
                 Row(Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f)) {
                         Text(c.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         Caption(c.symbols.joinToString(", ") + " · avg correlation " + String.format(java.util.Locale.US, "%.2f", c.correlation))
                     }
-                    NumText(StockFormat.weight(c.weight), Modifier.width(64.dp), color = if (c.weight >= 20) SideCarColors.Amber else Color.White)
+                    NumText(StockFormat.weight(c.weight), Modifier.width(64.dp))
                 }
             }
         }
+        ins.concentration.forEach { Text("⚠ ${it.symbol} is ${StockFormat.weight(it.weight, 0)} of ${it.portfolio ?: "everything"}", fontSize = 14.sp, color = SideCarColors.Amber) }
+        LargeFundNotes(ins.largeFunds, ofThisAccount = false)
         if (e.highDate != null && (e.drawdownPct ?: 0.0) < 0) Caption("52-week high on ${StockFormat.date(e.highDate)} (today's holdings at past prices).")
     }
 }
@@ -344,15 +395,26 @@ private fun IncomeCard(ins: StInsights) {
             KeyFigure("Forward yield", StockFormat.weight(i.forwardYieldPct, 2), Modifier.weight(1f))
             KeyFigure("Trailing 12 mo", StockFormat.whole(i.trailing12), Modifier.weight(1f))
         }
-        if (i.maturingNext90 > 0) Caption("CD / bond principal maturing in 90 days: ${StockFormat.whole(i.maturingNext90)} (not counted as income).", SideCarColors.Amber)
-        if (i.upcoming.isNotEmpty()) {
+        val summary = ins.maturitySummary
+        if (summary != null) {
+            MaturitySummaryLine(summary, "landing")
+            if (i.maturingNext90 > 0) Caption("Principal coming back is not counted as income.")
+        } else if (i.maturingNext90 > 0) Caption("CD / bond principal maturing in 90 days: ${StockFormat.whole(i.maturingNext90)} (not counted as income).", SideCarColors.Amber)
+        // With the collapsed maturities line, the per-CD maturity rows are left out of the payments list.
+        val upcoming = if (summary != null) i.upcoming.filter { it.kind != "maturity" } else i.upcoming
+        if (upcoming.isNotEmpty()) {
             Text("Upcoming payments", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
-            i.upcoming.take(10).forEach { u ->
+            upcoming.take(10).forEach { u ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     NumText(StockFormat.date(u.date), Modifier.width(76.dp), size = 14.sp, align = TextAlign.Start)
                     Column(Modifier.weight(1f)) {
-                        Text(u.symbol + if (u.kind == "maturity") " matures" else "", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        Caption(listOfNotNull(if (u.kind == "dividend") "${StockFormat.money(u.perShare)}/sh" else "principal",
+                        Text(u.symbol + when (u.kind) { "maturity" -> " matures"; "coupon" -> " coupon"; else -> "" }, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Caption(listOfNotNull(when (u.kind) {
+                                "dividend" -> "${StockFormat.money(u.perShare)}/sh"
+                                "coupon" -> "Coupon " + String.format(java.util.Locale.US, "%.3f", u.perShare).trimEnd('0').trimEnd('.') + "% of face"
+                                "maturity" -> "principal"
+                                else -> u.kind
+                            },
                             u.exDate?.let { "ex " + StockFormat.date(it) }, if (u.estimated) "est." else null).joinToString(" · "))
                     }
                     NumText(StockFormat.money(u.amount), Modifier.width(100.dp), size = 14.sp)
@@ -365,8 +427,11 @@ private fun IncomeCard(ins: StInsights) {
 
 @Composable
 private fun CalendarCard(ins: StInsights) {
-    val cal = ins.calendar ?: return
+    val summary = ins.maturitySummary
+    // With the collapsed maturities line (at the top), the per-CD maturity items are left out.
+    val cal = (ins.calendar ?: return).let { all -> if (summary != null) all.filter { it.kind != "maturity" } else all }
     InsightCard("Calendar", "calendar", trailing = if (cal.isEmpty()) null else "${cal.size}") {
+        if (summary != null) MaturitySummaryLine(summary, "calendar")
         if (cal.isEmpty()) Caption("Nothing in the next 30 days.")
         cal.groupBy { it.date }.entries.take(14).forEach { (date, items) ->
             Text(StockFormat.date(date) + runCatching { " · " + java.time.LocalDate.parse(date.take(10)).dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.US) }.getOrDefault(""),
@@ -441,7 +506,10 @@ private fun LegacyMovers(ins: StInsights) {
             }
         }
         ins.concentration.forEach { Text("⚠ ${it.symbol} is ${StockFormat.weight(it.weight, 0)} of ${it.portfolio ?: "everything"}", fontSize = 14.sp, color = SideCarColors.Amber) }
-        ins.maturities.forEach { Text("⏳ ${it.name ?: it.symbol}: ${it.note ?: ""} (${StockFormat.date(it.date)})", fontSize = 13.sp, color = if (it.days < 0) SideCarColors.Amber else SideCarColors.Muted) }
+        LargeFundNotes(ins.largeFunds, ofThisAccount = false)
+        val summary = ins.maturitySummary
+        if (summary != null) MaturitySummaryLine(summary, "legacy")
+        else ins.maturities.forEach { Text("⏳ ${it.name ?: it.symbol}: ${it.note ?: ""} (${StockFormat.date(it.date)})", fontSize = 13.sp, color = if (it.days < 0) SideCarColors.Amber else SideCarColors.Muted) }
     }
 }
 
@@ -471,7 +539,8 @@ fun AccountSummary(p: StPortfolio) {
             KeyFigure("Unrealized G/L", p.gain?.let { StockFormat.change(it, p.gainPct) } ?: "--", Modifier.weight(1f), upDown(p.gain))
         }
         Row(Modifier.fillMaxWidth()) {
-            KeyFigure("Cost basis", p.cost?.let { StockFormat.money(it) } ?: "--", Modifier.weight(1f))
+            // The account's total cost is masked like its value (value = cost + unrealized G/L would give it away).
+            KeyFigure("Cost basis", total(p.cost), Modifier.weight(1f))
             KeyFigure("Yield", StockFormat.weight(p.insights?.income?.yieldPct, 2), Modifier.weight(1f))
             KeyFigure("Cash", StockFormat.weight(p.allocation?.cashPct), Modifier.weight(1f))
         }
@@ -514,7 +583,10 @@ fun AccountPanels(p: StPortfolio, onOpen: (String) -> Unit) {
         }
         Caption("Dividends at the current rate; CDs / bonds at their coupon. * estimated ex-date.")
     }
-    if (a.ladder.isNotEmpty()) InsightCard("CD & bond ladder", "acct-ladder") { Ladder(a.ladder) }
+    if (a.ladder.isNotEmpty() || a.maturities != null) InsightCard("CD & bond ladder", "acct-ladder") {
+        a.maturities?.let { MaturitySummaryLine(it, "acct") }
+        if (a.ladder.isNotEmpty()) Ladder(a.ladder)
+    }
 }
 
 @Composable
@@ -568,7 +640,7 @@ fun KeyStats(stats: StStats?, q: StQuote?) {
     InsightCard("Key stats", "keystats", trailing = stats?.sector) {
         RangeBar(stats?.week52Low ?: q?.week52Low, stats?.week52High ?: q?.week52High, q?.last)
         val rows = listOf(
-            "Market cap" to StockFormat.cap(stats?.marketCap),
+            "Market cap" to (stats?.marketCap?.takeIf { it > 0 }?.let { StockFormat.cap(it) } ?: "—"),
             "P/E" to (stats?.pe?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "--"),
             "Dividend yield" to (stats?.dividendYieldPct?.let { StockFormat.weight(it, 2) + (stats.annualDividend?.let { a -> " (${StockFormat.money(a)}/yr)" } ?: "") } ?: "--"),
             "Beta" to (stats?.beta?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "--"),
@@ -590,7 +662,7 @@ fun PositionCard(h: StHolding, weightOverall: Double?) {
     InsightCard("Your position", "position") {
         Row(Modifier.fillMaxWidth()) {
             KeyFigure("Shares", StockFormat.shares(h.shares), Modifier.weight(1f))
-            KeyFigure("Average cost", h.costPerShare?.let { StockFormat.money(it) } ?: "Not set", Modifier.weight(1f))
+            KeyFigure("Average cost", h.costPerShare?.let { StockFormat.unitCost(h.kind, it) } ?: "Not set", Modifier.weight(1f))
         }
         Row(Modifier.fillMaxWidth()) {
             KeyFigure("Market value", StockFormat.money(h.value), Modifier.weight(1f))

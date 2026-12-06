@@ -64,14 +64,15 @@ public sealed class StocksService
 
     public sealed record PortfolioView(Portfolio Portfolio, PortfolioFigures Figures, IReadOnlyList<(DateOnly Date, decimal Value)> Series, Allocation Allocation);
     /// <summary>A concentration warning; <see cref="Portfolio"/> null means of the total across portfolios.</summary>
-    public sealed record ConcentrationWarning(string? Portfolio, string Symbol, decimal Weight);
+    /// <see cref="Fund"/>: a "large fund position" note for a diversified fund (never in <see cref="StocksSnapshot.Concentration"/>).
+    public sealed record ConcentrationWarning(string? Portfolio, string Symbol, decimal Weight, bool Fund = false);
 
     public sealed record StocksSnapshot(
         bool HasToken, string? Problem, DateTime? AsOf, Tradier.MarketClock? Clock, DateTime? ClockAt,
         PortfolioFigures Total, IReadOnlyList<PortfolioView> Portfolios,
         IReadOnlyList<HoldingFigures> Gainers, IReadOnlyList<HoldingFigures> Losers,
         IReadOnlyList<ConcentrationWarning> Concentration, IReadOnlyDictionary<string, Tradier.Quote> Quotes,
-        Allocation Allocation, IReadOnlyList<Maturity> Maturities);
+        Allocation Allocation, IReadOnlyList<Maturity> Maturities, IReadOnlyList<ConcentrationWarning>? LargeFunds = null);
 
     /// <summary>CD / bond maturities within this many days show in Insights.</summary>
     public const int MaturityWindowDays = 60;
@@ -194,27 +195,60 @@ public sealed class StocksService
     /// Saves imported holdings. Rows with the same key (symbol, CUSIP, or the cash / CD key) are merged with each other
     /// first (two accounts' lots of one symbol add up); then, with <paramref name="replace"/>, each one replaces the
     /// portfolio's holding with that key (a re-import of the same account updates it instead of doubling it; its
-    /// acquired date and note are kept when the import has none), otherwise it's merged into it (shares added).
+    /// acquired date and note are kept when the import has none), otherwise it's merged into it (shares added). In
+    /// replace mode a cash or CD row keyed differently from the held one (CUSIP vs a name hash) still replaces it
+    /// (<see cref="StockImportReview.MatchHeld"/>), and <paramref name="remove"/> lists held symbols the import left out
+    /// that you chose to remove ("Not in this import"); only symbols no import row replaced are removed.
     /// </summary>
-    public void ImportHoldings(string id, IEnumerable<Holding> holdings, bool replace)
+    public void ImportHoldings(string id, IEnumerable<Holding> holdings, bool replace, IEnumerable<string>? remove = null)
     {
         var added = holdings.ToList();
+        var removeSet = new HashSet<string>((remove ?? []).Select(StockMath.NormalizeSymbol), StringComparer.OrdinalIgnoreCase);
         Edit(id, p =>
         {
             if (!replace) { foreach (var h in added) MergeInto(p, h.Copy()); return; }
             var incoming = new Portfolio();
             foreach (var h in added) MergeInto(incoming, h.Copy());
-            foreach (var h in incoming.Holdings)
+            var matches = StockImportReview.MatchHeld(p.Holdings.Select(HeldKeyOf).ToList(), incoming.Holdings.Select(HeldKeyOf).ToList());
+            var replaced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < incoming.Holdings.Count; i++)
             {
-                var old = p.Holdings.FindIndex(x => x.Symbol == h.Symbol);
+                var h = incoming.Holdings[i];
+                var old = matches[i] is { } heldSymbol ? p.Holdings.FindIndex(x => x.Symbol == heldSymbol) : -1;
                 if (old < 0) { p.Holdings.Add(h); continue; }
+                replaced.Add(p.Holdings[old].Symbol);
                 h.Acquired ??= p.Holdings[old].Acquired;
                 h.Note ??= p.Holdings[old].Note;
                 h.Monitor ??= p.Holdings[old].Monitor;
+                // A holding held under another key (e.g. FI-… and now its CUSIP): the import's key wins; one already
+                // held under the import's key is folded in rather than duplicated.
                 p.Holdings[old] = h;
+                p.Holdings.RemoveAll(x => x != h && x.Symbol == h.Symbol);
             }
+            p.Holdings.RemoveAll(x => removeSet.Contains(x.Symbol) && !replaced.Contains(x.Symbol) && !incoming.Holdings.Any(n => n.Symbol == x.Symbol));
         });
-        if (added.Any(h => !h.IsManual && !_quotes.ContainsKey(StockMath.NormalizeSymbol(h.Symbol)))) _ = Task.Run(() => RefreshAsync(force: true));
+        bool missing;
+        lock (_lock) missing = added.Any(h => !h.IsManual && !_quotes.ContainsKey(StockMath.NormalizeSymbol(h.Symbol)));
+        if (missing) _ = Task.Run(() => RefreshAsync(force: true));
+    }
+
+    private static HeldKey HeldKeyOf(Holding h) => new(h.Symbol, h.KindOrStock, h.Name, h.Shares, h.Maturity);
+
+    /// <summary>
+    /// The holdings of a portfolio a replace-mode import would leave untouched (no row matches them, see
+    /// <see cref="StockImportReview.MatchHeld"/>): the review shows them as "Not in this import — remove?", unticked.
+    /// Empty when the portfolio doesn't exist.
+    /// </summary>
+    public IReadOnlyList<Holding> NotInImport(string id, IEnumerable<Holding> holdings)
+    {
+        var incoming = new Portfolio();
+        foreach (var h in holdings) MergeInto(incoming, h.Copy());
+        lock (_lock)
+        {
+            if (_portfolios.FirstOrDefault(x => x.Id == id) is not { } p) return [];
+            var left = StockImportReview.NotInImport(p.Holdings.Select(HeldKeyOf).ToList(), incoming.Holdings.Select(HeldKeyOf).ToList());
+            return left.Select(k => p.Holdings.First(h => h.Symbol == k.Symbol).Copy()).ToList();
+        }
     }
 
     /// <summary>Replaces the holding <paramref name="symbol"/> (a changed symbol that's already held is merged into it).</summary>
@@ -227,7 +261,9 @@ public sealed class StocksService
             p.Holdings.RemoveAll(h => h.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase));
             MergeInto(p, copy);
         });
-        if (!updated.IsManual && !_quotes.ContainsKey(StockMath.NormalizeSymbol(updated.Symbol))) _ = Task.Run(() => RefreshAsync(force: true));
+        bool missing;
+        lock (_lock) missing = !updated.IsManual && !_quotes.ContainsKey(StockMath.NormalizeSymbol(updated.Symbol));
+        if (missing) _ = Task.Run(() => RefreshAsync(force: true));
     }
 
     public void RemoveHolding(string id, string symbol) =>
@@ -354,7 +390,9 @@ public sealed class StocksService
     private TimeSpan Interval()
     {
         if (_lastFailed) return TimeSpan.FromMinutes(5);
-        return _clock switch
+        Tradier.MarketClock? clock;
+        lock (_lock) clock = _clock;
+        return clock switch
         {
             { IsOpen: true } => TimeSpan.FromSeconds(Math.Max(15, _settings.RefreshSeconds)),
             { IsExtended: true } => TimeSpan.FromMinutes(5),
@@ -365,15 +403,37 @@ public sealed class StocksService
     /// <summary>The clock's next change (e.g. 09:30 open) as local time, if known.</summary>
     private DateTime? NextChangeLocal()
     {
-        if (_clock is not { } c || !DateOnly.TryParse(c.Date, out var date) || !TimeOnly.TryParse(c.NextChange, out var t)) return null;
+        Tradier.MarketClock? clock;
+        DateTime? clockAt;
+        lock (_lock) { clock = _clock; clockAt = _clockAt; }
+        if (clock is not { } c || !DateOnly.TryParse(c.Date, out var date) || !TimeOnly.TryParse(c.NextChange, out var t)) return null;
         try
         {
-            var et = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
             var eastern = date.ToDateTime(t);
-            var local = TimeZoneInfo.ConvertTime(eastern, et, TimeZoneInfo.Local);
-            return local < (_clockAt ?? DateTime.Now) ? local.AddDays(1) : local;
+            var local = TimeZoneInfo.ConvertTime(eastern, Eastern, TimeZoneInfo.Local);
+            return local < (clockAt ?? DateTime.Now) ? local.AddDays(1) : local;
         }
-        catch (TimeZoneNotFoundException) { return null; }
+        catch (ArgumentException) { return null; }
+    }
+
+    private static readonly TimeZoneInfo Eastern = FindEastern();
+
+    private static TimeZoneInfo FindEastern()
+    {
+        try { return TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time"); }
+        catch (TimeZoneNotFoundException) { return TimeZoneInfo.FindSystemTimeZoneById("America/New_York"); }
+    }
+
+    /// <summary>
+    /// Whether today's regular session is over (Eastern, 16:15 with a little slack for the closing print; weekends count
+    /// as over). Until then a daily bar dated today is a partial bar that would sit in the once-a-day history cache all
+    /// day, so it's left out, and a fetch made before the close is fetched again after it.
+    /// </summary>
+    public static bool SessionOverToday()
+    {
+        var et = TimeZoneInfo.ConvertTime(DateTime.Now, TimeZoneInfo.Local, Eastern);
+        return et.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday || et.TimeOfDay >= new TimeSpan(16, 15, 0)
+               || DateOnly.FromDateTime(et) > DateOnly.FromDateTime(DateTime.Today);
     }
 
     private async Task LoopAsync(CancellationToken ct)
@@ -402,12 +462,14 @@ public sealed class StocksService
     /// <summary>Gets the clock (when stale) and quotes for every held symbol in one batched call, then any missing daily history.</summary>
     public async Task RefreshAsync(bool force = false)
     {
-        if (!Client.HasToken) { Client.Reload(); if (!Client.HasToken) { _problem = Client.Problem; Changed?.Invoke(); return; } }
+        if (!Client.HasToken) { Client.Reload(); if (!Client.HasToken) { lock (_lock) _problem = Client.Problem; Changed?.Invoke(); return; } }
         if (!await _refreshGate.WaitAsync(force ? 15000 : 0)) return;
         try
         {
             _lastAttempt = DateTime.Now;
-            if (_clock is null || _clockAt is null || DateTime.Now - _clockAt > TimeSpan.FromMinutes(5) || NextChangeLocal() is { } n && DateTime.Now >= n)
+            bool clockStale;
+            lock (_lock) clockStale = _clock is null || _clockAt is null || DateTime.Now - _clockAt > TimeSpan.FromMinutes(5);
+            if (clockStale || NextChangeLocal() is { } n && DateTime.Now >= n)
             {
                 var clock = await Client.ClockAsync();
                 lock (_lock) { _clock = clock; _clockAt = DateTime.Now; }
@@ -423,7 +485,7 @@ public sealed class StocksService
                 }
             }
             _lastFailed = false;
-            _problem = null;
+            lock (_lock) _problem = null;
             SaveCache();
             Changed?.Invoke();
             await EnsureDailyHistoryAsync(symbols);
@@ -432,7 +494,7 @@ public sealed class StocksService
         catch (Tradier.TradierException ex)
         {
             _lastFailed = true;
-            _problem = ex.Message;
+            lock (_lock) _problem = ex.Message;
             Changed?.Invoke();
         }
         finally { _refreshGate.Release(); }
@@ -509,6 +571,8 @@ public sealed class StocksService
     {
         public DateOnly Fetched { get; set; }
         public DateOnly Start { get; set; }
+        /// <summary>Fetched after the day's session was over (so today's daily bar, if any, is final).</summary>
+        public bool AfterClose { get; set; }
         public List<Tradier.Bar> Bars { get; set; } = [];
     }
 
@@ -529,15 +593,20 @@ public sealed class StocksService
     }
 
     /// <summary>Bars for symbol/interval from <paramref name="start"/>, from the cache when fetched today and covering
-    /// that start; otherwise fetched (returns null when the cache already had it, so callers know nothing changed).</summary>
+    /// that start; otherwise fetched (returns null when the cache already had it, so callers know nothing changed).
+    /// Before today's session is over (<see cref="SessionOverToday"/>) a daily bar dated today is partial, so it isn't
+    /// stored, and a fetch made then is redone once after the close (weekly / monthly bars cover today's week or month
+    /// and are kept as they come: they're only for the long charts).</summary>
     private async Task<IReadOnlyList<Tradier.Bar>?> LoadHistoryAsync(string symbol, string interval, DateOnly start)
     {
         var key = Key(symbol, interval);
         var today = DateOnly.FromDateTime(DateTime.Today);
+        var over = SessionOverToday();
         lock (_lock)
-            if (_history.TryGetValue(key, out var e) && e.Fetched == today && e.Start <= start) return null;
-        var bars = await Client.HistoryAsync(symbol, interval, start, today);
-        lock (_lock) _history[key] = new HistoryEntry { Fetched = today, Start = start, Bars = bars.ToList() };
+            if (_history.TryGetValue(key, out var e) && e.Fetched == today && e.Start <= start && (e.AfterClose || !over || interval != "daily")) return null;
+        var bars = (await Client.HistoryAsync(symbol, interval, start, today)).ToList();
+        if (interval == "daily" && !over) bars.RemoveAll(b => b.Date >= today);
+        lock (_lock) _history[key] = new HistoryEntry { Fetched = today, Start = start, Bars = bars, AfterClose = over };
         SaveHistory();
         return bars;
     }
@@ -575,7 +644,12 @@ public sealed class StocksService
 
     private IReadOnlyList<Tradier.Bar> CachedBars(string symbol, string interval)
     {
-        lock (_lock) return _history.TryGetValue(Key(symbol, interval), out var e) ? e.Bars : [];
+        IReadOnlyList<Tradier.Bar> bars;
+        lock (_lock) bars = _history.TryGetValue(Key(symbol, interval), out var e) ? e.Bars : [];
+        // A partial "today" bar (from a cache written before this rule) never stands in for a close.
+        if (interval == "daily" && bars.Count > 0 && bars[^1].Date >= DateOnly.FromDateTime(DateTime.Today) && !SessionOverToday())
+            bars = bars.Where(b => b.Date < DateOnly.FromDateTime(DateTime.Today)).ToList();
+        return bars;
     }
 
     /// <summary>Chart points for a holding: "1D" (5-minute time and sales of the latest session), "1M", "1Y" (daily), "5Y" (weekly).</summary>
@@ -600,7 +674,9 @@ public sealed class StocksService
         lock (_lock)
             if (_intraday.TryGetValue(symbol, out var c) && DateTime.Now - c.At < TimeSpan.FromMinutes(2)) return c.Points;
         // The latest session: the clock's date, or the last few days back when today has no trades yet (weekend, holiday, pre-market).
-        var day = _clock is { } clk && DateOnly.TryParse(clk.Date, out var d) ? d : DateOnly.FromDateTime(DateTime.Today);
+        Tradier.MarketClock? clock;
+        lock (_lock) clock = _clock;
+        var day = clock is { } clk && DateOnly.TryParse(clk.Date, out var d) ? d : DateOnly.FromDateTime(DateTime.Today);
         IReadOnlyList<Tradier.TimePoint> points = [];
         for (var back = 0; back < 6 && points.Count == 0; back++)
         {
@@ -620,10 +696,17 @@ public sealed class StocksService
     {
         List<Portfolio> portfolios;
         Dictionary<string, Tradier.Quote> quotes;
+        DateTime? quotesAt, clockAt;
+        Tradier.MarketClock? clock;
+        string? problem;
         lock (_lock)
         {
             portfolios = _portfolios.Select(p => p.Copy()).ToList();
             quotes = new Dictionary<string, Tradier.Quote>(_quotes, StringComparer.OrdinalIgnoreCase);
+            quotesAt = _quotesAt;
+            clock = _clock;
+            clockAt = _clockAt;
+            problem = _problem;
         }
         PriceInput? Price(string s) => quotes.TryGetValue(s, out var q) && q.Last is not null ? new PriceInput(q.Last, q.PrevClose) : null;
         static IEnumerable<HoldingInput> Inputs(Portfolio p) => p.Holdings.Select(h => h.Input());
@@ -631,7 +714,8 @@ public sealed class StocksService
         var monthAgo = DateOnly.FromDateTime(DateTime.Today.AddMonths(-1));
         var today = DateOnly.FromDateTime(DateTime.Today);
         var views = new List<PortfolioView>();
-        var warnings = new List<ConcentrationWarning>();
+        var warnings = new List<ConcentrationWarning>();   // individual stocks over 20%
+        var funds = new List<ConcentrationWarning>();      // diversified funds over 50%: a softer note
         var maturities = new List<Maturity>();
         foreach (var p in portfolios)
         {
@@ -642,16 +726,34 @@ public sealed class StocksService
             var closes = p.Holdings.Where(h => !h.IsManual).Select(h => h.Symbol).Distinct().ToDictionary(
                 s => s, s => (IReadOnlyList<(DateOnly, decimal)>)CachedBars(s, "daily").Where(b => b.Date >= monthAgo).Select(b => (b.Date, b.Close)).ToList());
             var series = StockMath.ValueSeries(Inputs(p), closes).ToList();
-            // Today's live value as the last point when the history stops before today.
-            if (series.Count > 0 && series[^1].Date < today && figures.Priced > 0 && _quotesAt?.Date == DateTime.Today) series.Add((today, figures.Value));
+            // Today's live value as the last point on a weekday with today's quotes: the cached history never holds a
+            // partial "today" bar (see CachedBars), so the last stored close is yesterday's until the session is over.
+            if (series.Count > 0 && series[^1].Date < today && figures.Priced > 0 && quotesAt?.Date == DateTime.Today
+                && today.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday))
+                series.Add((today, figures.Value));
             views.Add(new PortfolioView(p, figures, series, StockMath.Allocate(figures)));
-            warnings.AddRange(StockMath.Concentrated(figures).Select(c => new ConcentrationWarning(p.Name, c.Symbol, c.Weight)));
+            foreach (var c in StockMath.Concentrated(figures, classify: Classifier(p.Holdings, quotes)))
+                (c.Fund ? funds : warnings).Add(new ConcentrationWarning(p.Name, c.Symbol, c.Weight, c.Fund));
         }
         var total = StockMath.Total(portfolios.Select(Inputs), Price);
-        if (portfolios.Count > 1) warnings.AddRange(StockMath.Concentrated(total).Select(c => new ConcentrationWarning(null, c.Symbol, c.Weight)));
+        if (portfolios.Count > 1)
+            foreach (var c in StockMath.Concentrated(total, classify: Classifier(portfolios.SelectMany(p => p.Holdings), quotes)))
+                (c.Fund ? funds : warnings).Add(new ConcentrationWarning(null, c.Symbol, c.Weight, c.Fund));
 
-        return new StocksSnapshot(Client.HasToken, Client.HasToken ? _problem : Client.Problem, _quotesAt, _clock, _clockAt,
+        return new StocksSnapshot(Client.HasToken, Client.HasToken ? problem : Client.Problem, quotesAt, clock, clockAt,
             total, views, StockMath.Movers(total.Holdings, 3, gainers: true), StockMath.Movers(total.Holdings, 3, gainers: false), warnings, quotes,
-            StockMath.Allocate(total), HoldingKinds.Upcoming(maturities, MaturityWindowDays));
+            StockMath.Allocate(total), HoldingKinds.Upcoming(maturities, MaturityWindowDays), funds);
+    }
+
+    /// <summary>Concentration classes from the holdings' kinds, Tradier's quote types and names (see
+    /// <see cref="SectorMap.ConcentrationOf"/>): only individual stocks get the 20% warning.</summary>
+    public static Func<HoldingFigures, ConcentrationClass> Classifier(IEnumerable<Holding> holdings, IReadOnlyDictionary<string, Tradier.Quote> quotes)
+    {
+        var names = holdings.GroupBy(h => h.Symbol, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Name, StringComparer.OrdinalIgnoreCase);
+        return h =>
+        {
+            var q = quotes.GetValueOrDefault(h.Symbol);
+            return SectorMap.ConcentrationOf(h.Symbol, h.Kind, q?.Type, q?.Description is { Length: > 0 } d ? d : names.GetValueOrDefault(h.Symbol));
+        };
     }
 }

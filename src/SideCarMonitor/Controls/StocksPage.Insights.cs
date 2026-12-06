@@ -100,9 +100,9 @@ public sealed partial class StocksPage
         var right = new StackPanel { Spacing = Res<double>("Gap") };
         left.Children.Add(AttributionPanel(v, snap));
         left.Children.Add(ExposurePanel(v.Exposure));
-        left.Children.Add(CalendarPanel(v.Calendar));
+        left.Children.Add(CalendarPanel(v.Calendar, v.Maturities));
         right.Children.Add(PerformancePanel(v.Performance));
-        right.Children.Add(IncomePanel(v.Income));
+        right.Children.Add(IncomePanel(v.Income, v.Maturities));
         right.Children.Add(MonitorInsightPanel(v.Monitor));
         Grid.SetColumn(right, 1);
         cols.Children.Add(left);
@@ -389,16 +389,17 @@ public sealed partial class StocksPage
         }
         if (e.Clusters.Count > 0)
         {
-            p.Children.Add(Label("Moves together (correlated over 6 months)"));
+            // Exposure, not a risk warning: these holdings tend to move together.
+            p.Children.Add(Label("Exposure: holdings that move together (correlated over 6 months)"));
             foreach (var c in e.Clusters.Take(5))
-                p.Children.Add(Text($"{c.Label}: {string.Join(", ", c.Symbols.Take(6))}{(c.Symbols.Count > 6 ? $" +{c.Symbols.Count - 6}" : "")} = {c.Weight:0.0}% (corr {c.Correlation:0.00})", "FontCaption", c.Weight >= 20 ? "TileAmber" : "MutedText"));
+                p.Children.Add(Text($"{c.Label}: {string.Join(", ", c.Symbols.Take(6))}{(c.Symbols.Count > 6 ? $" +{c.Symbols.Count - 6}" : "")} = {c.Weight:0.0}% (corr {c.Correlation:0.00})", "FontCaption", "MutedText"));
         }
         p.Children.Add(Caption($"Cash {PctPlain(e.CashPct)} · Fixed income (CDs, bonds) {PctPlain(e.FixedPct)}" +
                                (e.SectorsKnown < e.Stocks ? $" · sector known for {e.SectorsKnown} of {e.Stocks}" : ""), "MutedText"));
         return Panel(p);
     }
 
-    private UIElement IncomePanel(IncomeView inc)
+    private UIElement IncomePanel(IncomeView inc, MaturitySummary? maturities)
     {
         var p = new StackPanel { Spacing = 6 };
         p.Children.Add(PanelTitle("Income"));
@@ -419,24 +420,32 @@ public sealed partial class StocksPage
         }
         p.Children.Add(stats);
         p.Children.Add(Caption($"Forward annual income {Money(inc.ForwardAnnual)} (dividends at the current rate + CD/bond coupons) · trailing 12 months {Money(inc.Trailing12)}", "MutedText"));
-        var upcoming = inc.Upcoming.Where(i => i.Kind == "dividend").Take(8).ToList();
+        var upcoming = inc.Upcoming.Where(i => i.Kind is "dividend" or "coupon").Take(8).ToList();
         if (upcoming.Count > 0)
         {
             double[] w = [1.4, 1.4, 1.4, 1.6];
             p.Children.Add(Row(w, Head("Pay date", right: false), Head("Holding", right: false), Head("Per share"), Head("Amount")));
             foreach (var i in upcoming)
-                p.Children.Add(Row(w, Cell(i.Date.ToString("ddd MMM d", Us)), Cell(i.Symbol, bold: true), Fig(i.PerShare.ToString("$0.00##", Us)),
+                p.Children.Add(Row(w, Cell(i.Date.ToString("ddd MMM d", Us)), Cell(i.Kind == "coupon" ? $"{i.Name ?? i.Symbol} (coupon)" : i.Symbol, bold: true),
+                    Fig(i.Kind == "coupon" ? i.PerShare.ToString("0.###", Us) + "% of face" : i.PerShare.ToString("$0.00##", Us)),
                     Fig(Money(i.Amount) + (i.Estimated ? " est." : ""), brush: i.Estimated ? Res<Brush>("MutedText") : null)));
         }
-        if (inc.MaturingNext90 > 0) p.Children.Add(Text($"⏳ {Money(inc.MaturingNext90)} of CD/bond principal matures in the next 90 days.", "FontCaption", "TileAmber"));
-        p.Children.Add(Caption($"Dividend history for {inc.Covered} of {inc.Stocks} securities (Tradier fundamentals). est. = projected from the payment pattern.", "MutedText"));
+        if (maturities is not null) p.Children.Add(MaturitiesLine(maturities));
+        else if (inc.MaturingNext90 > 0) p.Children.Add(Text($"⏳ {Money(inc.MaturingNext90)} of CD/bond principal matures in the next 90 days.", "FontCaption", "TileAmber"));
+        p.Children.Add(Caption($"Dividend history for {inc.Covered} of {inc.Stocks} securities (Tradier fundamentals). est. = projected from the payment pattern; CD/bond coupons are estimated semiannually to maturity; special dividends don't count toward the forward rate.", "MutedText"));
         return Panel(p);
     }
 
-    private UIElement CalendarPanel(IReadOnlyList<CalendarItem> items)
+    private UIElement CalendarPanel(IReadOnlyList<CalendarItem> items, MaturitySummary? maturities = null)
     {
         var p = new StackPanel { Spacing = 4 };
         p.Children.Add(PanelTitle("Calendar"));
+        // CD / bond maturities as one line that expands, instead of one calendar entry per CD.
+        if (maturities is not null)
+        {
+            p.Children.Add(MaturitiesLine(maturities));
+            items = items.Where(i => i.Kind != "maturity").ToList();
+        }
         if (items.Count == 0) { p.Children.Add(Caption("Nothing in the next 30 days.", "MutedText")); return Panel(p); }
         // Holidays, earnings and maturities first; estimated ex-dates fill the rest.
         var shown = items.Where(i => i.Kind != "exdiv" || !i.Text.EndsWith("(est.)", StringComparison.Ordinal)).Take(14).ToList();
@@ -552,6 +561,7 @@ public sealed partial class StocksPage
     {
         var p = new StackPanel { Spacing = 6 };
         p.Children.Add(PanelTitle("CD & bond ladder"));
+        if (a.Maturities is { } ms) p.Children.Add(MaturitiesLine(ms));
         var max = a.Ladder.Max(r => r.Face);
         double[] w = [1.3, 4, 1.6, 1.0];
         p.Children.Add(Row(w, Head("Matures", right: false), Head("", right: false), Head("Face"), Head("Avg rate")));
@@ -568,6 +578,47 @@ public sealed partial class StocksPage
                 p.Children.Add(Caption($"    {h.Name ?? h.Symbol} · {(h.Maturity is { } m ? m.ToString("MMM d, yyyy", Us) : "")} · {(h.Rate is { } rt ? rt.ToString("0.00", Us) + "%" : "rate --")} · {Money(h.Face)} face", "MutedText"));
         }
         return Panel(p);
+    }
+
+    // Whether the maturities line is expanded (for this session; every copy of the line follows it).
+    private bool _maturitiesOpen;
+
+    /// <summary>
+    /// Upcoming CD / bond maturities as one tappable line ("⏳ CD/bond maturities: $25K next 7 days · $32K in 8–30 days ·
+    /// $40K later") that expands in place to each window and its CDs (name, maturity date, rate, face). Per-holding
+    /// amounts: never masked.
+    /// </summary>
+    private UIElement MaturitiesLine(MaturitySummary m)
+    {
+        var matured = m.Buckets.Any(b => b.Key == "matured");
+        var details = new StackPanel { Spacing = 2, Visibility = _maturitiesOpen ? Visibility.Visible : Visibility.Collapsed, Margin = new Thickness(Font("FontCaption"), 0, 0, 0) };
+        foreach (var b in m.Buckets)
+        {
+            details.Children.Add(Text($"{char.ToUpper(b.Label[0], Us)}{b.Label[1..]} · {Money(b.Face)}", "FontCaption", b.Key == "matured" ? "TileAmber" : "AccentText", bold: true));
+            foreach (var h in b.Items)
+                details.Children.Add(Caption($"   {h.Name ?? h.Symbol} · {(h.Maturity is { } d ? d.ToString("MMM d, yyyy", Us) : "")} · {(h.Rate is { } r ? r.ToString("0.00", Us) + "%" : "rate --")} · {Money(h.Face)} face", "MutedText"));
+        }
+        var text = new TextBlock
+        {
+            Text = $"{(_maturitiesOpen ? "▾" : "▸")} ⏳ CD/bond maturities: {m.Line}", FontSize = Font("FontCaption"), TextWrapping = TextWrapping.Wrap,
+            Foreground = Res<Brush>(matured ? "TileAmber" : "AccentText"),
+        };
+        var head = new Button
+        {
+            Content = text, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0), Padding = new Thickness(0),
+            MinHeight = Res<double>("TouchTarget"), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(head, "CD and bond maturities: " + m.Line + (_maturitiesOpen ? ". Tap to collapse" : ". Tap to expand"));
+        head.Click += (_, _) =>
+        {
+            _maturitiesOpen = !_maturitiesOpen;
+            details.Visibility = _maturitiesOpen ? Visibility.Visible : Visibility.Collapsed;
+            text.Text = $"{(_maturitiesOpen ? "▾" : "▸")} ⏳ CD/bond maturities: {m.Line}";
+        };
+        var wrap = new StackPanel { Spacing = 2 };
+        wrap.Children.Add(head);
+        wrap.Children.Add(details);
+        return wrap;
     }
 
     /// <summary>A 52-week range bar with the current price marker.</summary>
@@ -651,8 +702,10 @@ public sealed partial class StocksPage
     /// A price chart drawn to its real width (redrawn on resize): the line, a dashed previous-close line (1D), a dotted
     /// cost-basis line for your position, the price scale, and tap / drag to read a point (time and price).
     /// </summary>
+    /// <param name="touched">Told true when a finger / pen / mouse goes down on the chart (and on each read), false when
+    /// it lifts or the pointer is lost, so the page can hold its periodic redraw while the chart is in use.</param>
     private static FrameworkElement InteractiveChart(IReadOnlyList<(DateTime Time, decimal Price)> points, double height, Brush stroke,
-        decimal? prevClose, decimal? cost, string timeFormat)
+        decimal? prevClose, decimal? cost, string timeFormat, Action<bool>? touched = null)
     {
         var values = points.Select(p => p.Price).ToList();
         var lo = values.Min();
@@ -704,8 +757,16 @@ public sealed partial class StocksPage
                            (cost is { } cc && cc > 0 ? $" · {Pct(StockMath.PercentChange(cc, values[i]))} vs your cost" : "");
         }
         canvas.SizeChanged += (_, _) => Draw();
-        canvas.PointerPressed += (_, e) => Read(e.GetCurrentPoint(canvas).Position);
-        canvas.PointerMoved += (_, e) => { if (e.Pointer.IsInContact || e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse) Read(e.GetCurrentPoint(canvas).Position); };
+        canvas.PointerPressed += (_, e) => { canvas.CapturePointer(e.Pointer); touched?.Invoke(true); Read(e.GetCurrentPoint(canvas).Position); };
+        canvas.PointerMoved += (_, e) =>
+        {
+            if (!e.Pointer.IsInContact && e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse) return;
+            touched?.Invoke(e.Pointer.IsInContact);
+            Read(e.GetCurrentPoint(canvas).Position);
+        };
+        canvas.PointerReleased += (_, e) => { canvas.ReleasePointerCapture(e.Pointer); touched?.Invoke(false); };
+        canvas.PointerCaptureLost += (_, _) => touched?.Invoke(false);
+        canvas.PointerCanceled += (_, _) => touched?.Invoke(false);
         var chart = new Grid { ColumnSpacing = 8, RowSpacing = 4 };
         chart.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         chart.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

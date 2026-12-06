@@ -1,6 +1,8 @@
 package app.sidecarmonitor.data
 
 import kotlinx.serialization.Serializable
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 
 // Stocks, as served by the kiosk's gateway (Services/Gateway.Stocks.cs). The Tradier token never leaves the kiosk:
 // the phone only sees market data and your own portfolios. All figures are worked out on the kiosk (StockMath).
@@ -32,9 +34,23 @@ data class StAllocation(val cashPct: Double? = null, val fixedPct: Double? = nul
 @Serializable
 data class StMaturity(val symbol: String = "", val name: String? = null, val date: String = "", val days: Int = 0, val value: Double? = null, val note: String? = null)
 
+/** One CD / bond in a maturity bucket (per-holding amounts: never masked). */
+@Serializable
+data class StMaturityItem(val symbol: String = "", val name: String? = null, val maturity: String? = null, val rate: Double? = null, val face: Double = 0.0)
+
+/** A maturity bucket: key matured | 7d | 30d | 90d | later. */
+@Serializable
+data class StMaturityBucket(val key: String = "", val label: String = "", val face: Double = 0.0, val items: List<StMaturityItem> = emptyList())
+
+/** CD / bond maturities collapsed into one line ("$25K next 7 days · …") with the buckets behind it. */
+@Serializable
+data class StMaturitySummary(val line: String = "", val face: Double = 0.0, val buckets: List<StMaturityBucket> = emptyList())
+
 @Serializable
 data class StInsights(val up: List<StMover> = emptyList(), val down: List<StMover> = emptyList(), val concentration: List<StConcentration> = emptyList(),
                       val allocation: StAllocation? = null, val maturities: List<StMaturity> = emptyList(),
+                      // Diversified funds over 50% (a note, not a warning) and the collapsed maturities; null / empty from an older kiosk.
+                      val largeFunds: List<StConcentration> = emptyList(), val maturitySummary: StMaturitySummary? = null,
                       // The portfolio-manager view (kiosk Services/StocksInsights.cs); all null from an older kiosk.
                       val story: StStory? = null, val market: StMarketStrip? = null, val attribution: List<StAttribution>? = null,
                       val exposure: StExposure? = null, val income: StIncome? = null, val calendar: List<StCalendarItem>? = null,
@@ -132,6 +148,7 @@ data class StAccountInsights(
     val assetClasses: List<StWeight> = emptyList(), val sectors: List<StWeight> = emptyList(), val income: StAccountIncome? = null,
     val performance: StPerfRow? = null, val spy: StPerfRow? = null, val ladder: List<StLadderRung> = emptyList(),
     val todayPct: Double? = null, val spyPct: Double? = null, val beta: Double? = null, val volatility: Double? = null,
+    val maturities: StMaturitySummary? = null,
 )
 
 /** Key stats for a holding page (/api/stocks/stats). */
@@ -186,7 +203,7 @@ data class StPortfolio(
     val market: StMarket? = null, val value: Double = 0.0, val dayChange: Double = 0.0, val dayChangePct: Double? = null,
     val cost: Double? = null, val gain: Double? = null, val gainPct: Double? = null, val sparkline: List<Double?> = emptyList(),
     val concentration: List<StConcentration> = emptyList(), val holdings: List<StHolding> = emptyList(), val allocation: StAllocation? = null,
-    val insights: StAccountInsights? = null,
+    val insights: StAccountInsights? = null, val largeFunds: List<StConcentration> = emptyList(),
 )
 
 @Serializable
@@ -234,6 +251,29 @@ data class StPicture(val attachment: String = "", val picture: Int = 0, val read
 data class StReview(val ok: Boolean = false, val error: String? = null, val format: String = "", val warnings: List<String> = emptyList(),
                     val checked: Boolean = false, val rows: List<StReviewRow> = emptyList(), val pictures: List<StPicture>? = null,
                     @kotlinx.serialization.Transient val offline: Boolean = false)
+
+/** A holding of the target portfolio that a replace-mode import leaves out ("Not in this import — remove?"). */
+@Serializable
+data class StMissing(val symbol: String = "", val name: String? = null, val kind: String = "stock", val shares: Double = 0.0, val value: Double? = null)
+
+@Serializable
+data class StMissingReply(val ok: Boolean = false, val missing: List<StMissing> = emptyList())
+
+private val missingJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+/**
+ * Before a replace-mode save: the portfolio's holdings this import leaves out (`POST /api/stocks/portfolios/{id}/import/missing`
+ * with the rows as for holdings/bulk). Live only, never the outbox; null when it can't be asked (offline, an older kiosk).
+ */
+suspend fun SideCarClient.stocksImportMissing(portfolioId: String, rows: List<kotlinx.serialization.json.JsonObject>): List<StMissing>? =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            val body = kotlinx.serialization.json.buildJsonObject { put("rows", kotlinx.serialization.json.JsonArray(rows)) }.toString()
+            val path = "/api/stocks/portfolios/" + java.net.URLEncoder.encode(portfolioId, "UTF-8") + "/import/missing"
+            val (code, text) = live("POST", path, body.toRequestBody("application/json".toMediaType()))
+            if (code !in 200..299) null else missingJson.decodeFromString<StMissingReply>(text).takeIf { it.ok }?.missing
+        }.getOrNull()
+    }
 
 /** A monitored symbol's position file (no dollar amounts are ever in it) and the monitor's recent runs on it. */
 @Serializable
@@ -298,6 +338,18 @@ object StockFormat {
     }
 
     fun money(v: Double?): String = if (v == null) "--" else "$" + String.format(us, "%,.2f", v)
+
+    /** A CD / bond price, already % of par: "99.85% of par". */
+    fun par(pct: Double?): String = if (pct == null) "--" else String.format(us, "%.2f%% of par", pct)
+
+    /** A CD / bond average cost: stored per $1 of face, shown as % of par ("99.50% of par"). */
+    fun parCost(perDollar: Double?): String = par(perDollar?.let { it * 100 })
+
+    /** A unit price for a holding of this kind: % of par for CDs / bonds, dollars otherwise. */
+    fun unitPrice(kind: String, v: Double?): String = if (kind == "fixed") par(v) else money(v)
+
+    /** An average cost for a holding of this kind: % of par for CDs / bonds (cost is per $1 of face), dollars otherwise. */
+    fun unitCost(kind: String, v: Double?): String = if (kind == "fixed") parCost(v) else money(v)
 
     /** "$12.3K", "$1.24M" for tiles. */
     fun short(v: Double?): String = when {

@@ -52,7 +52,11 @@ public sealed class Tradier
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
     private readonly Queue<DateTime> _sent = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private string? _token;
+    // The token and the base address change together on Reload (another thread may be sending): one immutable pair.
+    // Requests use absolute URIs, so a reload after the first request (HttpClient.BaseAddress can't change then) works.
+    private volatile Session? _session;
+    private sealed record Session(string Token, Uri Base);
+    private string? _token => _session?.Token;
 
     public bool HasToken => _token is not null;
     public bool Sandbox { get; private set; }
@@ -67,17 +71,16 @@ public sealed class Tradier
     {
         try
         {
-            if (!File.Exists(TokenPath)) { _token = null; Problem = "Add your Tradier token to %APPDATA%\\SideCarMonitor\\tradier-token.txt"; return; }
+            if (!File.Exists(TokenPath)) { _session = null; Problem = "Add your Tradier token to %APPDATA%\\SideCarMonitor\\tradier-token.txt"; return; }
             var lines = File.ReadAllLines(TokenPath).Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
-            if (lines.Count == 0) { _token = null; Problem = "tradier-token.txt is empty: put your Tradier token on line 1"; return; }
-            _token = lines[0];
+            if (lines.Count == 0) { _session = null; Problem = "tradier-token.txt is empty: put your Tradier token on line 1"; return; }
             Sandbox = lines.Count > 1 && lines[1].Equals("sandbox", StringComparison.OrdinalIgnoreCase);
-            _http.BaseAddress = new Uri(Sandbox ? "https://sandbox.tradier.com/v1/" : "https://api.tradier.com/v1/");
+            _session = new Session(lines[0], new Uri(Sandbox ? "https://sandbox.tradier.com/v1/" : "https://api.tradier.com/v1/"));
             Problem = null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _token = null;
+            _session = null;
             Problem = "Couldn't read tradier-token.txt";
         }
     }
@@ -249,17 +252,31 @@ public sealed class Tradier
 
     private async Task<JsonNode?> GetAsync(string path, string query, CancellationToken ct)
     {
+        try { return await SendOnceAsync(path, query, ct); }
+        catch (TradierException ex) when (ex.Status == HttpStatusCode.Unauthorized && _session is { } used)
+        {
+            // The token may have been replaced in the file since it was read: read it again and, when it changed, try
+            // once more with the new one (the allowlist check runs again inside).
+            Reload();
+            if (_session is not { } fresh || fresh.Token == used.Token) throw;
+            return await SendOnceAsync(path, query, ct);
+        }
+    }
+
+    private async Task<JsonNode?> SendOnceAsync(string path, string query, CancellationToken ct)
+    {
         // The allowlist is checked first, every time, before anything is sent.
         if (!TradierPolicy.IsAllowed(HttpMethod.Get.Method, path))
         {
             SystemEvents.Report("Stocks: refused a Tradier call", $"Not a market-data read: {path}", alert: true, dedupe: ReportEvery);
             throw new TradierException("That Tradier call isn't allowed (market data only).");
         }
-        if (_token is null) throw new TradierException(Problem ?? "No Tradier token");
+        if (_session is not { } session) throw new TradierException(Problem ?? "No Tradier token");
 
         await ThrottleAsync(ct);
-        using var req = new HttpRequestMessage(HttpMethod.Get, query.Length > 0 ? $"{path}?{query}" : path);
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
+        // Relative to the session's base: "markets/quotes" → …/v1/markets/quotes, a rooted "/beta/…" → https://host/beta/….
+        using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(session.Base, query.Length > 0 ? $"{path}?{query}" : path));
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.Token);
         req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         HttpResponseMessage res;
         try { res = await _http.SendAsync(req, ct); }
