@@ -59,6 +59,7 @@ public sealed partial class MainWindow
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_switcherButton, "Switch tiles");
         ToolTipService.SetToolTip(_switcherButton, "Tiles");
         _switcherButton.Click += (_, _) => OpenSwitcher();
+        Assistant.TilesRequested += OpenSwitcher; // the chat panel covers the button, so its header has a Tiles button
 
         _switcherTiles = new Grid { ColumnSpacing = Res<double>("Gap"), RowSpacing = Res<double>("Gap") };
         for (var c = 0; c < 6; c++) _switcherTiles.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });

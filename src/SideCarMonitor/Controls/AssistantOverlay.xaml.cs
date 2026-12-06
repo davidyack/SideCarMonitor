@@ -89,6 +89,9 @@ public sealed partial class AssistantOverlay : UserControl
     /// <summary>Optional context for the agent, e.g. which task you're looking at (so "it" resolves).</summary>
     public Func<string?>? ContextProvider { get; set; }
 
+    /// <summary>The header's Tiles button: the chat closes and the window opens its tile switcher.</summary>
+    public event Action? TilesRequested;
+
     /// <summary>Wires up the agent and speech services. Call once from the window.</summary>
     public void Initialize(AgentHost? agent, VoiceService? voice, string? notConfiguredReason)
     {
@@ -181,6 +184,12 @@ public sealed partial class AssistantOverlay : UserControl
     }
 
     private void Close_Click(object sender, RoutedEventArgs e) => ClosePanel();
+
+    private void Tiles_Click(object sender, RoutedEventArgs e)
+    {
+        ClosePanel();
+        TilesRequested?.Invoke();
+    }
     private void Backdrop_Tapped(object sender, TappedRoutedEventArgs e) => ClosePanel();
 
     // ---- Talk / type / stop ---------------------------------------------------------
