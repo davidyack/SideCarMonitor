@@ -78,8 +78,8 @@ fun IdeasList(vm: AppViewModel, showFilters: Boolean = false) {
 
     LazyColumn(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (showFilters) item {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("all" to "All", "pmcollab" to "PMCollab", "wild" to "Wild ideas").forEach { (k, label) ->
+            Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("all" to "All", "pmcollab" to "PMCollab", "revenue" to "Revenue", "wild" to "Wild ideas").forEach { (k, label) ->
                     Text(label, Modifier.background(if (filter == k) SideCarColors.Cobalt else SideCarColors.Panel).clickable { filter = k }
                         .padding(horizontal = 12.dp, vertical = 9.dp), fontSize = 14.sp)
                 }
@@ -134,7 +134,9 @@ private fun IdeaCard(vm: AppViewModel, idea: IdeaInfo, rank: Int, canSend: Boole
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(buildAnnotatedString {
-            withStyle(SpanStyle(color = if (idea.pmcollab) Color(0xFF6CB4FF) else SideCarColors.Amber)) {
+            val revenue = idea.revenue || idea.kind == "pmcollab-revenue"
+            // Revenue plays get their own green accent (PMCollab ideas blue, wild ideas amber).
+            withStyle(SpanStyle(color = if (revenue) Color(0xFF7FD45B) else if (idea.pmcollab) Color(0xFF6CB4FF) else SideCarColors.Amber)) {
                 append((if (rank > 0) "#$rank  " else "") + "${idea.kindLabel}  ·  score ${idea.score}" +
                     (if (idea.effort.isNotBlank()) "  ·  effort ${idea.effort}" else "") +
                     "  ·  ${idea.sources} voice${if (idea.sources == 1) "" else "s"}" + (if (idea.bothFeeds) " (LinkedIn + X)" else "") +
@@ -152,9 +154,12 @@ private fun IdeaCard(vm: AppViewModel, idea: IdeaInfo, rank: Int, canSend: Boole
             if (text.isBlank()) return
             Text(buildAnnotatedString { withStyle(SpanStyle(color = SideCarColors.Muted)) { append("$label: ") }; append(text) }, fontSize = 13.sp)
         }
-        Line(if (idea.pmcollab) "The pain" else "Why now", idea.why)
+        Line(idea.whyLabel.ifBlank { if (idea.pmcollab) "The pain" else "Why now" }, idea.why)
         Line("Who'd pay", idea.whoPays)
         Line("Smallest version", idea.smallest)
+        Line("Makes money", idea.revenueModel)
+        Line("First revenue", idea.firstRevenue)
+        Line("Human effort", idea.humanEffort)
         Line("What changed", idea.lastChange)
         Line("Research", idea.research)
 

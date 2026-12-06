@@ -472,7 +472,7 @@ internal sealed class IdeasList(Desk desk, string? source)
             if (!_built)
             {
                 _built = true;
-                var names = new[] { ("all", "All"), ("pmcollab", "PMCollab"), ("wild", "Wild ideas"), ("deferred", "Deferred"), ("sent", "Sent") };
+                var names = new[] { ("all", "All"), ("pmcollab", "PMCollab"), ("revenue", "Revenue"), ("wild", "Wild ideas"), ("deferred", "Deferred"), ("sent", "Sent") };
                 _root.Children.Add(Tabs(names.Select(n => n.Item2), "All", label =>
                 {
                     _filter = names.First(n => n.Item2 == label).Item1;
@@ -533,7 +533,13 @@ internal sealed class IdeasList(Desk desk, string? source)
                    + (Str(i, "status") == "todo" ? "  ·  on your to-do list" : Str(i, "status") == "new" ? "  ·  new" : "")
                    + (deferred && When(i, "deferredAt") is { } da ? $"  ·  deferred {da:MMM d} at {Int(i, "deferScore")}" : "");
         var metaText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
-        metaText.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = meta, Foreground = Res(pm ? "AccentText" : "WarnBrush") });
+        var revenue = Flag(i, "revenue") || Str(i, "kind") == "pmcollab-revenue";
+        metaText.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
+        {
+            Text = meta,
+            // Revenue plays get their own green accent (PMCollab ideas blue, wild ideas amber).
+            Foreground = revenue ? new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x3F, 0xA8, 0x4A)) : Res(pm ? "AccentText" : "WarnBrush"),
+        });
         var trend = Int(i, "trend");
         if (trend != 0)
             metaText.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
@@ -554,9 +560,12 @@ internal sealed class IdeasList(Desk desk, string? source)
             t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = text });
             panel.Children.Add(t);
         }
-        Labeled(pm ? "The pain" : "Why now", Str(i, "why"));
+        Labeled(Str(i, "whyLabel") ?? (pm ? "The pain" : "Why now"), Str(i, "why"));
         Labeled("Who'd pay", Str(i, "whoPays"));
         Labeled("Smallest version", Str(i, "smallest"));
+        Labeled("Makes money", Str(i, "revenueModel"));
+        Labeled("First revenue", Str(i, "firstRevenue"));
+        Labeled("Human effort", Str(i, "humanEffort"));
         Labeled("What changed", Str(i, "lastChange"));
         Labeled("Research", Str(i, "research"));
         var history = Arr(i, "history").ToList();

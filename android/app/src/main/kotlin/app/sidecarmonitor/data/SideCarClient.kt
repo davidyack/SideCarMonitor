@@ -175,6 +175,9 @@ data class IdeaInfo(
     val matured: String? = null,
     /** Sent to PMCollab (off the main list, in filter=sent), when, and the questions asked about it (Ask), oldest first. */
     val sent: Boolean = false, val sentAt: String? = null, val qa: List<IdeaQa> = emptyList(),
+    /** Revenue plays (kind pmcollab-revenue): how it makes money, time to first revenue, human effort; what "why" means. */
+    val revenue: Boolean = false, val revenueModel: String = "", val firstRevenue: String = "", val humanEffort: String = "",
+    val whyLabel: String = "",
 )
 
 @Serializable

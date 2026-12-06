@@ -474,7 +474,7 @@ public sealed class Gateway : IAsyncDisposable
                 }),
             });
         });
-        // Idea radar: ranked PMCollab opportunities and wild ideas (filter all | pmcollab | wild | deferred | sent), with every
+        // Idea radar: ranked PMCollab opportunities and wild ideas (filter all | pmcollab | revenue | wild | deferred | sent), with every
         // source post, the score history and trend, the Q&A (Ask), and Make to-do / Not useful / Defer / Undefer / Send to
         // PMCollab. Sent ideas are only in filter=sent.
         app.MapGet("/api/ideas", (string? filter) =>
@@ -487,6 +487,7 @@ public sealed class Gateway : IAsyncDisposable
                 ideas = r.Ranked(filter ?? "all").Take(60).Select(i => new
                 {
                     i.Id, i.Kind, i.KindLabel, i.Title, i.Pitch, i.Why, i.WhoPays, i.Smallest, i.Effort, i.Score, i.Status, pmcollab = i.IsPmCollab,
+                    revenue = i.IsRevenue, i.RevenueModel, i.FirstRevenue, i.HumanEffort, whyLabel = i.WhyLabel,
                     signal = i.SignalId, sent = i.IsSent, sentAt = i.SignalAt,
                     qa = i.Qa.Select(q => new { at = q.At, question = q.Question, answer = q.Answer }),
                     sources = i.Authors, bothFeeds = i.BothFeeds, rank = Math.Round(i.Rank, 1),

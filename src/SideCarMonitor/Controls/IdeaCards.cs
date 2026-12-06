@@ -27,6 +27,10 @@ public static class IdeaCards
     /// <summary>"Sent ... to your PMCollab Brain" after a send (the card leaves the list), shown for a couple of minutes.</summary>
     private static (string Text, DateTime At)? _sentNote;
 
+    /// <summary>Accent for revenue plays (PMCollab ideas are blue, wild ideas amber).</summary>
+    private static SolidColorBrush? _revenueBrush;
+    private static SolidColorBrush RevenueBrush => _revenueBrush ??= new(Windows.UI.Color.FromArgb(0xFF, 0x7F, 0xD4, 0x5B));
+
     public static int Count(IdeaRadar? radar) => radar?.Ranked().Count(i => i.Status == "new") ?? 0;
 
     public static void Render(StackPanel panel, IdeaRadar? radar, Action rerender)
@@ -83,7 +87,7 @@ public static class IdeaCards
             Text = (rank > 0 ? $"#{rank}  " : "") + $"{idea.KindLabel}  ·  score {idea.Score}" + (idea.Effort.Length > 0 ? $"  ·  effort {idea.Effort}" : "") +
                    $"  ·  {idea.Authors} voice{(idea.Authors == 1 ? "" : "s")}" + (idea.BothFeeds ? " (LinkedIn + X)" : "") +
                    (idea.Status == "todo" ? "  ·  on your to-do list" : "") + (deferred ? $"  ·  deferred {idea.DeferredAt:MMM d} at {idea.DeferScore}" : ""),
-            Foreground = Res<Brush>(idea.IsPmCollab ? "AccentText" : "TileAmber"),
+            Foreground = idea.IsRevenue ? RevenueBrush : Res<Brush>(idea.IsPmCollab ? "AccentText" : "TileAmber"),
         });
         if (idea.Trend != 0)
             meta.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
@@ -104,9 +108,12 @@ public static class IdeaCards
             t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = text });
             body.Children.Add(t);
         }
-        Line(idea.IsPmCollab ? "The pain" : "Why now", idea.Why);
+        Line(idea.WhyLabel, idea.Why);
         Line("Who'd pay", idea.WhoPays);
         Line("Smallest version", idea.Smallest);
+        Line("Makes money", idea.RevenueModel);
+        Line("First revenue", idea.FirstRevenue);
+        Line("Human effort", idea.HumanEffort);
         Line("What changed", idea.LastChange);
         Line("Research", idea.LastResearch);
 
