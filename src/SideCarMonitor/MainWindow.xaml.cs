@@ -2155,6 +2155,8 @@ public sealed partial class MainWindow : Window
             _gateway.MeetingPrep = _meetingPrep;
             _gateway.Ideas = _ideas;
             _gateway.WorkStream = _workStream;
+            _gateway.Stocks = _stocks;
+            _gateway.StocksVision = () => _vision;
             _gateway.Mail = _mail;
             _gateway.Cameras = Cameras;
             // Without the assistant, Share still saves to-dos and notes.

@@ -842,6 +842,7 @@ public sealed partial class Gateway : IAsyncDisposable
         MapShare(app);
         MapChats(app);
         MapWorkStream(app);
+        MapStocks(app);
         // What the phone's home tiles show: unread signal and the newest one per feed, and the house at a glance.
         app.MapGet("/api/summary", async () =>
         {
@@ -869,6 +870,7 @@ public sealed partial class Gateway : IAsyncDisposable
                 house,
                 weatherNext = WeatherNext?.Invoke(),
                 workstream = WorkStreamSummary(),
+                stocks = StocksSummary(),
             });
         });
         // A chat message the phone queued while it couldn't reach the kiosk: one user turn, the reply returned.

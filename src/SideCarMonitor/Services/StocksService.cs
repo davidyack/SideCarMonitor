@@ -105,13 +105,34 @@ public sealed class StocksService
 
     public Portfolio? Find(string id) { lock (_lock) return _portfolios.FirstOrDefault(p => p.Id == id)?.Copy(); }
 
-    public Portfolio AddPortfolio(string name)
+    /// <summary>A portfolio id: "pf_" and 6-32 lower-case letters or digits (devices may make their own so an offline
+    /// "new portfolio + its holdings" can queue in their outbox).</summary>
+    public static bool IsValidPortfolioId(string? id) =>
+        id is { Length: >= 9 and <= 35 } && id.StartsWith("pf_", StringComparison.Ordinal) && id[3..].All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9');
+
+    /// <param name="id">The id to use (a device's own); the same id again returns the existing portfolio unchanged.</param>
+    public Portfolio AddPortfolio(string name, string? id = null)
     {
-        var p = new Portfolio { Id = "pf_" + Guid.NewGuid().ToString("N")[..10], Name = CleanName(name), Created = DateTime.Now };
-        lock (_lock) { _portfolios.Add(p); SavePortfolios(); }
+        Portfolio p;
+        lock (_lock)
+        {
+            if (id is not null && _portfolios.FirstOrDefault(x => x.Id == id) is { } existing) return existing.Copy();
+            p = new Portfolio { Id = IsValidPortfolioId(id) ? id! : "pf_" + Guid.NewGuid().ToString("N")[..10], Name = CleanName(name), Created = DateTime.Now };
+            _portfolios.Add(p);
+            SavePortfolios();
+        }
         Changed?.Invoke();
         return p.Copy();
     }
+
+    /// <summary>What the screenshot importer asks <see cref="Vision"/> (kiosk page and gateway use the same words).</summary>
+    public const string ScreenshotPrompt =
+        "This is a screenshot of a brokerage account's holdings or positions. Extract every position and reply with strict JSON only: " +
+        "an array of objects {\"symbol\": string, \"shares\": number, \"costBasisPerShare\": number or null, \"totalCost\": number or null}. " +
+        "Use the ticker symbol exactly as shown (not the company name). shares is the quantity held (can be fractional). " +
+        "costBasisPerShare is the average cost per share if it is shown, totalCost the total cost basis if it is shown; otherwise null. " +
+        "Never work out cost from the price, market value or gain. Leave out totals rows and pending activity; include cash or money-market " +
+        "rows only if they have a ticker. If no holdings are visible, reply []. Reply with the JSON array and nothing else.";
 
     public void RenamePortfolio(string id, string name) => Edit(id, p => p.Name = CleanName(name));
 

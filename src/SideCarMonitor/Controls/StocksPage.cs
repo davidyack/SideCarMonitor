@@ -787,14 +787,6 @@ public sealed partial class StocksPage : UserControl
         StartReview(target, result.Rows, $"{file.Name} ({result.Format})", result.Warnings);
     }
 
-    private const string ScreenshotPrompt =
-        "This is a screenshot of a brokerage account's holdings or positions. Extract every position and reply with strict JSON only: " +
-        "an array of objects {\"symbol\": string, \"shares\": number, \"costBasisPerShare\": number or null, \"totalCost\": number or null}. " +
-        "Use the ticker symbol exactly as shown (not the company name). shares is the quantity held (can be fractional). " +
-        "costBasisPerShare is the average cost per share if it is shown, totalCost the total cost basis if it is shown; otherwise null. " +
-        "Never work out cost from the price, market value or gain. Leave out totals rows and pending activity; include cash or money-market " +
-        "rows only if they have a ticker. If no holdings are visible, reply []. Reply with the JSON array and nothing else.";
-
     private async Task ImportScreenshotAsync(string? target, bool paste)
     {
         if (_vision() is not { } vision) { _note = "Reading screenshots needs the assistant set up (assistant.foundryProject in settings)."; Render(top: true); return; }
@@ -840,7 +832,7 @@ public sealed partial class StocksPage : UserControl
         _note = "Reading the screenshot…";
         Render(top: true);
         string reply;
-        try { reply = await Task.Run(() => vision.PromptAsync(jpeg, "image/jpeg", ScreenshotPrompt)); }
+        try { reply = await Task.Run(() => vision.PromptAsync(jpeg, "image/jpeg", StocksService.ScreenshotPrompt)); }
         catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or TaskCanceledException or Azure.Identity.AuthenticationFailedException)
         {
             _busy = false;
