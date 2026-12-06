@@ -163,11 +163,20 @@ data class IdeaInfo(
     val id: String = "", val kind: String = "", val kindLabel: String = "", val title: String = "", val pitch: String = "", val why: String = "",
     val whoPays: String = "", val smallest: String = "", val effort: String = "", val score: Int = 0, val status: String = "",
     val pmcollab: Boolean = false, val sources: Int = 0, val evidence: List<IdeaEvidence> = emptyList(), val signal: String? = null,
+    /** Score change over the last 7 days, the latest re-scoring line and research note, and recent score history. */
+    val trend: Int = 0, val lastChange: String = "", val research: String = "", val history: List<IdeaScore> = emptyList(),
+    val bothFeeds: Boolean = false, val evidenceCount: Int = 0,
+    val deferred: Boolean = false, val deferredAt: String? = null, val deferScore: Int = 0,
+    /** "Matured since you deferred it: ..." when it came back on its own (shown for two weeks). */
+    val matured: String? = null,
 )
 
 @Serializable
+data class IdeaScore(val at: String = "", val score: Int = 0, val reason: String = "")
+
+@Serializable
 data class IdeasInfo(val available: Boolean = false, val busy: Boolean = false, val lastResult: String = "", val ideas: List<IdeaInfo> = emptyList(),
-                     val pmcollab: Boolean = false)
+                     val pmcollab: Boolean = false, val deferredCount: Int = 0)
 
 @Serializable
 data class MailItem(val id: String = "", val from: String = "", val subject: String = "", val received: String = "", val folder: String = "",

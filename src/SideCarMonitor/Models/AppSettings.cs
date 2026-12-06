@@ -80,6 +80,9 @@ public sealed class AssistantSettings
     /// <summary>Whether meeting prep may web-search outside people and companies in the meeting (sends their names to Bing).</summary>
     public bool MeetingPrepWebSearch { get; set; } = true;
 
+    /// <summary>Whether the idea radar's maturing pass may use research tools (web_search, later Context.dev) to check ideas.</summary>
+    public bool IdeaResearch { get; set; } = true;
+
     /// <summary>Seconds of silence after you stop talking before listening ends (pauses shorter than this are kept).</summary>
     public double EndSilenceSeconds { get; set; } = 2.5;
 

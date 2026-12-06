@@ -364,30 +364,40 @@ public sealed class Gateway : IAsyncDisposable
                 }),
             });
         });
-        // Idea radar: ranked PMCollab opportunities and wild ideas, with Make to-do / Not useful.
+        // Idea radar: ranked PMCollab opportunities and wild ideas (filter all | pmcollab | wild | deferred), with every
+        // source post, the score history and trend, and Make to-do / Not useful / Defer / Undefer / Send to PMCollab.
         app.MapGet("/api/ideas", (string? filter) =>
         {
             if (Ideas is not { } r) return Results.Json(new { available = false });
             return Results.Json(new
             {
                 available = true, busy = r.Busy, lastRun = r.Data.LastRun, lastResult = r.Data.LastResult, pmcollab = r.PmCollab is not null,
+                deferredCount = r.DeferredCount,
                 ideas = r.Ranked(filter ?? "all").Take(60).Select(i => new
                 {
                     i.Id, i.Kind, i.KindLabel, i.Title, i.Pitch, i.Why, i.WhoPays, i.Smallest, i.Effort, i.Score, i.Status, pmcollab = i.IsPmCollab,
                     signal = i.SignalId,
-                    sources = i.Evidence.Select(e => e.Author).Distinct().Count(),
-                    evidence = i.Evidence.Take(4).Select(e => new { e.Source, e.Author, e.Quote, e.Link, at = e.At }),
+                    sources = i.Authors, bothFeeds = i.BothFeeds, rank = Math.Round(i.Rank, 1),
+                    trend = i.Trend, lastChange = i.LastChange, research = i.LastResearch,
+                    history = i.History.TakeLast(6).Select(h => new { at = h.At, score = h.Score, reason = h.Reason }),
+                    deferred = i.Status == "deferred", deferredAt = i.DeferredAt, deferScore = i.DeferScore,
+                    matured = i.RecentlyMatured ? i.MaturedNote : null,
+                    evidenceCount = i.Evidence.Count,
+                    evidence = i.Evidence.OrderByDescending(e => e.At).Select(e => new { e.Source, e.Author, e.Quote, e.Link, at = e.At }),
                 }),
             });
         });
         app.MapPost("/api/ideas/{id}/action", async (string id, JsonObject b) =>
         {
             if (Ideas is not { } r) return Results.NotFound();
-            if (b["action"]?.GetValue<string>() == "dismiss") { r.Dismiss(id); return Results.Ok(new { ok = true }); }
-            if (b["action"]?.GetValue<string>() == "pmcollab")
+            switch (b["action"]?.GetValue<string>())
             {
-                var sent = await r.SendToPmCollabAsync(id);
-                return sent is null ? Results.Ok(new { ok = true }) : Results.Json(new { error = sent }, statusCode: 400);
+                case "dismiss": r.Dismiss(id); return Results.Ok(new { ok = true });
+                case "defer": r.Defer(id); return Results.Ok(new { ok = true });
+                case "undefer": r.Undefer(id); return Results.Ok(new { ok = true });
+                case "pmcollab":
+                    var sent = await r.SendToPmCollabAsync(id);
+                    return sent is null ? Results.Ok(new { ok = true }) : Results.Json(new { error = sent }, statusCode: 400);
             }
             var error = r.MakeTask(id);
             return error is null ? Results.Ok(new { ok = true }) : Results.Json(new { error }, statusCode: 400);

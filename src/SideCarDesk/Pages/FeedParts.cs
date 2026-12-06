@@ -472,7 +472,7 @@ internal sealed class IdeasList(Desk desk, string? source)
             if (!_built)
             {
                 _built = true;
-                var names = new[] { ("all", "All"), ("pmcollab", "PMCollab"), ("wild", "Wild ideas") };
+                var names = new[] { ("all", "All"), ("pmcollab", "PMCollab"), ("wild", "Wild ideas"), ("deferred", "Deferred") };
                 _root.Children.Add(Tabs(names.Select(n => n.Item2), "All", label =>
                 {
                     _filter = names.First(n => n.Item2 == label).Item1;
@@ -503,6 +503,10 @@ internal sealed class IdeasList(Desk desk, string? source)
         if (!Flag(info, "available")) { _list.Children.Add(Muted("The idea radar isn't set up on the kiosk (add pmcollab-profile.md).")); return; }
         _list.Children.Add(Muted(Flag(info, "busy") ? "Reading your feeds for ideas…" : Str(info, "lastResult") ?? ""));
         var ideas = Arr(info, "ideas").Where(i => source is null || Arr(i, "evidence").Any(e => (Str(e, "source") == "x") == (source == "x"))).ToList();
+        if (_filter == "deferred")
+            _list.Children.Add(Muted("Deferred ideas keep gathering evidence and being re-scored; they come back on their own once they've substantially improved (score up 15, or 3 new voices)."));
+        else if (Int(info, "deferredCount") is var dc and > 0)
+            _list.Children.Add(Muted($"{dc} deferred idea{(dc == 1 ? "" : "s")} still maturing (Deferred tab)."));
         if (ideas.Count == 0) _list.Children.Add(Muted("No ideas here yet."));
         var canSend = Flag(info, "pmcollab");
         var n = 0;
@@ -514,11 +518,24 @@ internal sealed class IdeasList(Desk desk, string? source)
         var id = Str(i, "id") ?? "";
         var pm = Flag(i, "pmcollab");
         var panel = new StackPanel { Spacing = 4 };
-        var meta = $"#{rank}  {Str(i, "kindLabel")}  ·  score {Str(i, "score") ?? Dbl(i, "score").ToString("0.#")}"
+        var deferred = Flag(i, "deferred");
+        var meta = $"#{rank}  {Str(i, "kindLabel")}  ·  score {Int(i, "score")}"
                    + (Str(i, "effort") is { Length: > 0 } effort ? $"  ·  effort {effort}" : "")
-                   + $"  ·  {Int(i, "sources")} source{(Int(i, "sources") == 1 ? "" : "s")}"
-                   + (Str(i, "status") == "todo" ? "  ·  on your to-do list" : Str(i, "status") == "new" ? "  ·  new" : "");
-        panel.Children.Add(new TextBlock { Text = meta, FontSize = 12, Foreground = Res(pm ? "AccentText" : "WarnBrush") });
+                   + $"  ·  {Int(i, "sources")} voice{(Int(i, "sources") == 1 ? "" : "s")}" + (Flag(i, "bothFeeds") ? " (LinkedIn + X)" : "")
+                   + (Str(i, "status") == "todo" ? "  ·  on your to-do list" : Str(i, "status") == "new" ? "  ·  new" : "")
+                   + (deferred && When(i, "deferredAt") is { } da ? $"  ·  deferred {da:MMM d} at {Int(i, "deferScore")}" : "");
+        var metaText = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        metaText.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = meta, Foreground = Res(pm ? "AccentText" : "WarnBrush") });
+        var trend = Int(i, "trend");
+        if (trend != 0)
+            metaText.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
+            {
+                Text = $"   {(trend > 0 ? "↑" : "↓")}{Math.Abs(trend)} this week", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = Res(trend > 0 ? "OkBrush" : "AlertBrush"),
+            });
+        panel.Children.Add(metaText);
+        if (Str(i, "matured") is { Length: > 0 } matured)
+            panel.Children.Add(new TextBlock { Text = "✨ " + matured, FontSize = 13, Foreground = Res("OkBrush"), TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(Heading(Str(i, "title") ?? "", 18));
         if (Str(i, "pitch") is { Length: > 0 } pitch) panel.Children.Add(Body(pitch));
         void Labeled(string label, string? text)
@@ -532,16 +549,33 @@ internal sealed class IdeasList(Desk desk, string? source)
         Labeled(pm ? "The pain" : "Why now", Str(i, "why"));
         Labeled("Who'd pay", Str(i, "whoPays"));
         Labeled("Smallest version", Str(i, "smallest"));
-        foreach (var e in Arr(i, "evidence").Take(4))
+        Labeled("What changed", Str(i, "lastChange"));
+        Labeled("Research", Str(i, "research"));
+        var history = Arr(i, "history").ToList();
+        if (history.Count > 1)
+            Labeled("Score history", string.Join("  →  ", history.Select(h => $"{When(h, "at"):MMM d} {Int(h, "score")}")));
+
+        // Source posts: every post backing the idea, newest first.
+        var posts = Arr(i, "evidence").ToList();
+        if (posts.Count > 0)
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            row.Children.Add(new TextBlock
+            var list = new StackPanel { Spacing = 6 };
+            foreach (var e in posts)
             {
-                Text = $"“{Str(e, "quote")}” — {Str(e, "author")} ({(Str(e, "source") == "x" ? "X" : "LinkedIn")})",
-                FontSize = 12, Foreground = Res("MutedText"), TextWrapping = TextWrapping.Wrap, MaxWidth = 900,
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                row.Children.Add(new TextBlock
+                {
+                    Text = $"“{Str(e, "quote")}” — {Str(e, "author")} ({(Str(e, "source") == "x" ? "X" : "LinkedIn")}{(When(e, "at") is { } at ? $", {at:MMM d}" : "")})",
+                    FontSize = 12, Foreground = Res("MutedText"), TextWrapping = TextWrapping.Wrap, MaxWidth = 900, IsTextSelectionEnabled = true,
+                });
+                if (Str(e, "link") is { Length: > 0 } link) row.Children.Add(Link("Open post", link));
+                list.Children.Add(row);
+            }
+            panel.Children.Add(new Expander
+            {
+                Header = $"Source posts ({posts.Count})", Content = list, HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left, IsExpanded = posts.Count <= 3,
             });
-            if (Str(e, "link") is { Length: > 0 } link) row.Children.Add(Link("Post", link));
-            panel.Children.Add(row);
         }
         switch (Str(i, "signal"))
         {
@@ -556,6 +590,17 @@ internal sealed class IdeasList(Desk desk, string? source)
             {
                 if ((await desk.Send($"/api/ideas/{id}/action", new JsonObject { ["action"] = "todo" }, "Make to-do", "Added to your to-dos.")).Accepted) await LoadAsync();
             }, glyph: "", background: "TileEmerald"));
+        if (deferred)
+            actions.Add(Btn("Undo defer", async () =>
+            {
+                if ((await desk.Send($"/api/ideas/{id}/action", new JsonObject { ["action"] = "undefer" }, "Undo defer", "Back on your list.")).Accepted) await LoadAsync();
+            }, background: "TileMauve"));
+        else
+            actions.Add(Btn("Defer", async () =>
+            {
+                if ((await desk.Send($"/api/ideas/{id}/action", new JsonObject { ["action"] = "defer" }, "Defer",
+                        "Deferred: it keeps maturing and comes back once it's substantially better.")).Accepted) await LoadAsync();
+            }, background: "TileMauve"));
         actions.Add(Btn("Not useful", async () =>
         {
             if ((await desk.Send($"/api/ideas/{id}/action", new JsonObject { ["action"] = "dismiss" }, "Not useful")).Accepted) await LoadAsync();
@@ -568,8 +613,6 @@ internal sealed class IdeasList(Desk desk, string? source)
                 await desk.Send($"/api/ideas/{id}/action", new JsonObject { ["action"] = "pmcollab" }, "Send to PMCollab", "Sent to your PMCollab Brain.", queue: false);
                 await LoadAsync();
             }, glyph: "", background: "TileCobalt"));
-        if (Arr(i, "evidence").Select(e => Str(e, "link")).FirstOrDefault(l => !string.IsNullOrEmpty(l)) is { } src)
-            actions.Add(Btn("Source", () => Desk.OpenUrl(src), glyph: ""));
         panel.Children.Add(Actions(actions.ToArray()));
         return Card(panel);
     }

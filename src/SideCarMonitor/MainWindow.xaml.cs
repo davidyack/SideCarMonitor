@@ -1390,6 +1390,7 @@ public sealed partial class MainWindow : Window
             _ideas = new IdeaRadar(_agent, File.ReadAllText(profilePath))
             {
                 Tasks = _taskService, PmCollab = pmc.SignedIn ? pmc : null, UseContextDev = _contextDev is { Enabled: true },
+                Research = a.IdeaResearch,
             };
             _ideas.Changed += () => DispatcherQueue.TryEnqueue(() =>
             {
