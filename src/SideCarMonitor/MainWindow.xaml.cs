@@ -1370,7 +1370,7 @@ public sealed partial class MainWindow : Window
         if (_agent is not null && File.Exists(profilePath))
         {
             var pmc = new PmCollabMcp(a.PmCollabMcp);
-            _ideas = new IdeaRadar(_agent, File.ReadAllText(profilePath)) { Tasks = _taskService, PmCollab = pmc.SignedIn ? pmc : null };
+            _ideas = new IdeaRadar(_agent, File.ReadAllText(profilePath)) { Tasks = _taskService, PmCollab = pmc.SignedIn ? pmc : null, Research = a.IdeaResearch };
             _ideas.Changed += () => DispatcherQueue.TryEnqueue(() =>
             {
                 UpdateIdeasTile();
