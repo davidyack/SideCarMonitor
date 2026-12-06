@@ -1,0 +1,55 @@
+using SideCarMonitor.Models;
+using SideCarMonitor.Services;
+
+namespace SideCarMonitor;
+
+/// <summary>
+/// Position monitoring (Services/PositionMonitor.cs): holdings with Monitor on are watched with wake-ups relative to
+/// each stock's own behaviour, SEC filings and key dates; results go to Workstream. Also the agent's stock and filing
+/// tools (Services/StockTools.cs), which work whether or not the monitor runs.
+/// </summary>
+public sealed partial class MainWindow
+{
+    private PositionFileStore? _positionFiles;
+    private SecEdgar? _sec;
+    private StockTools? _stockTools;
+    private PositionMonitor? _positionMonitor;
+
+    private void StartPositionMonitor()
+    {
+        if (_stocks is not { } stocks) return;
+        _positionFiles = new PositionFileStore(_settings.Stocks.MonitorSensitivity);
+        _sec = new SecEdgar();
+        _stockTools = new StockTools(stocks, _sec, _positionFiles);
+        _positionFiles.Changed += _ => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (StocksView.Visibility == Microsoft.UI.Xaml.Visibility.Visible) StocksView.Refresh();
+        });
+        if (_agent is not null)
+        {
+            _positionMonitor = new PositionMonitor(stocks, _agent, _positionFiles, _sec, _settings.Stocks)
+            {
+                WorkStream = () => _workStream,
+                AddActivity = (what, detail) => DispatcherQueue.TryEnqueue(() =>
+                    AddFeedEvent(MotionEvent.House("sidecar", "Position monitor", what, "", DateTime.Now, detail, alert: true))),
+            };
+            if (_scheduled is { } s)
+            {
+                s.IsMonitored = stocks.IsMonitored;
+                s.MonitorFollowUpDue = _positionMonitor.FollowUpDue;
+            }
+            if (_settings.Stocks.MonitorEnabled) _positionMonitor.Start();
+        }
+        StocksView.PositionFiles = _positionFiles;
+        if (_gateway is not null) { _gateway.PositionFiles = _positionFiles; _gateway.Monitor = _positionMonitor; }
+    }
+
+    /// <summary>The agent's stocks_* / sec_* / position_file_* tools (called on the UI thread; the work runs off it).</summary>
+    private Task<object?> StockToolAsync(AgentHost.ToolCall call)
+    {
+        if (_stockTools is not { } tools)
+            return Task.FromResult<object?>(new { error = "Stocks aren't available on the kiosk (stocks.enabled is off)." });
+        var userText = _agent?.TurnText(call.Turn); // read on the UI thread
+        return Task.Run(() => tools.HandleAsync(call, userText));
+    }
+}

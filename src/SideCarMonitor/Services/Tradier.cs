@@ -172,6 +172,59 @@ public sealed class Tradier
         return exact.Concat(bySymbol).Concat(byName).Where(s => s.Symbol.All(IsSymbolChar)).DistinctBy(s => s.Symbol).Take(max).ToList();
     }
 
+    // ---- For the position monitor (market data only: calendar, options chains, fundamentals) ----
+
+    /// <summary>Market days of one month: date → "open" / "closed" (holidays and weekends closed).</summary>
+    public async Task<IReadOnlyDictionary<DateOnly, string>> CalendarAsync(int year, int month, CancellationToken ct = default)
+    {
+        var json = await GetAsync("markets/calendar", $"month={month:00}&year={year}", ct);
+        var days = new Dictionary<DateOnly, string>();
+        foreach (var d in Items(json?["calendar"]?["days"]?["day"]))
+            if (DateOnly.TryParseExact(Str(d?["date"]), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+                days[date] = Str(d?["status"]);
+        return days;
+    }
+
+    /// <summary>Option expiration dates for a symbol, soonest first.</summary>
+    public async Task<IReadOnlyList<DateOnly>> OptionExpirationsAsync(string symbol, CancellationToken ct = default)
+    {
+        var sym = CheckSymbol(symbol);
+        var json = await GetAsync("markets/options/expirations", $"symbol={Uri.EscapeDataString(sym)}&includeAllRoots=true", ct);
+        var node = json?["expirations"]?["date"];
+        IEnumerable<JsonNode?> items = node is JsonArray a ? a : node is JsonValue ? [node] : [];
+        return items
+            .Select(n => DateOnly.TryParseExact(Str(n), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : (DateOnly?)null)
+            .OfType<DateOnly>().Order().ToList();
+    }
+
+    /// <summary>One expiration's option chain (no greeks): type, strike, volume, open interest, last.</summary>
+    public async Task<IReadOnlyList<OptionContract>> OptionChainAsync(string symbol, DateOnly expiration, CancellationToken ct = default)
+    {
+        var sym = CheckSymbol(symbol);
+        var json = await GetAsync("markets/options/chains", $"symbol={Uri.EscapeDataString(sym)}&expiration={expiration:yyyy-MM-dd}&greeks=false", ct);
+        var list = new List<OptionContract>();
+        foreach (var o in Items(json?["options"]?["option"]))
+        {
+            if (Num(o?["strike"]) is not { } strike) continue;
+            var type = Str(o?["option_type"]);
+            if (type is not ("call" or "put")) continue;
+            list.Add(new OptionContract(type, strike, expiration, Long(o?["volume"]) ?? 0, Long(o?["open_interest"]) ?? 0, Num(o?["last"])));
+        }
+        return list;
+    }
+
+    /// <summary>The fundamentals kinds the monitor reads (Tradier's beta fundamentals API).</summary>
+    public static readonly string[] FundamentalKinds = ["company", "calendars", "dividends", "ratios", "statistics", "corporate_actions"];
+
+    /// <summary>One kind of fundamentals for a symbol, as Tradier sends it (a JSON array of result sets).</summary>
+    public async Task<JsonNode?> FundamentalsAsync(string kind, string symbol, CancellationToken ct = default)
+    {
+        if (!FundamentalKinds.Contains(kind)) throw new ArgumentException("Unknown fundamentals kind");
+        var sym = CheckSymbol(symbol);
+        // The beta API lives beside /v1/ (https://api.tradier.com/beta/...): a rooted path, still checked by TradierPolicy.
+        return await GetAsync($"/beta/markets/fundamentals/{kind}", $"symbols={Uri.EscapeDataString(sym)}", ct);
+    }
+
     private static List<Security> Securities(JsonNode? json) =>
         Items(json?["securities"]?["security"])
             .Select(s => new Security(Str(s?["symbol"]), Str(s?["description"]), Str(s?["type"]), Str(s?["exchange"])))

@@ -1617,6 +1617,7 @@ public sealed partial class MainWindow : Window
                 ? Task.FromResult<object?>(new { error = "The decision model isn't set up (assistant.decisionDeployment)." })
                 : Task.Run<object?>(() => _decide.HandleAsync(call.Args as System.Text.Json.Nodes.JsonObject)),
             "context_tools" or "context_call" => ContextDevAsync(call),
+            _ when StockTools.Handles(call.Name) => StockToolAsync(call),
             "schedule_task" or "list_scheduled" or "cancel_scheduled" =>
                 Task.FromResult<object?>(_scheduled?.Handle(call, _agent?.TurnText(call.Turn)) ?? new { error = "Scheduled jobs aren't available." }),
             _ when call.Name.StartsWith("reminder_") => Task.FromResult<object?>(_reminders?.Handle(call, _agent?.TurnText(call.Turn)) ?? new { error = "Reminders aren't available." }),
@@ -2199,6 +2200,8 @@ public sealed partial class MainWindow : Window
             _gateway.WorkStream = _workStream;
             _gateway.Stocks = _stocks;
             _gateway.StocksVision = () => _vision;
+            _gateway.PositionFiles = _positionFiles;
+            _gateway.Monitor = _positionMonitor;
             _gateway.Mail = _mail;
             _gateway.Cameras = Cameras;
             // Without the assistant, Share still saves to-dos and notes.

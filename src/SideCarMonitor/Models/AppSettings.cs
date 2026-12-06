@@ -163,6 +163,21 @@ public sealed class StocksSettings
     public int RefreshSeconds { get; set; } = 60;
     /// <summary>A day move this big (percent) will be called out (used from milestone 2).</summary>
     public double BigMovePercent { get; set; } = 5;
+
+    // ---- Position monitoring (Services/PositionMonitor.cs): holdings with Monitor on ----
+    /// <summary>Watch monitored holdings (wake-ups, daily sweep, weekly reviews, SEC filings).</summary>
+    public bool MonitorEnabled { get; set; } = true;
+    /// <summary>One overall budget of monitor agent turns a day (no per-position caps); when it runs out, non-urgent
+    /// work waits for tomorrow and a Workstream note says so.</summary>
+    public int MonitorDailyTurns { get; set; } = 40;
+    /// <summary>The daily light sweep (one turn over every monitored name) on trading days, Eastern time, after the close.</summary>
+    public string MonitorSweepTime { get; set; } = "16:45";
+    /// <summary>Days the weekly per-position reviews are spread over (the portfolio note runs on the last one).</summary>
+    public string MonitorWeeklyDays { get; set; } = "mon,tue,wed,thu,fri";
+    /// <summary>When the weekly reviews start on their day, Eastern time.</summary>
+    public string MonitorWeeklyTime { get; set; } = "17:30";
+    /// <summary>Starting sensitivity for a new position file (1 = wake on ~2σ moves; the agent tunes it per name).</summary>
+    public double MonitorSensitivity { get; set; } = 1.0;
 }
 
 /// <summary>The master copy of the notes the desk and phone apps sync with (see NoteStore).</summary>

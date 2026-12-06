@@ -23,7 +23,15 @@
     // (line 1 the token, optional line 2 "live" (default) or "sandbox"). Portfolios: portfolios.json in the same folder.
     "enabled": true,
     "refreshSeconds": 60,          // while the market is open; 5 min pre/post, 15 min closed
-    "bigMovePercent": 5            // used from milestone 2 (alerts)
+    "bigMovePercent": 5,           // used from milestone 2 (alerts)
+    // Position monitoring (holdings with Monitor on): wake-ups relative to each stock's own volatility and volume,
+    // SEC filings, earnings / ex-dividend dates, CD maturities; results go to Workstream. No fixed % thresholds.
+    "monitorEnabled": true,
+    "monitorDailyTurns": 40,       // one overall budget of monitor agent turns a day; a Workstream note when it runs out
+    "monitorSweepTime": "16:45",   // daily light sweep on trading days, Eastern time
+    "monitorWeeklyDays": "mon,tue,wed,thu,fri", // weekly reviews spread over these days; portfolio note on the last
+    "monitorWeeklyTime": "17:30",  // Eastern time
+    "monitorSensitivity": 1.0      // starting sensitivity for new position files (the agent tunes it per name)
   },
   "maxEvents": 200,
   "assistant": {

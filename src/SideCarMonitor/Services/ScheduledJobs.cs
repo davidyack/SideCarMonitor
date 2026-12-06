@@ -47,6 +47,11 @@ public sealed class ScheduledJobs
     /// <summary>Jobs changed (any thread).</summary>
     public event Action? Changed;
 
+    /// <summary>Whether a symbol has Monitor on (the position monitor may book follow-ups only for those).</summary>
+    public Func<string, bool>? IsMonitored { get; set; }
+    /// <summary>A monitor follow-up came due: hand it to the position monitor (it runs it within its daily budget).</summary>
+    public Action<ScheduledJob>? MonitorFollowUpDue { get; set; }
+
     public ScheduledJobs(AgentHost agent)
     {
         _agent = agent;
@@ -97,7 +102,10 @@ public sealed class ScheduledJobs
         }
     }
 
-    public int ActiveCount { get { lock (_lock) return _all.Count(j => j.Active); } }
+    /// <summary>The user's active jobs (the position monitor's follow-ups don't count against the cap).</summary>
+    public int ActiveCount { get { lock (_lock) return _all.Count(j => j.Active && !j.IsMonitorFollowUp); } }
+
+    private int ActiveMonitorFor(string symbol) { lock (_lock) return _all.Count(j => j.Active && j.IsMonitorFollowUp && j.Symbol == symbol); }
 
     public ScheduledJob? Find(string id) { lock (_lock) return _all.FirstOrDefault(j => j.Id == id); }
 
@@ -137,6 +145,10 @@ public sealed class ScheduledJobs
         {
             case "schedule_task":
             {
+                // The one exception for background turns: the position monitor booking a one-time follow-up check for
+                // a monitored symbol, delivered back into the monitor (and counted against its daily budget), never a general job.
+                if (background && call.Turn.StartsWith(PositionMonitor.TurnPrefix, StringComparison.Ordinal))
+                    return MonitorFollowUp(call, S, now, nowText);
                 if (background)
                 {
                     SystemEvents.Report("Refused to schedule a job", "only the user can schedule work, not a background task", alert: true, dedupe: TimeSpan.FromMinutes(30));
@@ -187,6 +199,12 @@ public sealed class ScheduledJobs
                 };
             case "cancel_scheduled":
             {
+                // The position monitor may cancel its own follow-ups, nothing else.
+                if (background && call.Turn.StartsWith(PositionMonitor.TurnPrefix, StringComparison.Ordinal) && Find(S("id") ?? "") is { IsMonitorFollowUp: true } own)
+                {
+                    var err = Cancel(own.Id, "position monitor");
+                    return err is null ? new { cancelled = true, id = own.Id, title = own.Title } : new { error = err };
+                }
                 if (background)
                 {
                     SystemEvents.Report("Refused to cancel a scheduled job", "only the user can cancel scheduled work", alert: true, dedupe: TimeSpan.FromMinutes(30));
@@ -200,6 +218,41 @@ public sealed class ScheduledJobs
             default:
                 return new { error = $"Unknown scheduling tool '{call.Name}'." };
         }
+    }
+
+    private object MonitorFollowUp(AgentHost.ToolCall call, Func<string, string?> S, DateTime now, string nowText)
+    {
+        var symbol = StockMath.NormalizeSymbol(S("symbol"));
+        var instructions = S("instructions");
+        if (instructions is null) return new { error = "What should the follow-up check? Pass instructions." };
+        if (instructions.Length > 2000) instructions = instructions[..2000];
+        var whenText = S("when") ?? "";
+        if (!DateTime.TryParse(whenText, CultureInfo.CurrentCulture, DateTimeStyles.AssumeLocal | DateTimeStyles.AllowWhiteSpaces, out var when))
+            return new { error = $"Couldn't read the time '{whenText}'. Use local time like 2026-12-13 15:00.", now = nowText };
+        when = DateTime.SpecifyKind(when, DateTimeKind.Unspecified);
+        var repeat = ScheduledJobRules.NormalizeRepeat(S("repeat")) ?? "x";
+        var monitored = symbol.Length > 0 && IsMonitored?.Invoke(symbol) == true;
+        if (ScheduledJobRules.CheckMonitorFollowUp(when, repeat, monitored, ActiveMonitorFor(symbol), now) is { } problem)
+        {
+            SystemEvents.Report("Refused a monitor follow-up", problem, dedupe: TimeSpan.FromMinutes(30));
+            return new { error = problem, now = nowText };
+        }
+        if (when < now) when = now;
+        var title = S("title") is { } t ? ScheduledJobRules.Short(t, 120) : $"{symbol}: " + ScheduledJobRules.Short(instructions.Split('\n')[0], 80);
+        var job = new ScheduledJob
+        {
+            Id = ScheduledJobRules.NewId(), Title = title, Created = now, CreatedTurn = call.Turn, CreatedDevice = "position monitor",
+            When = when, Repeat = "", Instructions = instructions, OriginalRequest = $"Position monitor follow-up for {symbol}",
+            Deliver = "workstream", NextRun = when, Kind = "monitor", Symbol = symbol,
+        };
+        lock (_lock) _all.Add(job);
+        Save();
+        Log(job.Id, "scheduled");
+        return new
+        {
+            scheduled = true, id = job.Id, symbol, title = job.Title, firstRun = when.ToString("dddd MMM d, h:mm tt", CultureInfo.CurrentCulture),
+            note = "Booked as a position-monitor follow-up: it comes back to you as a monitor check for this symbol (within the daily budget).",
+        };
     }
 
     /// <summary>kiosk, phone or desk (chat socket), phone (queued /api/ask), from the turn id the kiosk gave it.</summary>
@@ -235,6 +288,23 @@ public sealed class ScheduledJobs
                         job.LastResult = $"Missed the run due {due:ddd MMM d h:mm tt}: the kiosk was off";
                 }
                 Save();
+                if (job.IsMonitorFollowUp)
+                {
+                    // Not an agent turn here: the position monitor queues it (budget, priorities) and runs it itself.
+                    lock (_lock)
+                    {
+                        job.LastRun = DateTime.Now;
+                        job.Runs++;
+                        job.LastStatus = timing == ScheduledJobRules.Timing.Missed ? "late" : "ok";
+                        job.LastResult = "Handed to the position monitor";
+                        job.LastDeliveredTo = "monitor";
+                        if (job.Status == "missed") job.Status = "done";
+                    }
+                    Save();
+                    Log(job.Id, "monitor");
+                    MonitorFollowUpDue?.Invoke(job);
+                    continue;
+                }
                 if (timing == ScheduledJobRules.Timing.Missed)
                 {
                     Log(job.Id, "missed");
@@ -375,7 +445,7 @@ public sealed class ScheduledJobs
         ["instructions"] = j.Instructions, ["originalRequest"] = j.OriginalRequest,
         ["lastRun"] = j.LastRun?.ToString("o"), ["lastRunText"] = j.LastRun?.ToString("ddd MMM d, h:mm tt", CultureInfo.CurrentCulture),
         ["lastStatus"] = j.LastStatus, ["lastResult"] = j.LastResult, ["lastBody"] = j.LastBody, ["lastDeliveredTo"] = j.LastDeliveredTo,
-        ["lastRunId"] = j.LastRunId, ["runs"] = j.Runs,
+        ["lastRunId"] = j.LastRunId, ["runs"] = j.Runs, ["kind"] = j.Kind, ["symbol"] = j.Symbol.Length > 0 ? j.Symbol : null,
     };
 
     // ---- Log: time, id, ok/error only ----

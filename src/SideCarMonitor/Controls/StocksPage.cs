@@ -46,6 +46,8 @@ public sealed partial class StocksPage : UserControl
     private bool _reviewReplace = true;    // re-import into an existing portfolio updates holdings instead of adding
 
     private StocksService? _svc;
+    /// <summary>Position files for monitored holdings (set by the kiosk once stocks start).</summary>
+    public PositionFileStore? PositionFiles { get; set; }
     private Func<Vision?> _vision = () => null;
     private Func<nint> _hwnd = () => 0;
 
@@ -498,7 +500,7 @@ public sealed partial class StocksPage : UserControl
             if (manual) q = null;
             var cells = new[]
             {
-                manual ? KindTitle(stored!) : h.Symbol, UnitPriceText(stored, h.Price), manual ? "–" : h.DayChangePercent is { } d ? $"{Arrow(d)} {Pct(d)}" : "--",
+                (manual ? KindTitle(stored!) : h.Symbol) + (stored?.Monitored == true ? " ◉" : ""), UnitPriceText(stored, h.Price), manual ? "–" : h.DayChangePercent is { } d ? $"{Arrow(d)} {Pct(d)}" : "--",
                 h.Value is { } val ? Acct(val) : "--", h.Gain is { } gn ? Acct(gn, signed: true) : "--", h.Weight is { } w ? $"{w:0.0}%" : "--",
             };
             var name = manual ? ManualLine(stored!) : q?.Description ?? (q is null && snap.HasToken && snap.AsOf is not null ? "No quote for this symbol" : "");
@@ -770,6 +772,83 @@ public sealed partial class StocksPage : UserControl
         }));
         posPanel.Children.Add(buttons);
         _body.Children.Add(Panel(posPanel));
+        _body.Children.Add(MonitorPanel(v.Portfolio, stored));
+    }
+
+    // ---- Position monitoring: the Monitor switch and the position file ----------------------------
+
+    /// <summary>The Monitor switch for a stock or CD / bond, and (when on) the position file with "Add a note".</summary>
+    private UIElement MonitorPanel(StocksService.Portfolio p, StocksService.Holding stored)
+    {
+        var panel = new StackPanel { Spacing = 8 };
+        var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        head.Children.Add(Text("Monitor", "FontBody", "MutedText", bold: true));
+        var on = stored.Monitored;
+        head.Children.Add(Btn(on ? "" : "", on ? "On: watching this position" : "Off", on ? "TileEmerald" : "PanelBorder", () =>
+        {
+            var why = _svc!.SetMonitor(p.Id, stored.Symbol, !on);
+            _note = why ?? (!on ? $"Monitoring {stored.Symbol}: SideCar will write its position file and tell you in Workstream when something matters." : $"Stopped monitoring {stored.Symbol}.");
+            Render(top: false);
+        }));
+        panel.Children.Add(head);
+        if (!on)
+        {
+            panel.Children.Add(Caption(stored.KindOrStock == HoldingKinds.Fixed
+                ? "Turn on for maturity reminders and a place in the weekly portfolio note."
+                : "Turn on and SideCar watches it like a portfolio manager: unusual moves for this stock, filings, earnings and key dates, with advice in Workstream only when it matters.", "MutedText"));
+            return Panel(panel);
+        }
+        var file = PositionFiles?.Get(stored.Symbol);
+        if (file is null || file.IsEmpty)
+            panel.Children.Add(Caption(stored.KindOrStock == HoldingKinds.Fixed ? "Watching the maturity date." : "The position file is being written (the monitor's next turn).", "MutedText"));
+        if (file is not null)
+        {
+            void Section(string title, string text)
+            {
+                if (text.Length == 0) return;
+                panel.Children.Add(Label(title));
+                panel.Children.Add(new TextBlock { Text = text, FontSize = Font("FontCaption"), TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) });
+            }
+            if (file.UserNotes.Count > 0)
+            {
+                panel.Children.Add(Label("Your notes (the monitor follows these)"));
+                foreach (var n in file.UserNotes.AsEnumerable().Reverse().Take(6))
+                    panel.Children.Add(Text($"{n.At.ToString("MMM d", Us)}: {n.Text}", "FontCaption", "TileAmber"));
+            }
+            Section("Thesis", file.Thesis);
+            Section("What matters", file.WhatMatters);
+            Section("What would change the view", file.WhatWouldChange);
+            Section("Key dates", string.Join("\n", file.KeyDates.Select(d => d.Date.Length > 0 ? $"{d.Date}: {d.What}" : d.What)));
+            Section("Levels", file.Levels);
+            Section("Sensitivity", $"{file.Sensitivity:0.##}" + (file.SensitivityWhy.Length > 0 ? $" · {file.SensitivityWhy}" : ""));
+            Section("Next check", file.NextCheck);
+            if (file.LastReviewed is { } lr) panel.Children.Add(Caption($"Last reviewed {lr.ToString("ddd MMM d, h:mm tt", Us)}" + (file.Reviewed.Length > 0 ? $": {file.Reviewed}" : ""), "MutedText"));
+            if (file.Log.Count > 0)
+            {
+                panel.Children.Add(Label("Recent looks"));
+                foreach (var l in file.Log.AsEnumerable().Reverse().Take(5))
+                    panel.Children.Add(Caption($"{l.At.ToString("MMM d h:mm tt", Us)} · {l.Reason}{(l.Published is "none" or "" ? "" : " · sent " + l.Published)}: {l.Summary}", "MutedText"));
+            }
+        }
+        // The user's correction: kept, shown first and always respected by the monitor.
+        var box = Box("Add a note for the monitor, e.g. I hold it for the dividend", "");
+        box.AcceptsReturn = false;
+        box.TextWrapping = TextWrapping.Wrap;
+        var row = new Grid { ColumnSpacing = 8 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.Children.Add(box);
+        var save = Btn("", "Save note", "TileCobalt", () =>
+        {
+            if (box.Text.Trim().Length == 0 || PositionFiles is null) return;
+            PositionFiles.Edit(stored.Symbol, f => SideCarTasks.PositionFiles.AddUserNote(f, box.Text, "kiosk", DateTime.Now));
+            _note = "Note saved: the monitor will follow it.";
+            Render(top: false);
+        });
+        Grid.SetColumn(save, 1);
+        row.Children.Add(save);
+        panel.Children.Add(row);
+        return Panel(panel);
     }
 
     private async Task LoadChartAsync(string symbol, string range, Grid host, decimal? prevClose)
@@ -874,6 +953,7 @@ public sealed partial class StocksPage : UserControl
         }));
         panel.Children.Add(buttons);
         _body.Children.Add(Panel(panel));
+        if (kind == HoldingKinds.Fixed) _body.Children.Add(MonitorPanel(v.Portfolio, stored));
     }
 
     // ---- Holding form (add / edit) ----------------------------------------------------------------

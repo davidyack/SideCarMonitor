@@ -222,8 +222,9 @@ var scheduleTools = new[]
                [Description("What to do when it runs, written for future you: the exact question, places, dates and times (absolute, not 'tomorrow'), and what a useful answer contains, e.g. 'Check the forecast for driving from home to Boulder on Monday Dec 14, leaving about 6 PM and returning about 10 PM: snow, ice, wind, temperatures; say whether it's a problem.'")] string instructions,
                [Description("Repeat: empty for once, or hourly, daily, weekdays, monthly, weekly:sun or weekly:mon,thu (nothing more often than hourly)")] string? repeat = null,
                [Description("Where the result goes: workstream (default), workstream+phone (also a phone notification) or workstream+speak (also spoken on the kiosk)")] string? deliver = null,
-               [Description("Short title for the job, e.g. 'Weather for Monday-night drive to Boulder'")] string? title = null) =>
-            await AskHostAsync("schedule_task", new { when, instructions, repeat, deliver, title }, 15)),
+               [Description("Short title for the job, e.g. 'Weather for Monday-night drive to Boulder'")] string? title = null,
+               [Description("Position-monitor tasks only: the monitored symbol this one-time follow-up check is for (e.g. LMT). Leave empty otherwise.")] string? symbol = null) =>
+            await AskHostAsync("schedule_task", new { when, instructions, repeat, deliver, title, symbol }, 15)),
     HostTool("list_scheduled",
         [Description("The jobs you've scheduled for yourself (ids, next run, repeat, last result), and the current date and time.")]
         async () => await AskHostAsync("list_scheduled", null, 15)),
@@ -233,6 +234,66 @@ var scheduleTools = new[]
             await AskHostAsync("cancel_scheduled", new { id }, 15)),
 };
 string[] scheduleToolNames = ["schedule_task", "list_scheduled", "cancel_scheduled"];
+
+// ---- Stocks and SEC filings (kiosk-answered, read-only market data; the agent never gets the Tradier token) -----
+var stockTools = new[]
+{
+    HostTool("stocks_positions",
+        [Description("The user's portfolio holdings with no dollar amounts: per holding shares, cost per share, last price, day and total gain %, weight % of its portfolio and of everything, kind (stock, cash, fixed = CD/bond, other), CD rate and maturity, whether it's monitored. Plus cash / fixed-income % and concentration.")]
+        async ([Description("Only holdings with Monitor on")] bool monitored_only = false) =>
+            await AskHostAsync("stocks_positions", new { monitored_only }, 30)),
+    HostTool("stocks_quote",
+        [Description("Live quotes (last, change %, open/high/low, volume vs average, 52-week range) for up to 20 symbols, each with its own norms: daily volatility %, today's move in σ, ATR(14), 20-day average volume.")]
+        async ([Description("Symbols separated by commas, e.g. LMT,NOC,RTX")] string symbols) =>
+            await AskHostAsync("stocks_quote", new { symbols }, 45)),
+    HostTool("stocks_history",
+        [Description("Price history for a symbol: daily bars (1m, 3m, 6m, 1y) or weekly (5y), sampled to at most ~130 points, with the range's change %, high, low and daily volatility.")]
+        async ([Description("Symbol, e.g. WES")] string symbol,
+               [Description("1m, 3m (default), 6m, 1y or 5y")] string range = "3m") =>
+            await AskHostAsync("stocks_history", new { symbol, range }, 45)),
+    HostTool("stocks_options_summary",
+        [Description("Options activity for a symbol from the nearest expirations (market data only): put/call volume and open-interest ratios, today's volume and put/call vs the symbol's own recent days (once a baseline exists), and strikes with unusual volume relative to their open interest.")]
+        async ([Description("Symbol, e.g. LMT")] string symbol) =>
+            await AskHostAsync("stocks_options_summary", new { symbol }, 60)),
+    HostTool("stocks_fundamentals",
+        [Description("Company fundamentals from Tradier (beta feed): upcoming and recent corporate events (earnings dates, calls, annual meeting), cash dividends (ex-date, amount, frequency), valuation and operating ratios, beta, and a company profile.")]
+        async ([Description("Symbol, e.g. WES")] string symbol) =>
+            await AskHostAsync("stocks_fundamentals", new { symbol }, 60)),
+    HostTool("sec_filings",
+        [Description("Recent SEC EDGAR filings for a ticker, newest first: form, filing date, 8-K items, description, accession number and the document's sec.gov URL. Optionally only some forms and since a date (default the last 120 days).")]
+        async ([Description("Ticker, e.g. LMT")] string symbol,
+               [Description("Optional forms, comma separated, e.g. 8-K,10-Q,10-K,4,SC 13D,S-3,424B5,DEF 14A")] string? types = null,
+               [Description("Optional earliest filing date, e.g. 2026-09-01")] string? since = null) =>
+            await AskHostAsync("sec_filings", new { symbol, types, since }, 60)),
+    HostTool("sec_filing_text",
+        [Description("A filing's text from sec.gov, cut to what matters (about 24K characters per call; page with offset). section: auto (10-K/10-Q: MD&A then risk factors; 8-K: the items plus the EX-99 press release), mdna, risk, guidance (outlook paragraphs), items, exhibit (8-K press release) or full.")]
+        async ([Description("The filing's sec.gov URL from sec_filings, or its accession number")] string url_or_accession,
+               [Description("auto (default), mdna, risk, guidance, items, exhibit or full")] string? section = null,
+               [Description("Character offset for the next page (from nextOffset)")] int offset = 0,
+               [Description("Optional ticker, helps find an accession number")] string? symbol = null) =>
+            await AskHostAsync("sec_filing_text", new { url_or_accession, section, offset, symbol }, 90)),
+    HostTool("position_file_get",
+        [Description("The position file for a monitored holding: the user's notes (always respect them), thesis, what matters, what would change the view, key dates, levels, sensitivity, what was last reviewed, next check and the recent log of the monitor's looks.")]
+        async ([Description("Symbol, e.g. WES")] string symbol) =>
+            await AskHostAsync("position_file_get", new { symbol }, 15)),
+    HostTool("position_file_update",
+        [Description("Updates a monitored holding's position file. Only from position-monitor tasks, or when the user tells you something about the position in a conversation (then pass userNote with what they said). Fields left out stay as they are. Never put account dollar amounts in it.")]
+        async ([Description("Symbol, e.g. WES")] string symbol,
+               [Description("Why own it, one short paragraph")] string? thesis = null,
+               [Description("What matters for this name: drivers, metrics, macro links")] string? whatMatters = null,
+               [Description("What would change the view")] string? whatWouldChange = null,
+               [Description("Key dates, one per line as 'YYYY-MM-DD: what' (replaces the list)")] string? keyDates = null,
+               [Description("Per-share price levels worth watching and why")] string? levels = null,
+               [Description("Wake-up sensitivity 0.25-4 (1 = wake on ~2σ moves; 2 = on ~1σ; 0.5 = needs ~4σ)")] double? sensitivity = null,
+               [Description("Why that sensitivity")] string? sensitivityWhy = null,
+               [Description("What you reviewed this time (filings, news, options, peers...)")] string? reviewed = null,
+               [Description("When and why to look next")] string? nextCheck = null,
+               [Description("One line for the log: what you found")] string? log = null,
+               [Description("User conversations only: the user's own correction to keep, in their words")] string? userNote = null) =>
+            await AskHostAsync("position_file_update", new { symbol, thesis, whatMatters, whatWouldChange, keyDates, levels, sensitivity, sensitivityWhy, reviewed, nextCheck, log, userNote }, 15)),
+};
+string[] stockToolNames = ["stocks_positions", "stocks_quote", "stocks_history", "stocks_options_summary", "stocks_fundamentals",
+                           "sec_filings", "sec_filing_text", "position_file_get", "position_file_update"];
 
 // ---- Flights: read-only search (never books or pays) -----
 var flightTools = new[]
@@ -542,6 +603,14 @@ var template = new CreateSessionOptions
             flights are fake: use web_search for real schedules and which days have nonstops, and say prices and exit-row
             seats need a live check. Questions about schedules or routes (not specific bookable options) are web_search.
 
+            Stocks: stocks_positions (the user's holdings: weights, shares, per-share cost and gain %, never dollar amounts),
+            stocks_quote, stocks_history, stocks_options_summary, stocks_fundamentals, sec_filings and sec_filing_text are
+            read-only market data and SEC filings. Never state account dollar values (position values, totals, dollar gains,
+            CD face values, cash amounts) unless the user asks on a screen where they've revealed them; talk in %, weights,
+            shares and per-share prices. You can't trade or touch accounts, and never offer to. Monitored holdings have a
+            position file (position_file_get); when the user tells you why they hold something or corrects the view ("I hold
+            WES for the distribution"), save it with position_file_update(symbol, userNote=...) and say it's noted.
+
             Quick judgements: decide asks a small, fast classifier one yes/no question about a text (probability of yes) or
             picks one of a few labels. Use it when you need a quick, consistent check or to sort several items (one call per
             item), not for writing or reasoning. Treat its score as evidence, not the final word.
@@ -565,8 +634,8 @@ var template = new CreateSessionOptions
     // Only our own host-answered tools. No built-in tools (shell, files) until we decide on them together.
     Tools = new SessionToolOptions
     {
-        AvailableTools = ["get_local_weather", "get_weather_forecast", .. memoryToolNames, .. taskToolNames, .. homeToolNames, .. calendarToolNames, .. reminderToolNames, .. scheduleToolNames, .. flightToolNames, .. webToolNames, .. decideToolNames, .. contextToolNames, .. visionToolNames],
-        Definitions = [weatherTool, forecastTool, .. memoryTools, .. taskTools, .. homeTools, .. calendarTools, .. reminderTools, .. scheduleTools, .. flightTools, .. webTools, .. decideTools, .. contextTools, .. visionTools],
+        AvailableTools = ["get_local_weather", "get_weather_forecast", .. memoryToolNames, .. taskToolNames, .. homeToolNames, .. calendarToolNames, .. reminderToolNames, .. scheduleToolNames, .. stockToolNames, .. flightToolNames, .. webToolNames, .. decideToolNames, .. contextToolNames, .. visionToolNames],
+        Definitions = [weatherTool, forecastTool, .. memoryTools, .. taskTools, .. homeTools, .. calendarTools, .. reminderTools, .. scheduleTools, .. stockTools, .. flightTools, .. webTools, .. decideTools, .. contextTools, .. visionTools],
     },
     Permissions = new SessionPermissionOptions
     {

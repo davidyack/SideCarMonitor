@@ -221,6 +221,22 @@ public partial class App : Application
             return;
         }
 
+        // "--monitor-test <out.json> [symbol]": the position monitor's read-only data calls for one symbol (Tradier history,
+        // quote, options chains, fundamentals, market calendar; SEC EDGAR ticker map, submissions and filing text) and the
+        // wake-up math on them. Writes counts and market figures only: no portfolio data, no token, no filing text.
+        if (cl.Contains("--monitor-test", StringComparer.OrdinalIgnoreCase))
+        {
+            var rest = cl.SkipWhile(x => !x.Equals("--monitor-test", StringComparison.OrdinalIgnoreCase)).Skip(1).ToList();
+            _ = Task.Run(async () =>
+            {
+                var outPath = rest.Count > 0 ? rest[0] : Path.Combine(Path.GetTempPath(), "monitor-test.json");
+                var symbol = rest.Count > 1 ? rest[1].ToUpperInvariant() : "LMT";
+                File.WriteAllText(outPath, (await Services.MonitorCheck.RunAsync(symbol)).ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                Environment.Exit(0);
+            });
+            return;
+        }
+
         // "--decide-test <out.json> <question> <text> [label ...]": one call of the agent's decide tool, for checking.
         if (cl.Contains("--decide-test", StringComparer.OrdinalIgnoreCase))
         {

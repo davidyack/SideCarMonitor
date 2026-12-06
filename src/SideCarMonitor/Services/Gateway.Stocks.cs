@@ -24,7 +24,16 @@ public sealed partial class Gateway
     /// <summary>The kiosk's picture reader for screenshot imports (null when the assistant isn't set up).</summary>
     public Func<Vision?>? StocksVision { get; set; }
 
+    /// <summary>Position files for monitored holdings (null when stocks is off).</summary>
+    public PositionFileStore? PositionFiles { get; set; }
+
+    /// <summary>The position monitor (null without the assistant).</summary>
+    public PositionMonitor? Monitor { get; set; }
+
     private const int MaxCsvBytes = 2 * 1024 * 1024;
+
+    /// <summary>A request's "monitor" field: true / false, or null when it's not there.</summary>
+    private static bool? MonitorFlag(JsonObject b) => b["monitor"] is JsonValue v && v.TryGetValue<bool>(out var m) ? m : null;
 
     private static decimal? R(decimal? d, int places = 2) => d is { } v ? Math.Round(v, places) : null;
 
@@ -135,6 +144,7 @@ public sealed partial class Gateway
                     maturity = held?.Maturity?.ToString("yyyy-MM-dd"), rate = held?.Rate,
                     daysToMaturity = HoldingKinds.DaysToMaturity(held?.Maturity, DateOnly.FromDateTime(DateTime.Today)),
                     maturityNote = HoldingKinds.MaturityNote(held?.Maturity, DateOnly.FromDateTime(DateTime.Today)),
+                    monitor = held?.Monitored == true, canMonitor = StocksService.CanMonitor(kind),
                 };
             }),
         };
@@ -250,6 +260,8 @@ public sealed partial class Gateway
             Maturity = kind == HoldingKinds.Fixed ? maturity : null, Rate = kind == HoldingKinds.Fixed ? rate : null,
         }, null);
     }
+
+    private static bool PositionFiles_IsBad(string symbol) => SideCarTasks.PositionFiles.FileName(symbol) is null;
 
     private static string Unescape(string s)
     {
@@ -419,6 +431,7 @@ public sealed partial class Gateway
                 }
                 catch (Tradier.TradierException) { /* can't check now: keep it, it shows as unpriced */ }
             s.AddHoldings(id, [h]);
+            if (MonitorFlag(b) is { } mon) s.SetMonitor(id, h.Symbol, mon);
             return Results.Json(new { ok = true, symbol = h.Symbol });
         });
 
@@ -434,6 +447,7 @@ public sealed partial class Gateway
             var (h, error) = HoldingFrom(b, existing);
             if (h is null) return Refuse(error!);
             s.UpdateHolding(id, symbol, h);
+            if (MonitorFlag(b) is { } mon && s.SetMonitor(id, h.Symbol, mon) is { } why) return Refuse(why);
             return Results.Json(new { ok = true, symbol = h.Symbol });
         });
 
@@ -456,12 +470,14 @@ public sealed partial class Gateway
             if (rows.Count > 500) return Refuse("That's more than 500 rows");
             var holdings = new List<StocksService.Holding>();
             var skipped = new List<string>();
+            var monitorFlags = new List<(string Symbol, bool On)>();
             foreach (var row in rows)
             {
                 if (row is not JsonObject o) continue;
                 var (h, error) = HoldingFrom(o);
                 if (h is null) { skipped.Add($"{Str(o, "symbol") ?? "?"}: {error}"); continue; }
                 holdings.Add(h);
+                if (MonitorFlag(o) is { } mon) monitorFlags.Add((h.Symbol, mon));
             }
             if (holdings.Count == 0) return Refuse("Nothing to save: every row needs a symbol and shares");
             if (s.Find(id) is null)
@@ -472,8 +488,58 @@ public sealed partial class Gateway
             // mode "replace": a holding already in the portfolio is updated to the imported amount (re-importing the same
             // account doesn't double it); "add" (the default, older clients) adds the shares.
             s.ImportHoldings(id, holdings, replace: string.Equals(Str(b, "mode"), "replace", StringComparison.OrdinalIgnoreCase));
+            foreach (var (sym, on) in monitorFlags) s.SetMonitor(id, sym, on);
             return Results.Json(new { ok = true, id, saved = holdings.Count, skipped });
         });
+
+        // ---- Position monitoring ----
+
+        // Monitor on / off for one holding: {monitor: true | false}. Stocks, ETFs and CDs / bonds only.
+        app.MapPost("/api/stocks/portfolios/{id}/holdings/{symbol}/monitor", async (string id, string symbol, HttpRequest req) =>
+        {
+            if (Stocks is not { } s) return Refuse("Stocks is turned off on the kiosk", 404);
+            var (b, err) = await ReadBody(req);
+            if (b is null) return err!;
+            if (MonitorFlag(b) is not { } on) return Refuse("Send {monitor: true} or {monitor: false}");
+            symbol = StockMath.NormalizeSymbol(Unescape(symbol));
+            if (s.Find(id) is null) return Refuse("That portfolio doesn't exist", 404);
+            return s.SetMonitor(id, symbol, on) is { } why ? Refuse(why) : Results.Json(new { ok = true, symbol, monitor = on });
+        });
+
+        // A monitored symbol's position file (thesis, what matters, key dates, sensitivity, the user's notes, log) plus
+        // the monitor's recent runs on it. No dollar amounts are ever in it.
+        app.MapGet("/api/stocks/position/{symbol}", (string symbol) =>
+        {
+            if (Stocks is not { } s || PositionFiles is not { } files) return Refuse("Stocks is turned off on the kiosk", 404);
+            symbol = StockMath.NormalizeSymbol(Unescape(symbol));
+            if (PositionFiles_IsBad(symbol)) return Refuse("That symbol isn't valid");
+            var json = System.Text.Json.JsonSerializer.SerializeToNode(PositionFileStore.ToJson(files.Get(symbol), symbol, s.IsMonitored(symbol))) as JsonObject ?? [];
+            json["runs"] = System.Text.Json.JsonSerializer.SerializeToNode((Monitor?.RunsFor(symbol) ?? []).Select(r => new
+            {
+                at = r.At, kind = r.Kind, result = r.Result, card = r.Card, title = r.Title,
+            }));
+            json["monitorRunning"] = Monitor?.Enabled == true;
+            return Results.Json(json);
+        });
+
+        // The user's correction to a position file ("I hold WES for the distribution"): {text, device?}. The agent must
+        // respect these and can't remove them.
+        app.MapPost("/api/stocks/position/{symbol}/note", async (string symbol, HttpRequest req) =>
+        {
+            if (Stocks is not { } s || PositionFiles is not { } files) return Refuse("Stocks is turned off on the kiosk", 404);
+            symbol = StockMath.NormalizeSymbol(Unescape(symbol));
+            if (PositionFiles_IsBad(symbol)) return Refuse("That symbol isn't valid");
+            if (!s.IsMonitored(symbol)) return Refuse("Turn Monitor on for this holding first");
+            var (b, err) = await ReadBody(req);
+            if (b is null) return err!;
+            if (Str(b, "text") is not { } text) return Refuse("Write the note first");
+            var device = (Str(b, "device") ?? req.Headers["X-SideCar-Device"].ToString()) is { Length: > 0 } d && d is "phone" or "desk" or "kiosk" ? d : "device";
+            files.Edit(symbol, f => SideCarTasks.PositionFiles.AddUserNote(f, text, device, DateTime.Now));
+            return Results.Json(new { ok = true });
+        });
+
+        // Budget, queue and the last runs (no content).
+        app.MapGet("/api/stocks/monitor", () => Monitor is { } m ? Results.Json(m.Status()) : Results.Json(new { enabled = false }));
 
         // ---- Imports (live only; parse for review, nothing is saved) ----
 

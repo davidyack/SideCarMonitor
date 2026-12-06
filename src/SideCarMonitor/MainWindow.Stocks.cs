@@ -31,6 +31,7 @@ public sealed partial class MainWindow
         // The gateway is created earlier (StartAssistant), before this runs: hand it the service now.
         if (_gateway is not null) { _gateway.Stocks = _stocks; _gateway.StocksVision = () => _vision; }
         UpdateStocksTile();
+        StartPositionMonitor();
     }
 
     private void StocksTile_Click(object sender, RoutedEventArgs e) => ShowStocks();

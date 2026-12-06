@@ -45,6 +45,12 @@ public sealed class ScheduledJob
     public int Runs { get; set; }
     public DateTime? CancelledAt { get; set; }
     public string CancelledBy { get; set; } = "";
+    /// <summary>"" for the user's own jobs; "monitor" for a follow-up the position monitor booked for itself (one-time,
+    /// for one monitored <see cref="Symbol"/>, delivered back into the monitor rather than to Workstream).</summary>
+    public string Kind { get; set; } = "";
+    public string Symbol { get; set; } = "";
+
+    public bool IsMonitorFollowUp => Kind == "monitor";
 
     public bool Active => Status == "active";
     public bool Repeats => Repeat.Length > 0;
@@ -55,8 +61,23 @@ public sealed class ScheduledJob
 /// <summary>The pure rules for scheduled jobs (unit tested): repeats, next run (DST-safe), caps, late/missed, the result envelope.</summary>
 public static class ScheduledJobRules
 {
-    /// <summary>Most jobs that can be waiting at once.</summary>
+    /// <summary>Most jobs that can be waiting at once (the position monitor's own follow-ups aren't counted).</summary>
     public const int MaxActive = 20;
+    /// <summary>The position monitor may keep this many follow-ups waiting per monitored symbol...</summary>
+    public const int MaxMonitorPerSymbol = 3;
+    /// <summary>...each at most this far ahead.</summary>
+    public static readonly TimeSpan MonitorMaxAhead = TimeSpan.FromDays(120);
+
+    /// <summary>Why a monitor follow-up can't be booked, or null. Only one-time checks for a monitored symbol.</summary>
+    public static string? CheckMonitorFollowUp(DateTime when, string repeat, bool symbolMonitored, int activeForSymbol, DateTime now)
+    {
+        if (!symbolMonitored) return "Follow-ups can only be booked for a monitored symbol (pass symbol).";
+        if (repeat.Length > 0) return "Monitor follow-ups are one-time checks (no repeat); the daily sweep and weekly review already repeat.";
+        if (activeForSymbol >= MaxMonitorPerSymbol) return $"There are already {MaxMonitorPerSymbol} follow-ups waiting for this symbol; cancel one (list_scheduled) or fold this into it.";
+        if (when < now.AddMinutes(-1)) return "That time is in the past.";
+        if (when > now + MonitorMaxAhead) return "That's more than 120 days ahead; note it in the position file's key dates instead.";
+        return null;
+    }
     /// <summary>How far ahead a job can be scheduled.</summary>
     public static readonly TimeSpan MaxAhead = TimeSpan.FromDays(366);
     /// <summary>Up to this late it still counts as on time (the kiosk checks about every minute).</summary>

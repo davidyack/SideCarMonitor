@@ -41,6 +41,11 @@ public sealed class StocksService
         public DateOnly? Maturity { get; set; }
         /// <summary>Coupon / interest rate in percent.</summary>
         public decimal? Rate { get; set; }
+        /// <summary>Position monitoring on (true) or off (null; false is never written). Stocks and CDs / bonds only
+        /// (a CD or bond gets maturity reminders and the portfolio note, no market wake-ups).</summary>
+        public bool? Monitor { get; set; }
+
+        [JsonIgnore] public bool Monitored => Monitor == true && HoldingKinds.Normalize(Kind) is HoldingKinds.Stock or HoldingKinds.Fixed;
 
         [JsonIgnore] public string KindOrStock => HoldingKinds.Normalize(Kind);
         [JsonIgnore] public bool IsManual => HoldingKinds.IsManual(Kind);
@@ -101,8 +106,17 @@ public sealed class StocksService
 
     public Tradier Client { get; }
 
+    /// <summary>True for headless checks: portfolios are read but never saved.</summary>
+    public bool ReadOnly { get; init; }
+
     /// <summary>Raised (on any thread) when portfolios, quotes or history change.</summary>
     public event Action? Changed;
+
+    /// <summary>Raised (on any thread) after a quote refresh succeeded (the position monitor checks its wake-ups).</summary>
+    public event Action? QuotesRefreshed;
+
+    /// <summary>Raised (on any thread) when a holding's Monitor flag is turned on or off: (symbol, on).</summary>
+    public event Action<string, bool>? MonitorChanged;
 
     public StocksService(StocksSettings settings, Tradier? client = null)
     {
@@ -196,6 +210,7 @@ public sealed class StocksService
                 if (old < 0) { p.Holdings.Add(h); continue; }
                 h.Acquired ??= p.Holdings[old].Acquired;
                 h.Note ??= p.Holdings[old].Note;
+                h.Monitor ??= p.Holdings[old].Monitor;
                 p.Holdings[old] = h;
             }
         });
@@ -207,14 +222,63 @@ public sealed class StocksService
     {
         Edit(id, p =>
         {
+            var copy = updated.Copy();
+            copy.Monitor ??= p.Holdings.FirstOrDefault(h => h.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase))?.Monitor;
             p.Holdings.RemoveAll(h => h.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase));
-            MergeInto(p, updated.Copy());
+            MergeInto(p, copy);
         });
         if (!updated.IsManual && !_quotes.ContainsKey(StockMath.NormalizeSymbol(updated.Symbol))) _ = Task.Run(() => RefreshAsync(force: true));
     }
 
     public void RemoveHolding(string id, string symbol) =>
         Edit(id, p => p.Holdings.RemoveAll(h => h.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>Whether a holding's kind can be monitored: stocks (market wake-ups) and CDs / bonds (maturity reminders).</summary>
+    public static bool CanMonitor(string? kind) => HoldingKinds.Normalize(kind) is HoldingKinds.Stock or HoldingKinds.Fixed;
+
+    /// <summary>Turns position monitoring on or off for one holding. Null when done, else why not.</summary>
+    public string? SetMonitor(string id, string symbol, bool on)
+    {
+        symbol = StockMath.NormalizeSymbol(symbol);
+        string? problem = null;
+        var changed = false;
+        lock (_lock)
+        {
+            var h = _portfolios.FirstOrDefault(x => x.Id == id)?.Holdings.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase));
+            if (h is null) problem = "That holding doesn't exist";
+            else if (on && !CanMonitor(h.Kind)) problem = "Only stocks, ETFs and CDs / bonds can be monitored";
+            else if ((h.Monitor == true) != on)
+            {
+                h.Monitor = on ? true : null;
+                changed = true;
+                SavePortfolios();
+            }
+        }
+        if (problem is not null) return problem;
+        if (changed)
+        {
+            Changed?.Invoke();
+            MonitorChanged?.Invoke(symbol, on);
+        }
+        return null;
+    }
+
+    /// <summary>One monitored holding with the portfolio it's in.</summary>
+    public sealed record MonitoredHolding(string PortfolioId, string PortfolioName, Holding Holding);
+
+    /// <summary>Every holding with Monitor on (a symbol held in two portfolios appears twice).</summary>
+    public IReadOnlyList<MonitoredHolding> MonitoredHoldings()
+    {
+        lock (_lock)
+            return _portfolios.SelectMany(p => p.Holdings.Where(h => h.Monitored).Select(h => new MonitoredHolding(p.Id, p.Name, h.Copy()))).ToList();
+    }
+
+    /// <summary>Whether any holding of this symbol is monitored.</summary>
+    public bool IsMonitored(string symbol)
+    {
+        symbol = StockMath.NormalizeSymbol(symbol);
+        lock (_lock) return _portfolios.Any(p => p.Holdings.Any(h => h.Monitored && h.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase)));
+    }
 
     private static void MergeInto(Portfolio p, Holding h)
     {
@@ -268,6 +332,7 @@ public sealed class StocksService
 
     private void SavePortfolios()
     {
+        if (ReadOnly) return; // headless checks (--monitor-test) never write the user's portfolios
         Directory.CreateDirectory(AppSettings.SettingsDirectory);
         WriteAtomic(PortfoliosPath, JsonSerializer.Serialize(new PortfolioFile { Portfolios = _portfolios }, Json));
     }
@@ -362,6 +427,7 @@ public sealed class StocksService
             SaveCache();
             Changed?.Invoke();
             await EnsureDailyHistoryAsync(symbols);
+            QuotesRefreshed?.Invoke();
         }
         catch (Tradier.TradierException ex)
         {
@@ -473,6 +539,37 @@ public sealed class StocksService
         SaveHistory();
         return bars;
     }
+
+    /// <summary>The cached year of daily bars for a symbol (completed days and possibly today), oldest first.</summary>
+    public IReadOnlyList<DailyBar> DailyBars(string symbol) =>
+        CachedBars(symbol, "daily").Select(b => new DailyBar(b.Date, b.Open, b.High, b.Low, b.Close, b.Volume)).ToList();
+
+    /// <summary>Daily bars for a year (cached once a day), fetching them when the symbol isn't held or not loaded yet.</summary>
+    public async Task<IReadOnlyList<DailyBar>> EnsureDailyBarsAsync(string symbol)
+    {
+        symbol = StockMath.NormalizeSymbol(symbol);
+        await LoadHistoryAsync(symbol, "daily", DateOnly.FromDateTime(DateTime.Today.AddYears(-1).AddDays(-7)));
+        return DailyBars(symbol);
+    }
+
+    /// <summary>Bars for the agent: range 1m, 3m, 6m, 1y (daily) or 5y (weekly).</summary>
+    public async Task<IReadOnlyList<Tradier.Bar>> BarsAsync(string symbol, string range)
+    {
+        symbol = StockMath.NormalizeSymbol(symbol);
+        var weekly = range == "5y";
+        var interval = weekly ? "weekly" : "daily";
+        try { await LoadHistoryAsync(symbol, interval, DateOnly.FromDateTime(weekly ? DateTime.Today.AddYears(-5) : DateTime.Today.AddYears(-1).AddDays(-7))); }
+        catch (Tradier.TradierException) when (CachedBars(symbol, interval).Count > 0) { }
+        var from = DateOnly.FromDateTime(range switch
+        {
+            "1m" => DateTime.Today.AddMonths(-1), "3m" => DateTime.Today.AddMonths(-3), "6m" => DateTime.Today.AddMonths(-6),
+            "5y" => DateTime.Today.AddYears(-5), _ => DateTime.Today.AddYears(-1),
+        });
+        return CachedBars(symbol, interval).Where(b => b.Date >= from).ToList();
+    }
+
+    /// <summary>The market clock from the last refresh, and when it was read.</summary>
+    public (Tradier.MarketClock? Clock, DateTime? At) Clock { get { lock (_lock) return (_clock, _clockAt); } }
 
     private IReadOnlyList<Tradier.Bar> CachedBars(string symbol, string interval)
     {
