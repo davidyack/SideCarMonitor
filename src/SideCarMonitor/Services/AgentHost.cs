@@ -58,6 +58,14 @@ public sealed class AgentHost : IAsyncDisposable
     public static string StateDirectory { get; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarAgent");
 
+    /// <summary>The local model chats can switch to (null = Cloud only).</summary>
+    public LocalLlm? Local { get; set; }
+
+    /// <summary>Saved chats; every turn sent with a conversation id is recorded here.</summary>
+    public ChatStore Chats { get; } = new();
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _turnConversation = new();
+
     public AgentHost(AssistantSettings settings, TokenCredential credential, DispatcherQueue ui)
     {
         _settings = settings;
@@ -113,6 +121,10 @@ public sealed class AgentHost : IAsyncDisposable
         ["SIDECAR_MODEL"] = _settings.Model,
         ["SIDECAR_STATE_DIR"] = StateDirectory,
         ["SIDECAR_PYTHON"] = FindPython() ?? "",
+        // Sandboxed, the agent reaches the local model only through the allowlist proxy, by this name.
+        ["SIDECAR_LOCAL_BASEURL"] = Local is not { Available: true } l ? "" :
+            _settings.Sandbox ? $"http://{LocalLlm.ProxyHost}/v1/" : l.BaseUrl ?? "",
+        ["SIDECAR_LOCAL_CONTEXT"] = (Local?.ContextTokens ?? 65536).ToString(),
     };
 
     /// <summary>python.exe from PATH, so Python skills can run (the sandbox gets read-only access to its folder).</summary>
@@ -132,7 +144,7 @@ public sealed class AgentHost : IAsyncDisposable
 
         var foundryHost = new Uri(_settings.FoundryBaseUrl!).Host;
         _proxy?.Dispose();
-        _proxy = new AllowlistProxy([foundryHost]);
+        _proxy = new AllowlistProxy([foundryHost]) { LocalTarget = () => Local?.Upstream };
         _proxy.Start();
 
         var env = AgentEnvironment();
@@ -202,8 +214,23 @@ public sealed class AgentHost : IAsyncDisposable
     /// Tells the agent the conversation is over (panel closed) so it can save episodic and semantic memory
     /// and clear its working memory. Does nothing if the agent isn't running.
     /// </summary>
-    public Task EndConversationAsync() =>
-        IsRunning ? WriteAsync(new { type = "end_conversation" }, CancellationToken.None) : Task.CompletedTask;
+    public Task EndConversationAsync(string? conversation = null) =>
+        IsRunning ? WriteAsync(conversation is null ? new { type = "end_conversation" } : new { type = "end_conversation", conversation },
+            CancellationToken.None) : Task.CompletedTask;
+
+    /// <summary>Permanently deletes a saved chat: its file and the agent's session.</summary>
+    public async Task<bool> DeleteConversationAsync(string conversation)
+    {
+        if (!ChatStore.IsValidId(conversation)) return false;
+        var deleted = Chats.Delete(conversation);
+        if (IsRunning) await WriteAsync(new { type = "delete_conversation", conversation }, CancellationToken.None);
+        else if (Directory.Exists(Path.Combine(StateDirectory, "session-state", conversation)))
+        {
+            // Not running: remove the session folder ourselves (the SDK keeps each session in its own folder).
+            try { Directory.Delete(Path.Combine(StateDirectory, "session-state", conversation), recursive: true); } catch (IOException) { }
+        }
+        return deleted;
+    }
 
     /// <summary>Sends a chat message; replies arrive through the Delta/Message/Idle events with the returned id.</summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _turnText = new();
@@ -213,7 +240,8 @@ public sealed class AgentHost : IAsyncDisposable
     /// The turn id starts with <paramref name="idPrefix"/> (e.g. "li-"), so tools treat it as a background turn:
     /// it can't control the home or change tasks.
     /// </summary>
-    public async Task<string> AskAsync(string prompt, string idPrefix, TimeSpan timeout, bool fromUser = false, string? userText = null)
+    public async Task<string> AskAsync(string prompt, string idPrefix, TimeSpan timeout, bool fromUser = false, string? userText = null,
+        string? conversation = null, List<string>? attachments = null)
     {
         var id = idPrefix + Guid.NewGuid().ToString("N")[..8];
         var last = "";
@@ -224,7 +252,8 @@ public sealed class AgentHost : IAsyncDisposable
         Message += OnMessage; Idle += OnIdle; Error += OnError;
         try
         {
-            await SendChatAsync(prompt, CancellationToken.None, id, fromUser: fromUser, userText: userText); // userText: what you actually said, for the guards
+            await SendChatAsync(prompt, CancellationToken.None, id, fromUser: fromUser, userText: userText, // userText: what you actually said, for the guards
+                conversation: conversation, attachments: attachments);
             return (await done.Task.WaitAsync(timeout)).Trim();
         }
         finally
@@ -239,16 +268,33 @@ public sealed class AgentHost : IAsyncDisposable
     /// <param name="fromUser">False for turns the kiosk starts itself (e.g. to-do reviews).</param>
     /// <param name="userText">What the user actually said, when <paramref name="text"/> carries more (e.g. what an attached
     /// picture shows); the guards (home, calendar, reminders) judge the turn by this.</param>
-    public async Task<string> SendChatAsync(string text, CancellationToken ct = default, string? id = null, bool fromUser = true, string? userText = null)
+    /// <param name="conversation">A saved chat (<see cref="ChatStore"/> id): its own session, and the turn is recorded.</param>
+    /// <param name="local">For a conversation: answer with the local model (started if needed; throws if it can't be).</param>
+    public async Task<string> SendChatAsync(string text, CancellationToken ct = default, string? id = null, bool fromUser = true, string? userText = null,
+        string? conversation = null, bool local = false, List<string>? attachments = null)
     {
+        if (conversation is not null && !ChatStore.IsValidId(conversation)) conversation = null;
+        if (conversation is null) local = false;
+        if (local)
+        {
+            if (Local is null) throw new InvalidOperationException("Local isn't set up on the kiosk.");
+            if (await Local.EnsureReadyAsync(ct) is { } problem) throw new InvalidOperationException(problem);
+        }
         await EnsureStartedAsync(ct);
         id ??= Guid.NewGuid().ToString("N")[..8];
+        if (conversation is not null)
+        {
+            Chats.AddUser(conversation, userText ?? text, local, attachments);
+            if (_turnConversation.Count > 200) _turnConversation.Clear();
+            _turnConversation[id] = conversation;
+        }
         if (fromUser && !id.StartsWith("review-", StringComparison.Ordinal))
         {
             if (_turnText.Count > 200) _turnText.Clear();
             _turnText[id] = userText ?? text;
         }
-        await WriteAsync(new { type = "chat", id, text }, ct);
+        if (conversation is null) await WriteAsync(new { type = "chat", id, text }, ct);
+        else await WriteAsync(new { type = "chat", id, text, conversation, model = local ? "local" : "cloud" }, ct);
         return id;
     }
 
@@ -292,8 +338,14 @@ public sealed class AgentHost : IAsyncDisposable
             {
                 case "ready": _ready?.TrySetResult(); break;
                 case "delta": Post(() => Delta?.Invoke(id, text)); break;
-                case "message": Post(() => Message?.Invoke(id, text)); break;
-                case "idle": Post(() => { Idle?.Invoke(id); TurnFinished?.Invoke(id); }); break;
+                case "message":
+                    if (_turnConversation.TryGetValue(id, out var conv)) Chats.AddAssistant(conv, text, (string?)msg?["model"]);
+                    Post(() => Message?.Invoke(id, text));
+                    break;
+                case "idle":
+                    if (_turnConversation.TryRemove(id, out _)) Local?.Touch();
+                    Post(() => { Idle?.Invoke(id); TurnFinished?.Invoke(id); });
+                    break;
                 case "tool": Post(() => ToolStarted?.Invoke(id, (string?)msg?["name"] ?? "")); break;
                 case "tool_request":
                     var call = new ToolCall((string?)msg?["name"] ?? "", msg?["args"]?.DeepClone(), (string?)msg?["turn"] ?? "");

@@ -86,6 +86,9 @@ public sealed class AssistantSettings
     /// <summary>Whether camera event pictures get a written description (Vision, one sentence per person, animal or vehicle).</summary>
     public bool DescribeMotion { get; set; } = true;
 
+    /// <summary>The local model chats can switch to (Local / Cloud at the top of chat).</summary>
+    public LocalLlmSettings LocalLlm { get; set; } = new();
+
     /// <summary>Seconds of silence after you stop talking before listening ends (pauses shorter than this are kept).</summary>
     public double EndSilenceSeconds { get; set; } = 2.5;
 
@@ -232,4 +235,28 @@ public sealed class CameraConfig
         var scheme = UseHttps ? "https" : "http";
         return new Uri($"{scheme}://{Host}:{HttpPort}/");
     }
+}
+
+/// <summary>
+/// The local LLM for chats switched to Local. "managed": the kiosk runs llama.cpp's llama-server itself (started on
+/// demand, stopped after <see cref="IdleMinutes"/>); "external": use a server you run (LM Studio, Ollama) at <see cref="Url"/>;
+/// "off": no Local option.
+/// </summary>
+public sealed class LocalLlmSettings
+{
+    public string Mode { get; set; } = "managed";
+    /// <summary>Folder holding llama-server.exe; empty = the newest %LOCALAPPDATA%\SideCarMonitor\llm\llama-* folder.</summary>
+    public string? ServerFolder { get; set; }
+    /// <summary>The model's .gguf (the first part of a split model); empty = the first .gguf under %LOCALAPPDATA%\SideCarMonitor\llm\models.</summary>
+    public string? ModelPath { get; set; }
+    /// <summary>Port for the managed server (127.0.0.1 only).</summary>
+    public int Port { get; set; } = 8089;
+    /// <summary>For "external": the OpenAI-compatible base URL, e.g. http://127.0.0.1:1234/v1 (LM Studio).</summary>
+    public string? Url { get; set; }
+    /// <summary>Context window in tokens.</summary>
+    public int ContextTokens { get; set; } = 65536;
+    /// <summary>Minutes without a local chat before the managed server stops and frees the GPU.</summary>
+    public int IdleMinutes { get; set; } = 15;
+    /// <summary>Extra llama-server arguments, e.g. "--n-cpu-moe 20".</summary>
+    public string? ExtraArgs { get; set; }
 }

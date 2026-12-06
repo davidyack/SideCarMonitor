@@ -336,6 +336,42 @@ public sealed class Gateway : IAsyncDisposable
         });
     }
 
+    /// <summary>
+    /// Saved chats (kiosk, phone and desk share them): list, read one, delete one for good (its file and the agent's
+    /// session), and what Local is. Sending happens on the chat socket with "conversation" and "model".
+    /// </summary>
+    private void MapChats(WebApplication app)
+    {
+        app.MapGet("/api/chats", () =>
+        {
+            if (_deps.Agent is not { } agent) return Results.Json(new { chats = Array.Empty<object>(), local = new { available = false, name = "off" } });
+            var local = agent.Local;
+            return Results.Json(new
+            {
+                chats = agent.Chats.List().Select(c => new { id = c.Id, title = c.Title, created = c.Created, updated = c.Updated, count = c.Count, local = c.Local, preview = c.Preview }),
+                local = new { available = local?.Available ?? false, name = local?.Describe() ?? "off", running = local?.Running ?? false },
+            });
+        });
+        app.MapGet("/api/chats/{id}", (string id) =>
+        {
+            if (_deps.Agent is not { } agent || !ChatStore.IsValidId(id)) return Results.NotFound();
+            return agent.Chats.Get(id) is { } c
+                ? Results.Json(new
+                {
+                    id = c.Id, title = c.Title, created = c.Created, updated = c.Updated, local = c.Local,
+                    lines = c.Lines.Select(l => new { role = l.Role, text = l.Text, at = l.At, model = l.Model, attachments = l.Attachments }),
+                })
+                : Results.NotFound();
+        });
+        app.MapPost("/api/chats/{id}/delete", async (string id) =>
+        {
+            if (_deps.Agent is not { } agent) return Results.Json(new { error = "The assistant isn't running." }, statusCode: 503);
+            if (!ChatStore.IsValidId(id)) return Results.Json(new { error = "Not a chat id." }, statusCode: 400);
+            await agent.DeleteConversationAsync(id);
+            return Results.Json(new { ok = true }); // already gone is fine
+        });
+    }
+
     /// <summary>Mail digests (one per hourly triage run): list, audio, archive a whole digest, Back to Inbox, run now.</summary>
     private void MapMail(WebApplication app)
     {
@@ -732,6 +768,7 @@ public sealed class Gateway : IAsyncDisposable
         MapMail(app);
         MapNotes(app);
         MapShare(app);
+        MapChats(app);
         // What the phone's home tiles show: unread signal and the newest one per feed, and the house at a glance.
         app.MapGet("/api/summary", async () =>
         {
@@ -772,7 +809,10 @@ public sealed class Gateway : IAsyncDisposable
             {
                 await agent.EnsureStartedAsync();
                 var (message, said) = Share is { } share && attachments.Count > 0 ? await share.ComposeAsync(text, attachments) : (text, text);
-                var reply = await agent.AskAsync(message, "phone-", TimeSpan.FromMinutes(4), fromUser: true, userText: said);
+                // A queued message from a saved chat goes back into that chat (Cloud: it was sent while away).
+                var conversation = ChatStore.IsValidId((string?)b["conversation"]) ? (string?)b["conversation"] : null;
+                var reply = await agent.AskAsync(message, "phone-", TimeSpan.FromMinutes(4), fromUser: true, userText: said,
+                    conversation: conversation, attachments: attachments);
                 return Results.Json(new { reply });
             }
             catch (Exception ex) { return Results.Json(new { error = ex.Message }, statusCode: 503); }
@@ -1055,20 +1095,25 @@ public sealed class Gateway : IAsyncDisposable
                 {
                     var text = (string?)msg?["text"] ?? "";
                     var attachments = ShareService.Ids(msg?["attachments"]).Where(Attachments.IsValidId).ToList();
+                    // A saved chat (its own session, kept in Chats) and Local / Cloud; older apps send neither.
+                    var conversation = ChatStore.IsValidId((string?)msg?["conversation"]) ? (string?)msg?["conversation"] : null;
+                    var local = conversation is not null && (string?)msg?["model"] == "local";
                     try
                     {
                         // Register the id before sending so no early reply chunk is missed.
                         var id = "p" + Guid.NewGuid().ToString("N")[..7];
                         lock (myIds) myIds.Add(id);
                         outbox.Writer.TryWrite(JsonSerializer.Serialize(new { type = "accepted", id }));
+                        if (local && agent.Local is { Running: false })
+                            outbox.Writer.TryWrite(JsonSerializer.Serialize(new { type = "tool", id, name = "starting_local_model" }));
                         if (attachments.Count > 0 && Share is { } share)
                         {
                             // Look at the pictures first (a few seconds); the chip shows it's happening.
                             outbox.Writer.TryWrite(JsonSerializer.Serialize(new { type = "tool", id, name = "look_at_image" }));
                             var (message, said) = await share.ComposeAsync(text, attachments, ct);
-                            await agent.SendChatAsync(message, ct, id, userText: said);
+                            await agent.SendChatAsync(message, ct, id, userText: said, conversation: conversation, local: local, attachments: attachments);
                         }
-                        else await agent.SendChatAsync(text, ct, id);
+                        else await agent.SendChatAsync(text, ct, id, conversation: conversation, local: local);
                     }
                     catch (Exception ex)
                     {
@@ -1077,7 +1122,8 @@ public sealed class Gateway : IAsyncDisposable
                 }
                 else if (type == "end_conversation")
                 {
-                    await agent.EndConversationAsync();
+                    var conversation = ChatStore.IsValidId((string?)msg?["conversation"]) ? (string?)msg?["conversation"] : null;
+                    await agent.EndConversationAsync(conversation);
                 }
             }
         }

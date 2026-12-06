@@ -4,6 +4,11 @@
 // It talks to its host (the SideCar kiosk) over stdin/stdout using one JSON object per line:
 //   host -> agent : {"type":"token","value":"<entra access token>"}
 //                   {"type":"chat","id":"c1","text":"hello"}
+//                   {"type":"chat","id":"c2","text":"hi","conversation":"chat_ab12cd34ef56","model":"local"}
+//                        conversation: a saved chat with its own session (resumed from disk); none = the shared session
+//                        model: "local" (the kiosk's llama.cpp server) or "cloud" (default); only for conversations
+//                   {"type":"end_conversation","conversation":"chat_..."}   (that chat is closed: save memory, close its session)
+//                   {"type":"delete_conversation","conversation":"chat_..."} (permanently delete that chat's session)
 //                   {"type":"tool_result","id":"t1","result":{...}}
 //                   {"type":"end_conversation"}   (panel closed: save episodic/semantic memory, clear working memory)
 //                   {"type":"shutdown"}
@@ -28,11 +33,15 @@ using PermissionDecision = Microsoft.Copilot.Rpc.PermissionDecision;
 var baseUrl = Environment.GetEnvironmentVariable("SIDECAR_FOUNDRY_BASEURL")
               ?? "https://sidecardemo-fcwqx.openai.azure.com/openai/v1/";
 var model = Environment.GetEnvironmentVariable("SIDECAR_MODEL") ?? "model-router";
+// The kiosk's own llama.cpp server (OpenAI chat completions), for chats switched to Local. Empty = no local model.
+var localBaseUrl = Environment.GetEnvironmentVariable("SIDECAR_LOCAL_BASEURL") is { Length: > 0 } lu ? lu : null;
+var localContext = int.TryParse(Environment.GetEnvironmentVariable("SIDECAR_LOCAL_CONTEXT"), out var lc) ? lc : 65536;
+const string LocalModel = "local/qwen";
 
 var output = new ProtocolWriter(Console.OpenStandardOutput());
 string? token = null;
 var tokenReady = new TaskCompletionSource();
-var chats = Channel.CreateUnbounded<(string Id, string Text, bool Internal)>();
+var chats = Channel.CreateUnbounded<Turn>();
 var pendingTools = new ConcurrentDictionary<string, TaskCompletionSource<string>>();
 
 // ---- Read host messages -------------------------------------------------------------
@@ -52,10 +61,16 @@ var reader = Task.Run(async () =>
                     tokenReady.TrySetResult();
                     break;
                 case "chat":
-                    await chats.Writer.WriteAsync(((string?)msg!["id"] ?? Guid.NewGuid().ToString("N"), (string?)msg["text"] ?? "", false));
+                    await chats.Writer.WriteAsync(new Turn((string?)msg!["id"] ?? Guid.NewGuid().ToString("N"), (string?)msg["text"] ?? "", false,
+                        ConversationId((string?)msg["conversation"]), (string?)msg["model"] == "local"));
                     break;
                 case "end_conversation":
-                    await chats.Writer.WriteAsync(("end-" + Guid.NewGuid().ToString("N")[..6], EndOfConversationPrompt, true));
+                    await chats.Writer.WriteAsync(new Turn("end-" + Guid.NewGuid().ToString("N")[..6], EndOfConversationPrompt, true,
+                        ConversationId((string?)msg!["conversation"]), false));
+                    break;
+                case "delete_conversation":
+                    if (ConversationId((string?)msg!["conversation"]) is { } gone)
+                        await chats.Writer.WriteAsync(new Turn("del-" + Guid.NewGuid().ToString("N")[..6], "", true, gone, false, Delete: true));
                     break;
                 case "tool_result":
                     if (pendingTools.TryRemove((string?)msg!["id"] ?? "", out var waiter))
@@ -387,7 +402,7 @@ string[] memoryToolNames = ["get_working_memory", "set_working_memory", "recall"
                             "record_episode", "list_skills", "read_skill", "create_skill", "run_skill"];
 
 #pragma warning disable MCPSDK001 // Named BYOK providers are experimental in the SDK.
-await using var session = await client.CreateSessionAsync(new CreateSessionOptions
+var template = new CreateSessionOptions
 {
     Model = model,
     // Stay inside our own folder: no git repo discovery, no config/instruction files from elsewhere.
@@ -411,6 +426,21 @@ await using var session = await client.CreateSessionAsync(new CreateSessionOptio
                 // The host refreshes the token over stdin; always hand the runtime the latest one.
                 BearerTokenProvider = _ => Task.FromResult(token ?? throw new InvalidOperationException("No token")),
             },
+            .. (localBaseUrl is null ? Array.Empty<NamedProviderConfig>() : new[]
+            {
+                new NamedProviderConfig
+                {
+                    Name = "local",
+                    Type = "openai",
+                    BaseUrl = localBaseUrl,
+                    WireApi = "completions",
+                    ApiKey = "local", // llama-server doesn't check it
+                },
+            }),
+        ],
+        Models = localBaseUrl is null ? [] :
+        [
+            new ProviderModelConfig { Id = "qwen", Provider = "local", Name = "Local (Qwen)", MaxContextWindowTokens = localContext, MaxOutputTokens = 8192 },
         ],
     },
     SystemMessage = new SystemMessageConfig
@@ -511,13 +541,14 @@ await using var session = await client.CreateSessionAsync(new CreateSessionOptio
         OnRequest = (_, _) => Task.FromResult(PermissionDecision.Reject("Tools are not enabled for this agent yet.")),
     },
     Events = new SessionEventOptions { Streaming = true },
-});
+};
+await using var session = await client.CreateSessionAsync(template.Clone());
 #pragma warning restore MCPSDK001
 
 string? currentId = null;
 TaskCompletionSource? turnDone = null;
 
-session.On<SessionEvent>(evt =>
+void OnSessionEvent(SessionEvent evt)
 {
     switch (evt)
     {
@@ -537,31 +568,113 @@ session.On<SessionEvent>(evt =>
             turnDone?.TrySetResult();
             break;
     }
-});
+}
+session.On<SessionEvent>(OnSessionEvent);
+
+// ---- Saved chats: one session per conversation, resumed from disk when reopened -----------------
+var conversations = new Dictionary<string, CopilotSession>(); // open ones, most recently used last
+var sessionModel = new Dictionary<CopilotSession, bool>();     // true = currently on the local model
+
+async Task<(CopilotSession Session, bool Fresh)> OpenConversationAsync(string conv)
+{
+    if (conversations.Remove(conv, out var open)) { conversations[conv] = open; return (open, false); }
+    CopilotSession s;
+    var fresh = false;
+    try
+    {
+#pragma warning disable MCPSDK001
+        var resume = new ResumeSessionOptions
+        {
+            Model = template.Model, WorkingDirectory = template.WorkingDirectory, EnableConfigDiscovery = template.EnableConfigDiscovery,
+            Git = template.Git, Instructions = template.Instructions, GitHub = template.GitHub, Inference = template.Inference,
+            SystemMessage = template.SystemMessage, Tools = template.Tools, Permissions = template.Permissions, Events = template.Events,
+        };
+#pragma warning restore MCPSDK001
+        s = await client.ResumeSessionAsync(conv, resume);
+    }
+    catch (Exception ex)
+    {
+        Log($"New session for {conv} ({ex.GetType().Name})");
+        var o = template.Clone();
+        o.SessionId = conv;
+        s = await client.CreateSessionAsync(o);
+        fresh = true;
+    }
+    s.On<SessionEvent>(OnSessionEvent);
+    sessionModel[s] = false;
+    conversations[conv] = s;
+    while (conversations.Count > 4) // keep a few open; the rest are resumed when needed
+    {
+        var (oldId, old) = conversations.First();
+        conversations.Remove(oldId);
+        sessionModel.Remove(old);
+        await old.DisposeAsync();
+    }
+    return (s, fresh);
+}
+
+async Task CloseConversationAsync(string conv)
+{
+    if (conversations.Remove(conv, out var s)) { sessionModel.Remove(s); await s.DisposeAsync(); }
+}
 
 output.Write(new { type = "ready", model });
 
 // ---- Chat loop: one turn at a time -------------------------------------------------------
 var newConversation = false; // the system prompt already carries the memory digest for the first conversation
-await foreach (var (id, rawText, isInternal) in chats.Reader.ReadAllAsync())
+await foreach (var turn in chats.Reader.ReadAllAsync())
 {
-    var text = rawText;
-    if (!isInternal && newConversation)
+    var (id, rawText, isInternal, conv, wantLocal, delete) = turn;
+    if (delete)
     {
-        // A new conversation after an earlier one ended: refresh what you remember and which skills exist.
-        text = $"[New conversation. Memory refresh]\n{memory.Digest()}\n{skills.Catalog()}\n[User says]\n{rawText}";
-        newConversation = false;
+        try { await CloseConversationAsync(conv!); await client.DeleteSessionAsync(conv!); }
+        catch (Exception ex) { Log($"Couldn't delete {conv}: {ex.Message}"); }
+        output.Write(new { type = "idle", id });
+        continue;
+    }
+    var text = rawText;
+    var target = session;
+    try
+    {
+        if (conv is not null)
+        {
+            var (s, fresh) = await OpenConversationAsync(conv);
+            target = s;
+            if (fresh && !isInternal)
+                text = $"[New conversation. Memory refresh]\n{memory.Digest()}\n{skills.Catalog()}\n[User says]\n{rawText}";
+            var local = wantLocal && localBaseUrl is not null;
+            if (wantLocal && localBaseUrl is null)
+                output.Write(new { type = "error", id, message = "The local model isn't set up on the kiosk, so this reply uses the cloud." });
+            if (!isInternal && sessionModel.TryGetValue(s, out var onLocal) && onLocal != local)
+            {
+                await s.SetModelAsync(local ? LocalModel : model);
+                sessionModel[s] = local;
+            }
+        }
+        else if (!isInternal && newConversation)
+        {
+            // A new conversation after an earlier one ended: refresh what you remember and which skills exist.
+            text = $"[New conversation. Memory refresh]\n{memory.Digest()}\n{skills.Catalog()}\n[User says]\n{rawText}";
+            newConversation = false;
+        }
+    }
+    catch (Exception ex)
+    {
+        output.Write(new { type = "error", id, message = $"Couldn't open that chat: {ex.Message}" });
+        output.Write(new { type = "idle", id });
+        continue;
     }
     currentId = id;
     currentTurn = id;
     turnDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     try
     {
-        await session.SendAsync(new MessageOptions { Prompt = text });
-        if (await Task.WhenAny(turnDone.Task, Task.Delay(TimeSpan.FromMinutes(3))) != turnDone.Task)
+        await target.SendAsync(new MessageOptions { Prompt = text });
+        var limit = conv is not null && sessionModel.TryGetValue(target, out var l) && l ? TimeSpan.FromMinutes(6) : TimeSpan.FromMinutes(3);
+        if (await Task.WhenAny(turnDone.Task, Task.Delay(limit)) != turnDone.Task)
         {
-            await session.AbortAsync();
-            output.Write(new { type = "error", id, message = "Timed out after 3 minutes." });
+            await target.AbortAsync();
+            output.Write(new { type = "error", id, message = $"Timed out after {limit.TotalMinutes:0} minutes." });
         }
     }
     catch (Exception ex)
@@ -572,7 +685,8 @@ await foreach (var (id, rawText, isInternal) in chats.Reader.ReadAllAsync())
     if (isInternal)
     {
         memory.ClearWorking();
-        newConversation = true;
+        if (conv is null) newConversation = true;
+        else await CloseConversationAsync(conv);
     }
 }
 
@@ -580,6 +694,13 @@ await reader;
 return 0;
 
 static void Log(string message) => Console.Error.WriteLine($"[agent] {message}");
+
+/// <summary>A saved chat's id ("chat_" + 8-32 letters/digits), or null for anything else.</summary>
+static string? ConversationId(string? s) =>
+    s is not null && System.Text.RegularExpressions.Regex.IsMatch(s, "^chat_[A-Za-z0-9]{8,32}$") ? s : null;
+
+/// <summary>One queued turn: a chat message, an end-of-conversation memory pass, or a chat deletion.</summary>
+record Turn(string Id, string Text, bool Internal, string? Conversation, bool Local, bool Delete = false);
 
 /// <summary>Writes one JSON object per line to stdout; safe to call from SDK event threads.</summary>
 sealed class ProtocolWriter(Stream stream)

@@ -1439,6 +1439,7 @@ public sealed partial class MainWindow : Window
             new Azure.Identity.AzureCliCredential(),
             new Azure.Identity.InteractiveBrowserCredential());
         _agent = new AgentHost(a, credential, DispatcherQueue);
+        if (!string.Equals(a.LocalLlm.Mode, "off", StringComparison.OrdinalIgnoreCase)) _agent.Local = new LocalLlm(a.LocalLlm);
         _voice = new VoiceService(a, credential);
         _judge = EventJudge.Create(a, credential);
         _webSearch = WebSearch.Create(a, credential);
@@ -2202,6 +2203,7 @@ public sealed partial class MainWindow : Window
         _voice?.Dispose();
         if (_gateway is not null) _ = _gateway.DisposeAsync().AsTask();
         if (_agent is not null) _ = _agent.DisposeAsync().AsTask();
+        _agent?.Local?.Dispose();
         foreach (var t in _tiles) t.Dispose();
     }
 }
