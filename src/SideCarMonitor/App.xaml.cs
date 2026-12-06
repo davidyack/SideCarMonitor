@@ -166,6 +166,40 @@ public partial class App : Application
             return;
         }
 
+        // "--share-test <out.txt> <url-or-text> [image]": the Share fallback rules (no agent in the CLI) and, with an image,
+        // the attachment path: stored like POST /api/attachments, then looked at the way a chat turn with it would be.
+        if (cl.Contains("--share-test", StringComparer.OrdinalIgnoreCase))
+        {
+            var rest = cl.SkipWhile(x => !x.Equals("--share-test", StringComparison.OrdinalIgnoreCase)).Skip(1).ToList();
+            _ = Task.Run(async () =>
+            {
+                var sb = new System.Text.StringBuilder();
+                try
+                {
+                    var input = rest.ElementAtOrDefault(1) ?? "";
+                    var image = rest.ElementAtOrDefault(2);
+                    var fb = Services.ShareService.Fallback(input, Services.ShareService.FirstUrl(input), image is not null, null);
+                    sb.AppendLine($"Fallback: kind={fb.Kind} title={fb.Title} suggested={string.Join(",", fb.Suggested)} url={fb.Url}");
+                    if (image is not null)
+                    {
+                        var (settings, _) = AppSettings.Load();
+                        var credential = new Azure.Identity.ChainedTokenCredential(
+                            new Azure.Identity.AzureCliCredential(), new Azure.Identity.InteractiveBrowserCredential());
+                        var mime = Services.Attachments.AcceptedMime(image.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg")!;
+                        var id = Services.Attachments.Save(File.ReadAllBytes(image), mime);
+                        sb.AppendLine($"Stored {id}; loads back: {Services.Attachments.Load(id) is not null}; bad id rejected: {Services.Attachments.Load("att_../../x") is null}");
+                        var share = new Services.ShareService(null, Services.Vision.Create(settings.Assistant, credential));
+                        var (message, said) = await share.ComposeAsync(input.StartsWith("http") ? "" : input, [id]);
+                        sb.AppendLine($"User text for the guards: {said}").AppendLine("Agent message:").AppendLine(message);
+                    }
+                }
+                catch (Exception ex) { sb.AppendLine($"{ex.GetType().Name}: {ex.Message}"); }
+                File.WriteAllText(rest.ElementAtOrDefault(0) ?? Path.Combine(Path.GetTempPath(), "share-test.txt"), sb.ToString());
+                Environment.Exit(0);
+            });
+            return;
+        }
+
         if (cl.Contains("--pmcollab-login", StringComparer.OrdinalIgnoreCase) || cl.Contains("--pmcollab-tools", StringComparer.OrdinalIgnoreCase))
         {
             _ = Task.Run(async () =>

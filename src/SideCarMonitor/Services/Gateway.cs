@@ -289,6 +289,53 @@ public sealed class Gateway : IAsyncDisposable
         { s.SetPrivate(S(b, "path"), b["private"]?.GetValue<bool>() ?? true); return Results.Ok(new { ok = true }); }));
     }
 
+    /// <summary>Pictures in chat, and the Share sheet (see ShareService); set by the window.</summary>
+    public ShareService? Share { get; set; }
+
+    /// <summary>
+    /// Attachments (pictures for chat and Share; raw bytes in, an id out; kept 7 days) and Share: analyze what a shared
+    /// thing is, then act on it (to-do, reminder, calendar, idea radar, PMCollab, note). Refusals are 4xx { error }.
+    /// </summary>
+    private void MapShare(WebApplication app)
+    {
+        app.MapPost("/api/attachments", async (HttpRequest req, string? name, CancellationToken ct) =>
+        {
+            if (Attachments.AcceptedMime(req.ContentType) is not { } mime)
+                return Results.Json(new { error = "Send a JPEG, PNG or WebP image (Content-Type image/jpeg, image/png or image/webp)." }, statusCode: 400);
+            if (req.ContentLength > Attachments.MaxBytes) return Results.Json(new { error = "The image is over 15 MB." }, statusCode: 400);
+            using var ms = new MemoryStream();
+            var buffer = new byte[81920];
+            int n;
+            while ((n = await req.Body.ReadAsync(buffer, ct)) > 0)
+            {
+                ms.Write(buffer, 0, n);
+                if (ms.Length > Attachments.MaxBytes) return Results.Json(new { error = "The image is over 15 MB." }, statusCode: 400);
+            }
+            if (ms.Length == 0) return Results.Json(new { error = "The image is empty." }, statusCode: 400);
+            return Results.Json(new { id = Attachments.Save(ms.ToArray(), mime), kind = "image" });
+        });
+        app.MapGet("/api/attachments/{id}", (string id) =>
+            Attachments.Load(id) is { } a ? Results.File(a.Data, a.Mime) : Results.NotFound());
+
+        app.MapPost("/api/share/analyze", async (JsonObject b, CancellationToken ct) =>
+        {
+            if (Share is not { } share) return Results.Json(new { error = "Sharing isn't available on the kiosk." }, statusCode: 503);
+            string? S(string k) => b[k] is JsonValue v && v.TryGetValue<string>(out var s) && s.Trim().Length > 0 ? s.Trim() : null;
+            var ids = ShareService.Ids(b["attachments"]);
+            if (ids.FirstOrDefault(a => !Attachments.IsValidId(a)) is not null) return Results.Json(new { error = "Not an attachment id." }, statusCode: 400);
+            if (S("text") is null && S("url") is null && ids.Count == 0) return Results.Json(new { error = "Nothing to look at: send text, url or attachments." }, statusCode: 400);
+            var r = await share.AnalyzeAsync(S("text"), S("url"), ids, ct);
+            return Results.Json(new { kind = r.Kind, title = r.Title, summary = r.Summary, suggested = r.Suggested, url = r.Url });
+        });
+        app.MapPost("/api/share/action", async (JsonObject b, CancellationToken ct) =>
+        {
+            if (Share is not { } share) return Results.Json(new { error = "Sharing isn't available on the kiosk." }, statusCode: 503);
+            try { return Results.Json(new { ok = true, message = await share.ActionAsync(ShareService.ItemFrom(b), ct) }); }
+            catch (ShareService.ShareException ex) { return Results.Json(new { error = ex.Message }, statusCode: ex.Status); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { return Results.Json(new { error = ex.Message }, statusCode: 500); }
+        });
+    }
+
     /// <summary>Mail digests (one per hourly triage run): list, audio, archive a whole digest, Back to Inbox, run now.</summary>
     private void MapMail(WebApplication app)
     {
@@ -661,6 +708,7 @@ public sealed class Gateway : IAsyncDisposable
         MapMeetingsAndWeather(app);
         MapMail(app);
         MapNotes(app);
+        MapShare(app);
         // What the phone's home tiles show: unread signal and the newest one per feed, and the house at a glance.
         app.MapGet("/api/summary", async () =>
         {
@@ -694,11 +742,14 @@ public sealed class Gateway : IAsyncDisposable
         {
             if (_deps.Agent is not { } agent) return Results.Json(new { error = "The assistant isn't running." }, statusCode: 503);
             var text = b["text"]?.GetValue<string>()?.Trim() ?? "";
-            if (text.Length == 0) return Results.BadRequest(new { error = "Empty message" });
+            var attachments = ShareService.Ids(b["attachments"]);
+            if (text.Length == 0 && attachments.Count == 0) return Results.BadRequest(new { error = "Empty message" });
+            if (attachments.FirstOrDefault(a => !Attachments.IsValidId(a)) is not null) return Results.BadRequest(new { error = "Not an attachment id." });
             try
             {
                 await agent.EnsureStartedAsync();
-                var reply = await agent.AskAsync(text, "phone-", TimeSpan.FromMinutes(4), fromUser: true, userText: text);
+                var (message, said) = Share is { } share && attachments.Count > 0 ? await share.ComposeAsync(text, attachments) : (text, text);
+                var reply = await agent.AskAsync(message, "phone-", TimeSpan.FromMinutes(4), fromUser: true, userText: said);
                 return Results.Json(new { reply });
             }
             catch (Exception ex) { return Results.Json(new { error = ex.Message }, statusCode: 503); }
@@ -725,7 +776,7 @@ public sealed class Gateway : IAsyncDisposable
             return Results.File(wav, "audio/wav");
         });
 
-        // Chat with the agent. Client sends {"type":"chat","text":"..."}; the server streams
+        // Chat with the agent. Client sends {"type":"chat","text":"...","attachments":["att_..."]?}; the server streams
         // {"type":"delta"|"message"|"tool"|"idle"|"error", "id", "text"/"name"/"message"} back.
         app.Map("/api/chat", async (HttpContext ctx) =>
         {
@@ -980,13 +1031,21 @@ public sealed class Gateway : IAsyncDisposable
                 if (type == "chat")
                 {
                     var text = (string?)msg?["text"] ?? "";
+                    var attachments = ShareService.Ids(msg?["attachments"]).Where(Attachments.IsValidId).ToList();
                     try
                     {
                         // Register the id before sending so no early reply chunk is missed.
                         var id = "p" + Guid.NewGuid().ToString("N")[..7];
                         lock (myIds) myIds.Add(id);
                         outbox.Writer.TryWrite(JsonSerializer.Serialize(new { type = "accepted", id }));
-                        await agent.SendChatAsync(text, ct, id);
+                        if (attachments.Count > 0 && Share is { } share)
+                        {
+                            // Look at the pictures first (a few seconds); the chip shows it's happening.
+                            outbox.Writer.TryWrite(JsonSerializer.Serialize(new { type = "tool", id, name = "look_at_image" }));
+                            var (message, said) = await share.ComposeAsync(text, attachments, ct);
+                            await agent.SendChatAsync(message, ct, id, userText: said);
+                        }
+                        else await agent.SendChatAsync(text, ct, id);
                     }
                     catch (Exception ex)
                     {

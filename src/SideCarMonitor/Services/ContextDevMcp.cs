@@ -111,7 +111,7 @@ public sealed class ContextDevMcp
     }
 
     private static bool IsBackgroundTurn(string turn) =>
-        new[] { "review-", "brief-", "idea-", "li-", "xr-", "mail-", "prep-" }.Any(p => turn.StartsWith(p, StringComparison.Ordinal));
+        new[] { "review-", "brief-", "idea-", "li-", "xr-", "mail-", "prep-", "share-" }.Any(p => turn.StartsWith(p, StringComparison.Ordinal));
 
     /// <summary>Read-only only when the server says so (annotations.readOnlyHint); anything unmarked counts as a change.</summary>
     public static bool IsReadOnly(JsonNode? tool) =>

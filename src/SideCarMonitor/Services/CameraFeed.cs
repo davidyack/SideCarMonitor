@@ -46,6 +46,9 @@ public sealed class CameraFeed
 
     public int Count => _cameras.Count;
 
+    /// <summary>The cameras' names, in index order.</summary>
+    public IReadOnlyList<string> Names => _cameras.Select(c => c.Name).ToList();
+
     public bool IsBattery(int index) => index >= 0 && index < _cameras.Count && _cameras[index].StreamOnMotionOnly;
 
     /// <summary>The camera's picture: cached, refreshed per the rules above. Null if there's none and none can be had.</summary>
