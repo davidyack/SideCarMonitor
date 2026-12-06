@@ -94,6 +94,20 @@ enum class Screen { Home, Cameras, Weather, Activity, Tasks, Week, House, Linked
 private fun JsonObject?.str(key: String): String? =
     this?.get(key)?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }?.takeIf { it != "null" }
 
+/**
+ * The Cameras tile's event picture, decoded off the main thread and only as large as a tile needs: the
+ * power-of-two step that keeps the shorter side at least ~600 px (a full camera picture is several MB as a bitmap).
+ */
+private suspend fun decodeTilePicture(bytes: ByteArray, target: Int = 600): android.graphics.Bitmap? =
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val shorter = minOf(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (shorter > 0 && shorter / (sample * 2) >= target) sample *= 2
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
 // ---- Home: Windows Phone style tiles --------------------------------------------------------
 
 @Composable
@@ -163,7 +177,7 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
         val ev = recentCam
         val n = ev?.snapshots?.maxOrNull()
         value = if (ev == null || n == null || ev.id.isBlank()) null
-            else runCatching { vm.eventSnapshot(ev.id, n)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap() }.getOrNull()
+            else runCatching { vm.eventSnapshot(ev.id, n)?.let { decodeTilePicture(it) }?.asImageBitmap() }.getOrNull()
     }
     val camerasTile: @Composable (Modifier) -> Unit = { m ->
         val camValue = if (cams.isEmpty()) "--" else "${cams.count { it.live }}/${cams.size}"
@@ -297,6 +311,16 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
         }
         OutboxBanner(state.outbox, onRetry = vm::flushOutbox, onApprove = vm::approveOutbox, onDiscard = vm::discardOutbox)
         BriefCard(vm)
+    }
+
+    // The tile switcher leaves out the tiles that are off here (only what's loaded counts; unknown stays as it was).
+    LaunchedEffect(summary, mail, ideas) {
+        val known = buildMap {
+            if (summary != null) { put("workstream", summary?.workstream == null); put("stocks", summary?.stocks == null) }
+            if (mail != null) put("mail", mail?.available != true)
+            if (ideas != null) put("ideas", ideas?.available != true)
+        }
+        offHomeTiles = (offHomeTiles - known.keys) + known.filterValues { it }.keys
     }
 
     // Placed by the arrangeable grid (HomeGrid.kt): order, size and hidden per tile, saved per device and orientation.

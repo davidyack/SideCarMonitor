@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +44,19 @@ fun ScheduledScreen(vm: AppViewModel, onBack: () -> Unit) {
     var confirm by remember { mutableStateOf<ScheduledJobRow?>(null) }
     var reload by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
+    // Cancels still waiting in the outbox (kiosk out of reach): shown as "Cancel queued" until they go, since a
+    // reload (or the saved copy) still says active. When one is sent, the list reloads.
+    val outbox by Outbox.items.collectAsState()
+    val queuedCancels = remember(outbox) {
+        outbox.mapNotNull { item ->
+            Regex("^/api/scheduled/(.+)/cancel$").find(item.path)?.groupValues?.get(1)?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+        }.toSet()
+    }
+    var lastQueued by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(queuedCancels) {
+        if ((lastQueued - queuedCancels).isNotEmpty()) reload++
+        lastQueued = queuedCancels
+    }
 
     LaunchedEffect(reload) {
         val k = vm.kiosk
@@ -71,7 +85,8 @@ fun ScheduledScreen(vm: AppViewModel, onBack: () -> Unit) {
             jobs.forEach { j ->
                 Column(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(j.title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = if (j.status == "active") androidx.compose.ui.graphics.Color.White else SideCarColors.Muted)
-                    val whenText = when (j.status) {
+                    val cancelQueued = j.status == "active" && j.id in queuedCancels
+                    val whenText = if (cancelQueued) "Cancel queued · it goes when the kiosk is back" else when (j.status) {
                         "active" -> "Next: ${j.nextRunText ?: "—"}"
                         "cancelled" -> "Cancelled"
                         "missed" -> "Missed (the kiosk was off)"
@@ -84,7 +99,7 @@ fun ScheduledScreen(vm: AppViewModel, onBack: () -> Unit) {
                             color = if (j.lastStatus == "error" || j.lastStatus == "missed") SideCarColors.Alert else SideCarColors.Muted)
                         if (j.lastBody.isNotBlank()) Text(j.lastBody, fontSize = 14.sp)
                     }
-                    if (j.status == "active")
+                    if (j.status == "active" && !cancelQueued)
                         Text("Cancel", Modifier.heightIn(min = 48.dp).background(SideCarColors.Steel).clickable { confirm = j }
                             .padding(horizontal = 16.dp, vertical = 12.dp), fontSize = 15.sp)
                 }
@@ -103,10 +118,16 @@ fun ScheduledScreen(vm: AppViewModel, onBack: () -> Unit) {
                     scope.launch {
                         val k = vm.kiosk ?: run { message = "Not paired"; return@launch }
                         val body = kotlinx.serialization.json.buildJsonObject { put("device", kotlinx.serialization.json.JsonPrimitive("phone")) }.toString()
-                        val refused = Outbox.post(k, "/api/scheduled/${java.net.URLEncoder.encode(j.id, "UTF-8")}/cancel", body, "Cancel scheduled job")
-                        message = refused?.let { "Couldn't cancel: $it" } ?: "Cancelled: ${j.title}"
-                        if (refused == null) info = info?.let { i -> i.copy(jobs = i.jobs.map { if (it.id == j.id) it.copy(status = "cancelled") else it }) }
-                        reload++
+                        when (val r = Outbox.send(k, "/api/scheduled/${java.net.URLEncoder.encode(j.id, "UTF-8")}/cancel", body, "Cancel scheduled job")) {
+                            is Outbox.Result.Refused -> message = "Couldn't cancel: ${r.reason}"
+                            // Kept in the outbox: no reload, which would come from the saved copy and show it active again.
+                            is Outbox.Result.Offline -> message = "Cancel queued: it goes to the kiosk when it's back in reach"
+                            is Outbox.Result.Sent -> {
+                                message = "Cancelled: ${j.title}"
+                                info = info?.let { i -> i.copy(jobs = i.jobs.map { if (it.id == j.id) it.copy(status = "cancelled") else it }) }
+                                reload++
+                            }
+                        }
                     }
                 }) { Text("Cancel job") }
             },

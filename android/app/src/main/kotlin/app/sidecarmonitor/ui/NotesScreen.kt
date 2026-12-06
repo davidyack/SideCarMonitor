@@ -77,6 +77,8 @@ import app.sidecarmonitor.data.NoteStore
 import app.sidecarmonitor.data.NoteSync
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
@@ -93,12 +95,25 @@ fun NotesScreen(onBack: () -> Unit) {
     var version by remember { mutableIntStateOf(0) } // bumped after every change, to redraw the tree
     // Notes reopens where you left off: the last open note (found by path, else by id), else the last folder opened.
     val prefs = remember { context.getSharedPreferences("notes", android.content.Context.MODE_PRIVATE) }
-    val expanded = rememberSaveable(saver = listSaver()) { lastFolders(store, prefs).toMutableStateList() }
-    var openPath by rememberSaveable { mutableStateOf(lastNote(store, prefs)?.path) }
+    // Starts with nothing open: finding the last note reads files (and may scan every note), so it's resolved off the
+    // main thread below. `restored` stays true across rotation, so a rotated screen keeps what it had.
+    val expanded = rememberSaveable(saver = listSaver()) { mutableListOf<String>().toMutableStateList() }
+    var openPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var restored by rememberSaveable { mutableStateOf(false) }
     var showTree by rememberSaveable { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(openPath) { rememberOpen(store, prefs, openPath) }
+    // Saved only once restored, so the empty start can't wipe where you left off.
+    LaunchedEffect(openPath, restored) { if (restored) withContext(Dispatchers.IO) { rememberOpen(store, prefs, openPath) } }
     LaunchedEffect(Unit) {
+        if (!restored) {
+            val (folders, note) = withContext(Dispatchers.IO) {
+                val note = runCatching { lastNote(store, prefs) }.getOrNull()
+                runCatching { lastFolders(store, prefs, note) }.getOrDefault(emptyList()) to note?.path
+            }
+            folders.forEach { if (it !in expanded) expanded.add(it) }
+            if (openPath == null) openPath = note
+            restored = true
+        }
         // A folder you open becomes "the last folder"; the open folders are kept too, so the tree looks the same next time.
         var before = expanded.toList()
         androidx.compose.runtime.snapshotFlow { expanded.toList() }.collect { now ->
@@ -136,7 +151,7 @@ fun NotesScreen(onBack: () -> Unit) {
     }
     val editor: @Composable (Modifier) -> Unit = { m ->
         val path = openPath
-        if (path == null) Text("Pick a note, or make a new one.", m.padding(32.dp), color = SideCarColors.Muted, fontSize = 16.sp)
+        if (path == null) Text(if (restored) "Pick a note, or make a new one." else "", m.padding(32.dp), color = SideCarColors.Muted, fontSize = 16.sp)
         else NoteEditor(store, File(path), m, syncChanges,
             showTreeButton = twoPane && !showTree, onShowTree = { showTree = true },
             onBack = if (twoPane) null else ({ openPath = null }),
@@ -175,9 +190,9 @@ private fun lastNote(store: NoteStore, prefs: android.content.SharedPreferences)
 }
 
 /** The folders to show open: the ones open last time, plus the last folder (or the last note's folder) and its parents. */
-private fun lastFolders(store: NoteStore, prefs: android.content.SharedPreferences): List<String> {
+private fun lastFolders(store: NoteStore, prefs: android.content.SharedPreferences, lastNote: File?): List<String> {
     val out = prefs.getStringSet("expanded", emptySet()).orEmpty().map { File(store.root, it) }.filter { it.isDirectory }.map { it.path }.toMutableList()
-    val focus = lastNote(store, prefs)?.parentFile ?: prefs.getString("lastFolder", null)?.let { File(store.root, it) }
+    val focus = lastNote?.parentFile ?: prefs.getString("lastFolder", null)?.let { File(store.root, it) }
     var d = focus
     while (d != null && d.isDirectory && d.path.length > store.root.path.length) { if (d.path !in out) out.add(d.path); d = d.parentFile }
     return out

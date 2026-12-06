@@ -108,6 +108,7 @@ public static class Fluent
         {
             b.IsEnabled = false;
             try { await onClick(); }
+            catch (Exception ex) { Ui.ReportError(ex); }
             finally { b.IsEnabled = true; }
         };
         return b;

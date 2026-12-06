@@ -41,6 +41,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +60,12 @@ import androidx.compose.ui.unit.sp
  * where it isn't provided (e.g. the share screen) the button doesn't show.
  */
 val LocalTileSwitcher = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/**
+ * Home tiles that are off right now (Workstream, Stocks, Mail or Ideas turned off or unavailable on the kiosk), as the
+ * home screen last found them, so the switcher lists what the home grid shows. Unknown (not loaded yet) counts as on.
+ */
+internal var offHomeTiles by mutableStateOf<Set<String>>(emptySet())
 
 /** The header button; nothing when no switcher is provided. [beforeOpen] runs first (e.g. the note editor saves). */
 @Composable
@@ -93,10 +102,10 @@ fun switcherPage(screen: Screen): Screen = if (screen == Screen.Tasks) Screen.We
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TileSwitcherSheet(current: Screen, recent: List<Screen>, onDismiss: () -> Unit, onPick: (Screen) -> Unit) {
+fun TileSwitcherSheet(current: Screen, recent: List<Screen>, off: Set<String> = offHomeTiles, onDismiss: () -> Unit, onPick: (Screen) -> Unit) {
     val here = switcherPage(current)
-    // The user's home order for this screen size, hidden tiles left out.
-    val order = homeTileOrder()
+    // The user's home order for this screen size, hidden tiles and tiles that are off right now ([off]) left out.
+    val order = homeTileOrder().filter { it !in off }
     val shown = switchTiles.filter { it.id in order }.map { it.screen }.toSet()
     val recents = recent.map(::switcherPage).filter { it != here && it in shown }.distinct().take(3)
     val inOrder = switchTiles.filter { it.id == null } + order.mapNotNull { id -> switchTiles.firstOrNull { it.id == id } }

@@ -7,10 +7,37 @@ public partial class App : Application
 {
     private Window? _window;
 
+    /// <summary>True once the kiosk window is up (not one of the headless --flag modes).</summary>
+    private static volatile bool _windowed;
+
     public App()
     {
         InitializeComponent();
+        // Log anything that would otherwise end the app silently (WinUI only reports 0xc000027b). With the kiosk window
+        // up, a UI-thread exception from a tap or a draw is logged and the kiosk keeps running; in the headless --flag
+        // modes it isn't swallowed, so a broken run ends instead of hanging on with no window.
+        UnhandledException += (_, e) =>
+        {
+            LogCrash(_windowed ? "UI" : "UI (headless)", e.Exception);
+            if (_windowed) e.Handled = true;
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => LogCrash("AppDomain", e.ExceptionObject as Exception);
+        TaskScheduler.UnobservedTaskException += (_, e) => { LogCrash("Task", e.Exception); e.SetObserved(); };
         LibVLCSharp.Shared.Core.Initialize();
+    }
+
+    /// <summary>Appends the exception to %LOCALAPPDATA%\SideCarMonitor\crash.log (newest last, kept under ~1 MB).</summary>
+    internal static void LogCrash(string where, Exception? ex)
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarMonitor");
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, "crash.log");
+            if (File.Exists(path) && new FileInfo(path).Length > 1_000_000) File.Delete(path);
+            File.AppendAllText(path, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {where}: {ex}" + Environment.NewLine + Environment.NewLine);
+        }
+        catch (Exception) { }
     }
 
     public static string TasksPath { get; } = Path.Combine(
@@ -521,6 +548,7 @@ public partial class App : Application
 
         var (settings, createdNew) = AppSettings.Load();
         UiScale.Apply(Resources, settings.Display.UiScale);
+        _windowed = true;
         _window = new MainWindow(settings, createdNew);
         _window.Activate();
     }

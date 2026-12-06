@@ -17,15 +17,17 @@ public static class CameraTileRules
 
     /// <summary>
     /// The newest camera event (source "camera") that started within <see cref="Window"/> of <paramref name="now"/>,
-    /// or default. House, door, weather and system events never count.
+    /// or default. House, door, weather and system events never count, nor events cleared from Activity
+    /// (<paramref name="cleared"/>: Activity's Clear empties the tile too).
     /// </summary>
-    public static T? Recent<T>(IEnumerable<T> events, Func<T, string?> source, Func<T, DateTime?> start, DateTime now)
+    public static T? Recent<T>(IEnumerable<T> events, Func<T, string?> source, Func<T, DateTime?> start, DateTime now, Func<T, bool>? cleared = null)
     {
         T? best = default;
         DateTime bestAt = DateTime.MinValue;
         foreach (var e in events)
         {
             if (source(e) != "camera" || start(e) is not DateTime at) continue;
+            if (cleared is not null && cleared(e)) continue;
             var age = now - at;
             if (age > Window || age < -Skew) continue;
             if (at > bestAt) { best = e; bestAt = at; }

@@ -9,7 +9,7 @@ import java.time.ZoneId
 
 /**
  * The Cameras tile's recent event: the newest camera event (not house, door, weather or system) that started within
- * the last 10 minutes. Same rules as the kiosk and desk (SideCarTasks.CameraTileRules).
+ * the last 10 minutes, not cleared from Activity. Same rules as the kiosk and desk (SideCarTasks.CameraTileRules).
  */
 internal object RecentCameraEvent {
     private val WINDOW: Duration = Duration.ofMinutes(10)
@@ -21,7 +21,7 @@ internal object RecentCameraEvent {
             ?: runCatching { LocalDateTime.parse(a.start).atZone(ZoneId.systemDefault()).toInstant() }.getOrNull()
 
     fun pick(activity: List<ActivityItem>, now: Instant = Instant.now()): ActivityItem? =
-        activity.mapNotNull { a -> if (a.source != "camera") null else startOf(a)?.let { a to it } }
+        activity.mapNotNull { a -> if (a.source != "camera" || a.cleared) null else startOf(a)?.let { a to it } }
             .filter { (_, at) -> val age = Duration.between(at, now); age <= WINDOW && age >= SKEW.negated() }
             .maxByOrNull { it.second }?.first
 

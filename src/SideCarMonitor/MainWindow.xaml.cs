@@ -90,7 +90,7 @@ public sealed partial class MainWindow : Window
         LoadSavedEvents();
         ActivityView.Initialize(_events);
         ActivityView.HomeRequested += ShowHome;
-        ActivityView.Cleared += () => { SaveEvents(); RebuildShownEvents(); UpdateActivitySummary(); };
+        ActivityView.Cleared += () => { SaveEvents(); RebuildShownEvents(); UpdateActivitySummary(); UpdateCamerasTileEvent(); };
         ActivityView.WatchLiveRequested += i => { ActivityView.Visibility = Visibility.Collapsed; ShowCameras(); if (i < _tiles.Count) { _focused = _tiles[i]; LayoutTiles(); } };
         EventList.ItemsSource = _shownEvents;
         _events.CollectionChanged += (_, _) => { RebuildShownEvents(); UpdateActivitySummary(); };
@@ -2071,7 +2071,7 @@ public sealed partial class MainWindow : Window
     private void UpdateCamerasTileEvent()
     {
         var now = DateTime.Now;
-        var ev = SideCarTasks.CameraTileRules.Recent(_events, e => e.Source, e => e.Start, now);
+        var ev = SideCarTasks.CameraTileRules.Recent(_events, e => e.Source, e => e.Start, now, e => e.Cleared);
         if (ev is null)
         {
             if (CamerasTileEvent.Visibility == Visibility.Visible)
@@ -2217,7 +2217,7 @@ public sealed partial class MainWindow : Window
             _gateway.ClearActivity = () => // the gateway runs it on the UI thread and answers once it's done
             {
                 foreach (var ev in _events) ev.Cleared = true;
-                SaveEvents(); RebuildShownEvents(); UpdateActivitySummary(); ActivityView.Show();
+                SaveEvents(); RebuildShownEvents(); UpdateActivitySummary(); UpdateCamerasTileEvent(); ActivityView.Show();
             };
             await _gateway.StartAsync();
         }

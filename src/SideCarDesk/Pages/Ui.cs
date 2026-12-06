@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using SideCarDesk.Services;
 
 namespace SideCarDesk.Pages;
 
@@ -64,9 +65,30 @@ public static class Ui
         {
             b.IsEnabled = false;
             try { await onClick(); }
+            catch (Exception ex) { ReportError(ex); }
             finally { b.IsEnabled = true; }
         }), glyph, accent, background);
         return b;
+    }
+
+    /// <summary>Where a button's unexpected exception is shown (the window sets it to an error message at the top).</summary>
+    public static Action<string>? ErrorSink { get; set; }
+
+    /// <summary>
+    /// Shows an exception that escaped a button's async work (a pairing reset, a dropped connection, a disk error)
+    /// instead of letting it end the app, and logs it to crash.log.
+    /// </summary>
+    public static void ReportError(Exception ex)
+    {
+        App.LogCrash("Button", ex);
+        var text = ex switch
+        {
+            KioskOfflineException => "Kiosk out of reach, try again.",
+            UnauthorizedAccessException => ex.Message,
+            TimeoutException => "The kiosk didn't answer in time. Refresh to see whether it went through.",
+            _ => "Something went wrong: " + ex.Message,
+        };
+        try { ErrorSink?.Invoke(text); } catch (Exception) { }
     }
 
     public static StackPanel IconText(string glyph, string text) => new()

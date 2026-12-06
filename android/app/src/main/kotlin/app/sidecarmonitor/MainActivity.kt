@@ -189,7 +189,7 @@ class MainActivity : ComponentActivity() {
                         if (!state.assistantOpen && screen != Screen.Car && screen != Screen.LinkedIn && screen != Screen.X && !app.sidecarmonitor.ui.watchingCameraLive) MicFab({ vm.openAssistant(startListening = false) }, Modifier.align(Alignment.BottomEnd).padding(20.dp))
                     }
                     }
-                    if (switcherOpen) app.sidecarmonitor.ui.TileSwitcherSheet(screen, recentScreens, onDismiss = { switcherOpen = false; switcherFromChat = false }) { to ->
+                    if (switcherOpen) app.sidecarmonitor.ui.TileSwitcherSheet(screen, recentScreens, app.sidecarmonitor.ui.offHomeTiles, onDismiss = { switcherOpen = false; switcherFromChat = false }) { to ->
                         // Same as the home tile: To-do opens this week's plan. A to-do left open isn't carried along.
                         // Opened from the chat: the chat closes (docked or full screen) and the page shows.
                         switcherOpen = false

@@ -36,6 +36,16 @@ public class CameraTileRulesTests
     }
 
     [Fact]
+    public void Events_cleared_from_Activity_never_show()
+    {
+        var events = new[] { new Ev("camera", Now.AddMinutes(-6), "kept"), new("camera", Now.AddMinutes(-2), "cleared") };
+        var pick = CameraTileRules.Recent(events, e => e.Source, e => e.Start, Now, e => e.Name == "cleared");
+        Assert.Equal("kept", pick?.Name);
+        // Activity's Clear marks every event: the tile goes back to the live count.
+        Assert.Null(CameraTileRules.Recent(events, e => e.Source, e => e.Start, Now, _ => true));
+    }
+
+    [Fact]
     public void A_small_clock_skew_counts_but_far_future_does_not()
     {
         Assert.NotNull(Pick(new Ev("camera", Now.AddMinutes(1), "skew")));

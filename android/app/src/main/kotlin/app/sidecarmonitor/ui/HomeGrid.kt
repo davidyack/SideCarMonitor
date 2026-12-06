@@ -69,7 +69,9 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -270,6 +272,18 @@ fun HomeGrid(tiles: List<Pair<String, @Composable (Modifier) -> Unit>>, banners:
                     val w = cellW * p.w + gap * (p.w - 1)
                     val h = cellH * p.h + gap * (p.h - 1)
                     val size = visible.first { it.id == p.id }.size
+                    // TalkBack can't hold and drag: the same arranging as custom actions (swipe up/down on the tile).
+                    val label = switchTiles.firstOrNull { it.id == p.id }?.label ?: p.id
+                    val a11yActions = buildList {
+                        placements.getOrNull(index - 1)?.let { before -> add(CustomAccessibilityAction("Move $label earlier") {
+                            commit(HomeLayout.move(full, p.id, before.id)); true }) }
+                        placements.getOrNull(index + 1)?.let { after -> add(CustomAccessibilityAction("Move $label later") {
+                            commit(HomeLayout.move(full, p.id, after.id)); true }) }
+                        add(CustomAccessibilityAction("Resize $label (now ${size.label})") {
+                            commit(HomeLayout.update(full, p.id) { it.copy(size = it.size.next()) }); true })
+                        add(CustomAccessibilityAction("Hide $label") { commit(HomeLayout.update(full, p.id) { it.copy(hidden = true) }); true })
+                        if (!editing) add(CustomAccessibilityAction("Edit tiles") { editing = true; true })
+                    }
                     Box(
                         Modifier
                             .offset { at }
@@ -282,12 +296,13 @@ fun HomeGrid(tiles: List<Pair<String, @Composable (Modifier) -> Unit>>, banners:
                             .then(if (dragging) Modifier.shadow(12.dp) else Modifier),
                     ) {
                         CompositionLocalProvider(LocalHomeTileSize provides size) {
-                            content[p.id]?.invoke(Modifier.fillMaxSize())
+                            content[p.id]?.invoke(Modifier.fillMaxSize().semantics { customActions = a11yActions })
                         }
                         if (editing) {
                             // Covers the tile so a tap doesn't open its page while arranging.
                             Box(Modifier.fillMaxSize().border(2.dp, Color.White.copy(alpha = 0.8f))
-                                .clickable(remember { MutableInteractionSource() }, indication = null) {})
+                                .clickable(remember { MutableInteractionSource() }, indication = null) {}
+                                .semantics { contentDescription = "$label tile, size ${size.label}"; customActions = a11yActions })
                             EditButton(Modifier.align(Alignment.BottomStart), "Size ${size.label}, tap to change", onClick = {
                                 commit(HomeLayout.update(full, p.id) { it.copy(size = it.size.next()) })
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)

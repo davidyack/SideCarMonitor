@@ -41,6 +41,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Pages.Ui.ErrorSink = text => DispatcherQueue.TryEnqueue(() => Say(text, true));
         BuildRail();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1400, 860));
 
@@ -537,7 +538,7 @@ public sealed partial class MainWindow : Window
     private void DrawCamerasEvent()
     {
         var now = DateTime.Now;
-        var ev = SideCarTasks.CameraTileRules.Recent(Arr(_status, "activity"), a => Str(a, "source") ?? "camera", a => When(a, "start"), now);
+        var ev = SideCarTasks.CameraTileRules.Recent(Arr(_status, "activity"), a => Str(a, "source") ?? "camera", a => When(a, "start"), now, a => Flag(a, "cleared"));
         if (ev is null || When(ev, "start") is not { } start)
         {
             CamerasEvent.Visibility = Visibility.Collapsed;

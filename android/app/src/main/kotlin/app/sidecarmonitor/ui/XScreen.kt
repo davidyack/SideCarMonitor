@@ -66,10 +66,16 @@ fun XScreen(vm: AppViewModel, onBack: () -> Unit) {
 
     suspend fun reload() { info = runCatching { vm.kiosk?.x() }.getOrNull(); loaded = true }
     // A discussed post that isn't in the lists any more: look it up in the written briefing once.
+    var lookedUp by remember { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(nowIds) {
         val known = info?.let { it.signal + it.noise + it.saved }.orEmpty().map { it.id }.toSet() + briefingPosts.keys
-        if (nowIds.any { it !in known }) vm.kiosk?.let { k ->
-            k.briefingText("x")?.posts?.forEach { (id, e) -> k.xPostFrom(e)?.let { briefingPosts = briefingPosts + (id to it) } }
+        // Ids already looked up aren't fetched again (one missing from the written text too would otherwise
+        // refetch it on every paragraph).
+        val missing = nowIds.filter { it !in known && it !in lookedUp }
+        if (missing.isNotEmpty()) vm.kiosk?.let { k ->
+            val text = k.briefingText("x") ?: return@let // not reached: tried again on the next paragraph
+            lookedUp = lookedUp + missing
+            text.posts.forEach { (id, e) -> k.xPostFrom(e)?.let { briefingPosts = briefingPosts + (id to it) } }
         }
     }
     LaunchedEffect(Unit) { while (true) { reload(); delay(if (info?.busy == true || info?.podcast?.status == "preparing") 4_000 else 60_000) } }

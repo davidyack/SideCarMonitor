@@ -14,12 +14,11 @@ public sealed partial class MainWindow
         if (_summary is null) return;
         if (_summary["stocks"] is not { } st)
         {
-            // An older kiosk, or stocks turned off there.
-            StocksValue.Text = "--";
-            StocksDetail.Text = "Not set up";
-            StocksTile.Background = Res("TileSteel");
+            // An older kiosk, or stocks turned off there: hidden, like the phone (LinkedIn takes the whole column).
+            ShowStackedTile(StocksTile, "Stocks", false);
             return;
         }
+        ShowStackedTile(StocksTile, "Stocks", true);
         static double? Num(JsonNode? n, string k) => n?[k] is JsonValue v && v.TryGetValue<double>(out var d) ? d : null;
         var us = CultureInfo.GetCultureInfo("en-US");
         var pct = Num(st, "dayChangePct");
@@ -34,5 +33,27 @@ public sealed partial class MainWindow
             : !Flag(st, "connected") ? Str(st, "problem") ?? "No market data"
             : "Waiting";
         StocksTile.Background = Res(!priced || pct == 0 ? "TileSteel" : pct > 0 ? "TileEmerald" : "TileCrimson");
+    }
+
+    /// <summary>
+    /// Shows or hides a tile that shares a home column with another one (Stocks under LinkedIn, Workstream over X),
+    /// giving the other tile the whole column when hidden (both stacked tiles sit in a 1* row), and its rail icon with it.
+    /// </summary>
+    private void ShowStackedTile(Microsoft.UI.Xaml.Controls.Button tile, string page, bool shown)
+    {
+        var vis = shown ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
+        if (tile.Visibility != vis)
+        {
+            tile.Visibility = vis;
+            if (tile.Parent is Microsoft.UI.Xaml.Controls.Grid g)
+            {
+                var row = Microsoft.UI.Xaml.Controls.Grid.GetRow(tile);
+                if (row < g.RowDefinitions.Count)
+                    g.RowDefinitions[row].Height = shown ? new Microsoft.UI.Xaml.GridLength(1, Microsoft.UI.Xaml.GridUnitType.Star) : new Microsoft.UI.Xaml.GridLength(0);
+                g.RowSpacing = shown ? 12 : 0;
+            }
+        }
+        foreach (var (t, frame) in _railButtons)
+            if (t.Page == page) frame.Visibility = vis;
     }
 }

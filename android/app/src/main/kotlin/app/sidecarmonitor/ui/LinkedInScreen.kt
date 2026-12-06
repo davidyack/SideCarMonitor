@@ -69,10 +69,16 @@ fun LinkedInScreen(vm: AppViewModel, onBack: () -> Unit) {
 
     suspend fun reload() { info = vm.linkedIn(); loaded = true }
     // A discussed post that isn't in Signal/Noise (e.g. marked read elsewhere): look it up in the written briefing once.
+    var lookedUp by remember { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(nowIds) {
         val known = info?.let { it.signal + it.noise }.orEmpty().map { it.id }.toSet() + briefingPosts.keys
-        if (nowIds.any { it !in known }) vm.kiosk?.let { k ->
-            k.briefingText("linkedin")?.posts?.forEach { (id, e) -> k.liPostFrom(e)?.let { briefingPosts = briefingPosts + (id to it) } }
+        // Ids already looked up aren't fetched again (one missing from the written text too would otherwise
+        // refetch it on every paragraph).
+        val missing = nowIds.filter { it !in known && it !in lookedUp }
+        if (missing.isNotEmpty()) vm.kiosk?.let { k ->
+            val text = k.briefingText("linkedin") ?: return@let // not reached: tried again on the next paragraph
+            lookedUp = lookedUp + missing
+            text.posts.forEach { (id, e) -> k.liPostFrom(e)?.let { briefingPosts = briefingPosts + (id to it) } }
         }
     }
     LaunchedEffect(Unit) { while (true) { reload(); delay(if (info?.running == true || info?.podcast?.status == "preparing") 5_000 else 60_000) } }

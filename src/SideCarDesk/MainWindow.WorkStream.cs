@@ -10,12 +10,11 @@ public sealed partial class MainWindow
         if (_summary is null) return;
         if (_summary["workstream"] is not { } ws)
         {
-            // An older kiosk, or coWorkStream turned off there.
-            WorkStreamValue.Text = "--";
-            WorkStreamDetail.Text = "Not set up";
-            WorkStreamTile.Background = Res("TileCrimson");
+            // An older kiosk, or coWorkStream turned off there: hidden, like the phone (X takes the whole column).
+            ShowStackedTile(WorkStreamTile, "Workstream", false);
             return;
         }
+        ShowStackedTile(WorkStreamTile, "Workstream", true);
         var waiting = Int(ws, "waiting");
         var needs = Int(ws, "needsYou");
         var connected = Flag(ws, "connected");

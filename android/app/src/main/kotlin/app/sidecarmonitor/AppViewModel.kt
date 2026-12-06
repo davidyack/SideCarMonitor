@@ -420,13 +420,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             s.copy(week = week, tasks = tasks, taskMessage = null)
         }
         viewModelScope.launch {
-            val c = client ?: return@launch
+            val c = client ?: run { dropPendingTask(temp.id, "Not paired with the kiosk, so the to-do wasn't added."); return@launch }
             try {
                 c.addTask(clean, pinToday)
                 val tasks = runCatching { c.tasks() }.getOrNull()
                 _state.update { it.copy(tasks = tasks ?: it.tasks, taskMessage = null) }
                 if (_state.value.week != null) loadWeek()
-            } catch (e: Exception) { _state.update { it.copy(taskMessage = e.message) } }
+            } catch (e: SideCarClient.Queued) {
+                _state.update { it.copy(taskMessage = e.message) } // stays shown; the outbox sends it
+            } catch (e: Exception) {
+                dropPendingTask(temp.id, e.message) // refused: it isn't coming, so the temporary row goes
+            }
+        }
+    }
+
+    /** Takes a refused to-do's temporary row out of the weekly plan and the lists again, with why. */
+    private fun dropPendingTask(id: String, message: String?) {
+        _state.update { s ->
+            val week = s.week?.let { w ->
+                w.copy(days = w.days.map { d -> d.copy(tasks = d.tasks.filterNot { it.id == id }) }, noDay = w.noDay.filterNot { it.id == id })
+            }
+            val tasks = s.tasks?.let { t ->
+                t.copy(views = t.views.copy(today = t.views.today.filterNot { it.id == id }, upcoming = t.views.upcoming.filterNot { it.id == id }))
+            }
+            s.copy(week = week, tasks = tasks, taskMessage = message)
         }
     }
 
@@ -547,7 +564,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             var skipped = 0
             for ((i, uri) in uris.withIndex()) {
-                if (_state.value.pendingImages.size >= Attachments.MAX_COUNT) { skipped = uris.size - i; break }
+                // Pictures still being prepared (an earlier pick) count too, so two quick picks can't pass the limit.
+                if (_state.value.let { it.pendingImages.size + it.attaching } >= Attachments.MAX_COUNT) { skipped = uris.size - i; break }
                 _state.update { it.copy(attaching = it.attaching + 1) }
                 val r = try { Attachments.prepareOrError(getApplication(), uri) } finally { _state.update { it.copy(attaching = (it.attaching - 1).coerceAtLeast(0)) } }
                 r.onSuccess { f -> _state.update { it.copy(pendingImages = it.pendingImages + f.absolutePath) } }

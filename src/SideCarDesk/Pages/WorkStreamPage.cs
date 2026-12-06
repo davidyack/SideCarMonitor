@@ -223,9 +223,15 @@ public sealed class WorkStreamPage(Desk desk) : DeskPage(desk)
         }
         catch (KioskOfflineException) { Desk.Say("Kiosk out of reach, try again.", error: true); }
         catch (TimeoutException) { Desk.Say("The kiosk didn't answer in time. Refresh to see whether it went through.", error: true); }
+        catch (UnauthorizedAccessException ex) { Desk.Say(ex.Message, error: true); }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or System.Text.Json.JsonException or TaskCanceledException)
+        {
+            Desk.Say($"Couldn't do that: {ex.Message}. Refresh to see whether it went through.", error: true);
+        }
         finally { _busy = false; }
         Draw();
         try { await LoadAsync(); }
-        catch (Exception ex) when (ex is KioskOfflineException or InvalidOperationException or System.Text.Json.JsonException or HttpRequestException) { }
+        catch (Exception ex) when (ex is KioskOfflineException or InvalidOperationException or System.Text.Json.JsonException
+            or HttpRequestException or UnauthorizedAccessException or IOException or TimeoutException or TaskCanceledException) { }
     }
 }

@@ -70,6 +70,10 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import app.sidecarmonitor.AssistantState
 import app.sidecarmonitor.ChatLine
 import app.sidecarmonitor.UiState
@@ -280,6 +284,10 @@ private fun CopyOnLongPress(text: String, modifier: Modifier = Modifier, content
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     Box(modifier.pointerInput(text) {
         detectTapGestures(onLongPress = { haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); menu = true })
+    }.semantics(mergeDescendants = true) {
+        // TalkBack: the message reads as one item with a Copy action (swipe up/down), and double-tap-and-hold opens the menu.
+        customActions = listOf(CustomAccessibilityAction("Copy") { copyToClipboard(context, text); true })
+        onLongClick(label = "Copy menu") { menu = true; true }
     }) {
         content()
         androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
