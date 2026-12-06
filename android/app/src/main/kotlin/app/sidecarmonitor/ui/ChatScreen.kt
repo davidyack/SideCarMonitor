@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
@@ -92,7 +93,16 @@ fun ChatScreen(
     onAddImages: (List<android.net.Uri>) -> Unit = {},
     onRemoveImage: (String) -> Unit = {},
     onDraftTaken: () -> Unit = {},
+    /** Cloud | Local for this chat. */
+    onLocal: (Boolean) -> Unit = {},
+    /** History: the saved chats ([loadChats]), continue one ([openChat]) or delete one for good ([deleteChat]); each returns an error or null. */
+    loadChats: (suspend () -> Result<app.sidecarmonitor.data.ChatsInfo?>)? = null,
+    openChat: suspend (String) -> String? = { null },
+    deleteChat: suspend (String) -> String? = { null },
 ) {
+    var historyOpen by remember { mutableStateOf(false) }
+    if (historyOpen && loadChats != null)
+        ChatHistorySheet(state.conversation, loadChats, openChat, deleteChat, onDismiss = { historyOpen = false })
     var input by remember { mutableStateOf("") }
     // Text handed over by the share sheet's Ask SideCar: into the box once, ready for your question.
     LaunchedEffect(state.chatDraft) {
@@ -130,10 +140,14 @@ fun ChatScreen(
                     else -> "Ask anything, or tap the mic to talk"
                 }, fontSize = 13.sp, color = SideCarColors.Muted, maxLines = 1)
             }
+            if (loadChats != null) IconButton(onClick = { historyOpen = true }, Modifier.size(56.dp)) {
+                Icon(Icons.Filled.History, "Chat history", Modifier.size(28.dp))
+            }
             IconButton(onClick = onNewChat, Modifier.size(56.dp), enabled = state.lines.isNotEmpty()) {
                 Icon(Icons.Filled.Add, "New chat", Modifier.size(28.dp))
             }
         }
+        ModelToggle(state.chatLocal, state.localModel, onLocal, Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 6.dp))
 
         // Messages
         LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp), state = listState,
@@ -266,6 +280,7 @@ private fun AgentMessage(line: ChatLine) {
             }
         }
         if (line.text.isNotBlank()) Markdown(line.text)
+        if (line.local && (line.text.isNotBlank() || line.tools.isNotEmpty())) LocalBadge()
     }
 }
 

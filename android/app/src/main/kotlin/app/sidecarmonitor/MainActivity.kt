@@ -188,7 +188,8 @@ class MainActivity : ComponentActivity() {
                                 onVoice = { on -> if (on) talk() else vm.setVoiceMode(false) },
                                 onStop = { vm.stopTurn() }, onNewChat = vm::newChat, onClose = vm::closeAssistant,
                                 onApprove = vm::approveOutbox, onDiscard = vm::discardOutbox,
-                                onAddImages = vm::addImages, onRemoveImage = vm::removePendingImage, onDraftTaken = vm::consumeChatDraft)
+                                onAddImages = vm::addImages, onRemoveImage = vm::removePendingImage, onDraftTaken = vm::consumeChatDraft,
+                                onLocal = vm::setChatLocal, loadChats = vm::chats, openChat = vm::openSavedChat, deleteChat = vm::deleteSavedChat)
                         }
                         if (chatDocked) Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(460.dp).background(SideCarColors.Panel).safeDrawingPadding()) { chat() }
                         else chat()

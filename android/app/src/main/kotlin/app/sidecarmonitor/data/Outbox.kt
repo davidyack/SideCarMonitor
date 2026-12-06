@@ -54,11 +54,13 @@ object Outbox {
         val error: String? = null, val attempts: Int = 0,
         /** Pictures (downscaled files in app storage, see Attachments) uploaded just before it's sent; their ids go in "attachments". */
         val images: List<String> = emptyList(),
+        /** The saved chat a queued chat message belongs to (its reply goes back into that chat on the kiosk). */
+        val conversation: String? = null,
     )
 
     /** A reply to a queued chat message (shown in the chat, or as a notification when the app isn't open). */
     @Serializable
-    data class Answer(val id: String, val question: String, val reply: String, val at: Long)
+    data class Answer(val id: String, val question: String, val reply: String, val at: Long, val conversation: String? = null)
 
     sealed interface Result {
         data class Sent(val body: String) : Result
@@ -150,14 +152,14 @@ object Outbox {
     }
 
     /** Queues a chat message (or a voice recording) that couldn't go live. */
-    fun queueAsk(text: String, audioFile: String? = null, images: List<String> = emptyList()): Item {
+    fun queueAsk(text: String, audioFile: String? = null, images: List<String> = emptyList(), conversation: String? = null): Item {
         val label = when {
             audioFile != null -> "Voice message"
             images.isNotEmpty() && text.isBlank() -> if (images.size == 1) "A picture" else "${images.size} pictures"
             images.isNotEmpty() -> "Message with ${if (images.size == 1) "a picture" else "${images.size} pictures"}: ${text.take(40)}"
             else -> "Message: ${text.take(40)}"
         }
-        val item = Item(newId(), if (audioFile != null) "voice-ask" else "ask", label, System.currentTimeMillis(), text = text, audioFile = audioFile, images = images)
+        val item = Item(newId(), if (audioFile != null) "voice-ask" else "ask", label, System.currentTimeMillis(), text = text, audioFile = audioFile, images = images, conversation = conversation)
         upsert(item); scheduleRetry(); return item
     }
 
@@ -192,8 +194,8 @@ object Outbox {
                                 if (item.kind == "voice-ask") upsert(item.copy(kind = "ask", text = text))
                                 val ids = try { Attachments.uploadAll(client, item.images) }
                                     catch (e: IllegalStateException) { throw RefusedException(e.message ?: "The kiosk refused the picture") }
-                                val reply = client.ask(text, item.id, ids)
-                                val answer = Answer(item.id, text, reply, System.currentTimeMillis())
+                                val reply = client.ask(text, item.id, ids, item.conversation)
+                                val answer = Answer(item.id, text, reply, System.currentTimeMillis(), item.conversation)
                                 if (!answered.tryEmit(answer) || answered.subscriptionCount.value == 0) {
                                     _answers.value = _answers.value + answer; notifyAnswer(answer)
                                 }
