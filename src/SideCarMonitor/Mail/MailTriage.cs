@@ -598,7 +598,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         lock (_data) return Data.Items.FirstOrDefault(i => i.Id == id);
     }
 
-    private Digest? FindDigest(string id)
+    public Digest? FindDigest(string id)
     {
         lock (_data) return Data.Digests.FirstOrDefault(d => d.Id == id);
     }

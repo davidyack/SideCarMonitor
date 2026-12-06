@@ -396,7 +396,7 @@ public sealed partial class Gateway : IAsyncDisposable
         // The phone and desk fetch the audio only to play it: that counts as listening (later mail starts a new digest).
         app.MapGet("/api/mail/digest/{id}/audio", (string id) =>
         {
-            if (Mail is not { } m || m.Data.Digests.FirstOrDefault(g => g.Id == id) is not { } g || !m.AudioReady(g)) return Results.NotFound();
+            if (Mail is not { } m || m.FindDigest(id) is not { } g || !m.AudioReady(g)) return Results.NotFound();
             m.MarkPlayed(id);
             return Results.File(File.ReadAllBytes(m.AudioPath(g)), "audio/wav", enableRangeProcessing: true);
         });
