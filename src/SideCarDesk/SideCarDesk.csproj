@@ -24,6 +24,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\SideCarTasks\SideCarTasks.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- The Notes editor, built by src/NotesEditor (npm run build). -->
     <Content Include="Assets\notes-editor.html" CopyToOutputDirectory="PreserveNewest" />
     <!-- Live camera video: a <video> page using mpegts.js 1.8.2 (Apache-2.0, vendored from npm) to play the kiosk's FLV stream. -->

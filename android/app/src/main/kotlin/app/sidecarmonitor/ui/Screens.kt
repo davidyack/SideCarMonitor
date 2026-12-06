@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,6 +70,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.paint
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -152,11 +155,37 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
             icon = Icons.Filled.Thermostat, value = weather.str("temperature") ?: "--",
             detail = summary?.weatherNext ?: weather.str("condition") ?: "", label = "Weather")
     }
+    // The latest camera event while it started under 10 minutes ago (same rules as the kiosk's SideCarTasks.CameraTileRules);
+    // `now` ticks every second, so it leaves on time.
+    val recentCam = remember(activity, now.minute, now.second / 30) { RecentCameraEvent.pick(activity) }
+    val camPicture by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, recentCam?.id, recentCam?.snapshots?.maxOrNull()) {
+        val ev = recentCam
+        val n = ev?.snapshots?.maxOrNull()
+        value = if (ev == null || n == null || ev.id.isBlank()) null
+            else runCatching { vm.eventSnapshot(ev.id, n)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap() }.getOrNull()
+    }
     val camerasTile: @Composable (Modifier) -> Unit = { m ->
-        Tile(SideCarColors.Cobalt, m, onClick = { onOpen(Screen.Cameras) },
-            icon = Icons.Filled.Videocam,
-            value = if (cams.isEmpty()) "--" else "${cams.count { it.live }}/${cams.size}",
-            detail = "live", label = "Cameras")
+        val camValue = if (cams.isEmpty()) "--" else "${cams.count { it.live }}/${cams.size}"
+        val ev = recentCam
+        if (ev == null) Tile(SideCarColors.Cobalt, m, onClick = { onOpen(Screen.Cameras) },
+            icon = Icons.Filled.Videocam, value = camValue, detail = "live", label = "Cameras")
+        else Tile(SideCarColors.Cobalt, m, onClick = { onOpen(Screen.Cameras) },
+            backdrop = if (ev.id.isNotBlank()) camPicture else null, accent = if (ev.worth) SideCarColors.Amber else null) {
+            val wide = isWide()
+            Box(Modifier.fillMaxSize()) {
+                Icon(Icons.Filled.Videocam, null, Modifier.size(if (wide) 52.dp else 40.dp).align(Alignment.TopStart), tint = Color.White)
+                Text(camValue, Modifier.align(Alignment.TopEnd), fontSize = if (wide) 40.sp else 28.sp, color = Color.White)
+                Column(Modifier.align(Alignment.BottomStart)) {
+                    Text(RecentCameraEvent.what(ev), fontSize = if (wide) 15.sp else 13.sp, fontWeight = FontWeight.SemiBold,
+                        color = Color.White, maxLines = if (wide) 2 else 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Cameras", fontSize = if (wide) 22.sp else 18.sp, color = Color.White)
+                        Text("  ${ev.camera} · ${RecentCameraEvent.ago(ev)}", fontSize = if (wide) 14.sp else 12.sp,
+                            color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
     }
     val houseTile: @Composable (Modifier) -> Unit = { m ->
         Tile(SideCarColors.Teal, m, onClick = { onOpen(Screen.House) },
@@ -336,11 +365,19 @@ fun Tile(
     value: String = "",
     detail: String = "",
     label: String = "",
+    /** A faint picture behind the tile (the Cameras tile's recent event). */
+    backdrop: androidx.compose.ui.graphics.ImageBitmap? = null,
+    /** An edge in this colour (the Cameras tile's recent event worth a look). */
+    accent: Color? = null,
     content: (@Composable () -> Unit)? = null,
 ) {
     Box(
         modifier
             .background(color)
+            .then(if (backdrop != null) Modifier.clipToBounds().paint(
+                androidx.compose.ui.graphics.painter.BitmapPainter(backdrop), sizeToIntrinsics = false,
+                contentScale = ContentScale.Crop, alpha = 0.3f) else Modifier)
+            .then(if (accent != null) Modifier.border(3.dp, accent) else Modifier)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(14.dp),
     ) {

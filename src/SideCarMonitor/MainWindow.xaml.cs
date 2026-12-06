@@ -2040,6 +2040,7 @@ public sealed partial class MainWindow : Window
     {
         CamerasTileValue.Text = _tiles.Count == 0 ? "Set up" : $"{live}/{_tiles.Count}";
         CamerasTileDetail.Text = _tiles.Count == 0 ? "" : "live";
+        UpdateCamerasTileEvent();
 
         // Counts what Activity shows by default (worth a look); routine events don't light the tile.
         var today = _events.Count(e => e.Start.Date == DateTime.Today && !e.Cleared && e.Worth);
@@ -2051,6 +2052,40 @@ public sealed partial class MainWindow : Window
                                 : "Nothing worth a look";
         ActivityTile.Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[
             active is not null ? "AlertBrush" : "TileCrimson"];
+    }
+
+    /// <summary>
+    /// The latest camera event on the Cameras tile while it started under 10 minutes ago (SideCarTasks.CameraTileRules):
+    /// what (the description's first sentence, else the label), where and how long ago, over a faint copy of its picture,
+    /// with an amber edge when it's worth a look. Runs on the clock tick, so it leaves on time.
+    /// </summary>
+    private void UpdateCamerasTileEvent()
+    {
+        var now = DateTime.Now;
+        var ev = SideCarTasks.CameraTileRules.Recent(_events, e => e.Source, e => e.Start, now);
+        if (ev is null)
+        {
+            if (CamerasTileEvent.Visibility == Visibility.Visible)
+            {
+                CamerasTileEvent.Visibility = Visibility.Collapsed;
+                CamerasTileBackdrop.Visibility = Visibility.Collapsed;
+                CamerasTileImage.Source = null;
+            }
+            return;
+        }
+        if (CamerasTileBackdrop.Margin.Left == 0)
+        {
+            // The backdrop fills the whole tile, under the padding.
+            var p = (Thickness)Application.Current.Resources["TilePadding"];
+            CamerasTileBackdrop.Margin = new Thickness(-p.Left, -p.Top, -p.Right, -p.Bottom);
+            CamerasTileAccent.BorderThickness = new Thickness(Math.Max(3, p.Top / 4));
+        }
+        CamerasTileEventWhat.Text = SideCarTasks.CameraTileRules.What(ev.Description, ev.Label);
+        CamerasTileEventWhere.Text = $"{ev.CameraName} · {SideCarTasks.CameraTileRules.Ago(ev.Start, now)}";
+        CamerasTileEvent.Visibility = Visibility.Visible;
+        if (!ReferenceEquals(CamerasTileImage.Source, ev.Thumbnail)) CamerasTileImage.Source = ev.Thumbnail;
+        CamerasTileAccent.Visibility = ev.Worth ? Visibility.Visible : Visibility.Collapsed;
+        CamerasTileBackdrop.Visibility = ev.Thumbnail is not null || ev.Worth ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void CamerasTile_Click(object sender, RoutedEventArgs e) => ShowCameras();

@@ -327,11 +327,15 @@
                 </Grid>
             </Button>
 
-            <!-- Cameras (live) -->
+            <!-- Cameras (live); the latest camera event while it's under 10 minutes old (faint picture, amber edge if worth a look) -->
             <Button Grid.Column="2" Style="{StaticResource MetroTile}"
                     Background="{StaticResource TileCobalt}" Padding="{StaticResource TilePadding}"
                     Click="CamerasTile_Click" AutomationProperties.Name="Cameras">
                 <Grid>
+                    <Grid x:Name="CamerasTileBackdrop" Visibility="Collapsed" IsHitTestVisible="False">
+                        <Image x:Name="CamerasTileImage" Stretch="UniformToFill" Opacity="0.3" />
+                        <Border x:Name="CamerasTileAccent" BorderBrush="{StaticResource TileAmber}" Visibility="Collapsed" />
+                    </Grid>
                     <FontIcon Glyph="&#xE714;" FontSize="{StaticResource FontTileIcon}"
                               HorizontalAlignment="Left" VerticalAlignment="Top" />
                     <StackPanel HorizontalAlignment="Right" VerticalAlignment="Top">
@@ -340,7 +344,15 @@
                         <TextBlock x:Name="CamerasTileDetail" FontSize="{StaticResource FontCaption}"
                                    HorizontalAlignment="Right" Opacity="0.85" />
                     </StackPanel>
-                    <TextBlock Text="Cameras" FontSize="{StaticResource FontBody}" VerticalAlignment="Bottom" />
+                    <StackPanel VerticalAlignment="Bottom">
+                        <StackPanel x:Name="CamerasTileEvent" Visibility="Collapsed">
+                            <TextBlock x:Name="CamerasTileEventWhat" FontSize="{StaticResource FontCaption}" FontWeight="SemiBold"
+                                       TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                            <TextBlock x:Name="CamerasTileEventWhere" FontSize="{StaticResource FontCaption}" Opacity="0.85"
+                                       TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <TextBlock Text="Cameras" FontSize="{StaticResource FontBody}" />
+                    </StackPanel>
                 </Grid>
             </Button>
 

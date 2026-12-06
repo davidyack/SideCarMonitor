@@ -523,8 +523,62 @@ public sealed partial class MainWindow : Window
     /// <summary>"Dona Sarkar: The #MSIgnite keynote…" → "Dona Sarkar".</summary>
     private static string? Author(string? snippet) => snippet is not null && snippet.IndexOf(':') is var i and > 0 ? snippet[..i] : snippet;
 
+    private string? _camerasEventPicture;
+
+    /// <summary>
+    /// The latest camera event on the Cameras tile while it started under 10 minutes ago (SideCarTasks.CameraTileRules,
+    /// like the kiosk): what, where, how long ago, over a faint copy of its picture, amber edge when worth a look.
+    /// Redrawn on the clock tick (10 s), so it leaves on time.
+    /// </summary>
+    private void DrawCamerasEvent()
+    {
+        var now = DateTime.Now;
+        var ev = SideCarTasks.CameraTileRules.Recent(Arr(_status, "activity"), a => Str(a, "source") ?? "camera", a => When(a, "start"), now);
+        if (ev is null || When(ev, "start") is not { } start)
+        {
+            CamerasEvent.Visibility = Visibility.Collapsed;
+            CamerasBackdrop.Visibility = Visibility.Collapsed;
+            CamerasImage.Source = null;
+            _camerasEventPicture = null;
+            return;
+        }
+        CamerasEventWhat.Text = SideCarTasks.CameraTileRules.What(Str(ev, "description"), Str(ev, "kind"));
+        CamerasEventWhere.Text = $"{Str(ev, "camera")} · {SideCarTasks.CameraTileRules.Ago(start, now)}";
+        CamerasEvent.Visibility = Visibility.Visible;
+        var worth = ev["worth"] is null || Flag(ev, "worth"); // older kiosks don't send it
+        CamerasAccent.Visibility = worth ? Visibility.Visible : Visibility.Collapsed;
+        CamerasBackdrop.Visibility = Visibility.Visible;
+
+        // The event's latest picture (the one Activity shows), fetched once per picture.
+        var id = Str(ev, "id");
+        var shot = Arr(ev, "snapshots").Select(n => n is JsonValue v && v.TryGetValue<int>(out var i) ? i : -1).Where(i => i >= 0).DefaultIfEmpty(-1).Max();
+        var key = id is { Length: > 0 } && shot >= 0 ? $"{id}/{shot}" : null;
+        if (key == _camerasEventPicture) return;
+        _camerasEventPicture = key;
+        CamerasImage.Source = null;
+        if (key is not null && _client is { } client) _ = LoadCamerasPictureAsync(client, key);
+    }
+
+    private async Task LoadCamerasPictureAsync(KioskClient client, string key)
+    {
+        try
+        {
+            var slash = key.LastIndexOf('/');
+            var bytes = await client.GetBytesAsync($"/api/events/{Uri.EscapeDataString(key[..slash])}/snapshot/{key[(slash + 1)..]}");
+            if (_camerasEventPicture != key) return; // a newer event meanwhile
+            var bmp = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage { DecodePixelWidth = 480 };
+            using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+            await stream.WriteAsync(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(bytes));
+            stream.Seek(0);
+            await bmp.SetSourceAsync(stream);
+            if (_camerasEventPicture == key) CamerasImage.Source = bmp;
+        }
+        catch (Exception) { } // no picture: the tile still shows the text
+    }
+
     private void ShowClock()
     {
+        DrawCamerasEvent();
         ClockText.Text = DateTime.Now.ToString("h:mm");
         DateText.Text = DateTime.Now.ToString("ddd, MMM d");
         var next = Arr(_meetings, "meetings").FirstOrDefault(m => When(m, "end") > DateTime.Now);
