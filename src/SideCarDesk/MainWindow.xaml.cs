@@ -41,6 +41,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        BuildRail();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1400, 860));
 
         _refreshTimer = DispatcherQueue.CreateTimer();
@@ -131,7 +132,7 @@ public sealed partial class MainWindow : Window
     {
         PairingPage.Visibility = Visibility.Visible;
         ShowChat(false);
-        HomePage.Visibility = PageHost.Visibility = ChatFab.Visibility = Visibility.Collapsed;
+        HomePage.Visibility = PageHost.Visibility = ChatFab.Visibility = TileRailHost.Visibility = Visibility.Collapsed;
         BackButton.Visibility = RefreshButton.Visibility = Visibility.Collapsed;
         PageTitle.Text = "SideCar";
         SetLinkLine("Not paired", "MutedText");
@@ -267,6 +268,8 @@ public sealed partial class MainWindow : Window
         if (_current is not null && _current != next) _current.Hidden();
         _current = next;
         _page = page;
+        HighlightRail();
+        TileRailHost.Visibility = Visibility.Visible;
         HomePage.Visibility = page == "" ? Visibility.Visible : Visibility.Collapsed;
         PageHost.Visibility = next is not null ? Visibility.Visible : Visibility.Collapsed;
         ChatFab.Visibility = Visibility.Visible;
@@ -300,7 +303,7 @@ public sealed partial class MainWindow : Window
     {
         _chatOpen = open;
         ChatPage.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        var side = new Thickness(0, 0, open ? ChatPage.Width : 0, 0);
+        var side = new Thickness(RailWidth, 0, open ? ChatPage.Width : 0, 0);
         HomePage.Margin = side;
         PageHost.Margin = side;
         if (open) ChatInput.Focus(FocusState.Programmatic);

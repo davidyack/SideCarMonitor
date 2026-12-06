@@ -267,6 +267,7 @@ fun WeekScreen(
             }
             IconButton(onClick = { onWeek(-1) }, modifier = Modifier.size(56.dp)) { Icon(Icons.Filled.ChevronLeft, "Previous week", Modifier.size(32.dp)) }
             IconButton(onClick = { onWeek(1) }, modifier = Modifier.size(56.dp)) { Icon(Icons.Filled.ChevronRight, "Next week", Modifier.size(32.dp)) }
+            TileSwitcherButton()
         }
         run {
             // Needs me / Done one tap away, and a quick add (to today). Stays put while dragging so nothing jumps.

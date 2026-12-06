@@ -6,7 +6,7 @@
     xmlns:pages="using:SideCarDesk.Pages"
     Title="SideCar">
 
-    <Grid Background="{StaticResource DeskBackground}">
+    <Grid x:Name="RootGrid" Background="{StaticResource DeskBackground}" KeyboardAcceleratorPlacementMode="Hidden">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -59,7 +59,7 @@
         </ScrollViewer>
 
         <!-- Home: the kiosk's tiles, same places and colors -->
-        <Grid x:Name="HomePage" Grid.Row="1" Visibility="Collapsed" Padding="16,4,16,16" RowSpacing="12">
+        <Grid x:Name="HomePage" Grid.Row="1" Visibility="Collapsed" Margin="56,0,0,0" Padding="16,4,16,16" RowSpacing="12">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
@@ -250,8 +250,14 @@
             </Grid>
         </Grid>
 
+        <!-- Tile rail: every tile's icon down the left, the current page framed (MainWindow.Rail.cs; Ctrl+0..9) -->
+        <ScrollViewer x:Name="TileRailHost" Grid.Row="1" Visibility="Collapsed" HorizontalAlignment="Left" Width="56"
+                      VerticalScrollBarVisibility="Hidden" Background="{StaticResource DeskBackground}">
+            <StackPanel x:Name="TileRail" Spacing="2" Padding="4,4,4,12" HorizontalAlignment="Center" />
+        </ScrollViewer>
+
         <!-- A tile's page (Pages/*.cs, built in code) -->
-        <ContentControl x:Name="PageHost" Grid.Row="1" Visibility="Collapsed"
+        <ContentControl x:Name="PageHost" Grid.Row="1" Visibility="Collapsed" Margin="56,0,0,0"
                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" />
 
         <!-- Messages: errors, queued writes -->

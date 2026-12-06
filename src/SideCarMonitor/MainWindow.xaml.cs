@@ -80,6 +80,7 @@ public sealed partial class MainWindow : Window
         StartTempest();
         StartTasks();
         StartAssistant();
+        StartSwitcher();
 
         PlaceOnKioskMonitor();
 
@@ -503,7 +504,9 @@ public sealed partial class MainWindow : Window
     private readonly HashSet<string> _meetingPopups = [];
     private string? _popupJoinUrl;
 
-    private void ClockTile_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
+    private void ClockTile_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e) => ShowCalendar();
+
+    private void ShowCalendar()
     {
         XView.Visibility = Visibility.Collapsed;
         HideOverlayPages();
@@ -2157,7 +2160,8 @@ public sealed partial class MainWindow : Window
 
     private void Escape_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (_focused is not null) Unfocus(); else ShowHome();
+        if (SwitcherOpen) CloseSwitcher();
+        else if (_focused is not null) Unfocus(); else ShowHome();
         args.Handled = true;
     }
 

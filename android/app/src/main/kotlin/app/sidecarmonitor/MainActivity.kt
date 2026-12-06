@@ -71,6 +71,13 @@ class MainActivity : ComponentActivity() {
                 var screen by rememberSaveable { mutableStateOf(Screen.Home) }
                 var tasksTab by rememberSaveable { mutableStateOf("needsMe") } // which list the week's chips open
                 var pairError by rememberSaveable { mutableStateOf<String?>(null) }
+                // Tile switcher (the grid button in page headers): open or not, and the pages visited, newest first.
+                var switcherOpen by rememberSaveable { mutableStateOf(false) }
+                val recentScreens = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateListOf<Screen>() }
+                androidx.compose.runtime.LaunchedEffect(screen) {
+                    val page = app.sidecarmonitor.ui.switcherPage(screen)
+                    if (page != Screen.Home) { recentScreens.remove(page); recentScreens.add(0, page); if (recentScreens.size > 8) recentScreens.removeAt(recentScreens.lastIndex) }
+                }
 
                 val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
                     if (granted) vm.openAssistant(startListening = true) else vm.openAssistant(startListening = false)
@@ -110,6 +117,7 @@ class MainActivity : ComponentActivity() {
                     val twoPane = app.sidecarmonitor.ui.isTwoPane()
                     // Tablet: the chat docks on the right and the page keeps working beside it.
                     val chatDocked = wide && state.assistantOpen
+                    androidx.compose.runtime.CompositionLocalProvider(app.sidecarmonitor.ui.LocalTileSwitcher provides { switcherOpen = true }) {
                     Box(Modifier.fillMaxSize().padding(end = if (chatDocked) 460.dp else 0.dp).safeDrawingPadding()) {
                         @Composable
                         fun taskDetail(onBack: () -> Unit) =
@@ -163,6 +171,16 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         if (!state.assistantOpen && screen != Screen.Car && screen != Screen.LinkedIn && screen != Screen.X && !app.sidecarmonitor.ui.watchingCameraLive) MicFab({ vm.openAssistant(startListening = false) }, Modifier.align(Alignment.BottomEnd).padding(20.dp))
+                    }
+                    }
+                    if (switcherOpen) app.sidecarmonitor.ui.TileSwitcherSheet(screen, recentScreens, onDismiss = { switcherOpen = false }) { to ->
+                        // Same as the home tile: To-do opens this week's plan. A to-do left open isn't carried along.
+                        switcherOpen = false
+                        if (app.sidecarmonitor.ui.switcherPage(to) != app.sidecarmonitor.ui.switcherPage(screen)) {
+                            if (state.openTask != null) vm.closeTask()
+                            if (to == Screen.Week) vm.loadWeek(0)
+                            screen = to
+                        }
                     }
                     if (state.assistantOpen) {
                         val chat = @Composable {

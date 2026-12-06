@@ -115,6 +115,7 @@ fun FluentHeader(title: String, onBack: () -> Unit, actions: @Composable RowScop
             Text(title, Modifier.weight(1f).padding(start = 4.dp), color = Fluent.Text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             actions()
+            TileSwitcherButton()
         }
         savedAt?.let { at ->
             Row(Modifier.padding(start = 48.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
