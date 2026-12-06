@@ -741,6 +741,62 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) { return new { error = ex.Message }; }
     }
 
+    // ---- Vision: attached pictures and camera pictures (the agent gets text, never the bytes) ----
+    private Vision? _vision;
+    private ShareService? _share;
+    private CameraFeed? _cameraFeed;
+    /// <summary>Camera pictures shared by the gateway (phone, desk) and the agent's camera_look.</summary>
+    private CameraFeed Cameras => _cameraFeed ??= new CameraFeed(() => _cameraConfigs);
+
+    private static string ArgText(AgentHost.ToolCall call, string key) =>
+        call.Args?[key] is System.Text.Json.Nodes.JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : "";
+
+    private async Task<object?> LookAtImageAsync(AgentHost.ToolCall call)
+    {
+        if (_share is null) return new { error = "Pictures aren't available." };
+        var id = ArgText(call, "attachment");
+        if (!Attachments.IsValidId(id)) return new { error = "Pass the attachment id from the message, like att_0123456789ab." };
+        var question = ArgText(call, "question");
+        return new { attachment = id, sees = await Task.Run(() => _share.LookAsync(id, question.Length > 0 ? question : null)) };
+    }
+
+    private async Task<object?> CameraLookAsync(AgentHost.ToolCall call)
+    {
+        if (_vision is null) return new { error = "The kiosk can't look at pictures (assistant.foundryProject isn't set)." };
+        var feed = Cameras;
+        var names = feed.Names;
+        var name = ArgText(call, "camera");
+        var index = names.ToList().FindIndex(n => n.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (index < 0 && name.Length > 0)
+        {
+            var partial = names.Select((n, i) => (n, i)).Where(x => x.n.Contains(name, StringComparison.OrdinalIgnoreCase)
+                || name.Contains(x.n, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (partial.Count == 1) index = partial[0].i;
+        }
+        if (index < 0) return new { error = $"No camera called '{name}'.", cameras = names };
+        var battery = feed.IsBattery(index);
+        // Never wake a battery camera from a background turn (no user words behind it).
+        var background = _agent?.TurnText(call.Turn) is null;
+        var fresh = battery && !background && call.Args?["fresh"] is System.Text.Json.Nodes.JsonValue fv && fv.TryGetValue<bool>(out var f) && f;
+        var shot = await feed.GetAsync(index, fresh, CancellationToken.None);
+        if (shot is null) return new { error = $"No picture from {names[index]} yet." + (battery && !fresh ? " It's a battery camera: ask with fresh=true to wake it." : "") };
+        var question = ArgText(call, "question");
+        try
+        {
+            var sees = await Task.Run(() => _vision.LookAsync(shot.Full, "image/jpeg", question.Length > 0 ? question : null));
+            var age = DateTime.Now - shot.At;
+            return new
+            {
+                camera = names[index], battery, sees,
+                takenAt = shot.At.ToString("ddd MMM d h:mm:ss tt"),
+                minutesAgo = Math.Round(age.TotalMinutes, 1),
+                lastStoredPicture = (battery && !fresh) || age > TimeSpan.FromMinutes(1),
+                note = battery && !fresh ? (background ? "Battery camera: its last stored picture (background tasks never wake it)." : "Battery camera: its last stored picture; fresh=true wakes it.") : null,
+            };
+        }
+        catch (Exception ex) { return new { error = ex.Message }; }
+    }
+
     // ---- Context.dev MCP (assistant.contextDev; the key stays in the kiosk) ----
     private ContextDevMcp? _contextDev;
 
@@ -1362,6 +1418,7 @@ public sealed partial class MainWindow : Window
         _voice = new VoiceService(a, credential);
         _judge = EventJudge.Create(a, credential);
         _webSearch = WebSearch.Create(a, credential);
+        _vision = Vision.Create(a, credential);
         _contextDev = ContextDevMcp.Create(a.ContextDevMcp);
         if (_contextDev is not null) _contextDev.Enabled = a.ContextDev;
         if (_judge is not null) _judge.Interests = a.Interests;
@@ -1384,9 +1441,9 @@ public sealed partial class MainWindow : Window
         if (_x?.State is { PodcastAt: { } xAt, PodcastScript.Length: > 0 } xs) BriefingLedger.Record("X", xAt, xs.PodcastScript.Split("\n\n"));
         // Idea radar: PMCollab opportunities and wild ideas from the feeds (needs %APPDATA%\SideCarMonitor\pmcollab-profile.md).
         var profilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SideCarMonitor", "pmcollab-profile.md");
+        var pmc = new PmCollabMcp(a.PmCollabMcp);
         if (_agent is not null && File.Exists(profilePath))
         {
-            var pmc = new PmCollabMcp(a.PmCollabMcp);
             _ideas = new IdeaRadar(_agent, File.ReadAllText(profilePath))
             {
                 Tasks = _taskService, PmCollab = pmc.SignedIn ? pmc : null, UseContextDev = _contextDev is { Enabled: true },
@@ -1404,6 +1461,10 @@ public sealed partial class MainWindow : Window
             XView.Ideas = _ideas;
         }
         UpdateIdeasTile();
+        _share = new ShareService(_agent, _vision)
+        {
+            Tasks = _taskService, Ideas = _ideas, PmCollab = pmc.SignedIn ? pmc : null, Notes = () => Notes,
+        };
         LinkedInView.HomeRequested += ShowHome;
         IdeasView.HomeRequested += ShowHome;
         _linkedIn.Changed += () => DispatcherQueue.TryEnqueue(UpdateLinkedInTile);
@@ -1448,6 +1509,8 @@ public sealed partial class MainWindow : Window
                 ArgInt(call, "hours", 24, 0, 220), ArgInt(call, "days", 3, 0, 10), ArgInt(call, "pastHours", 0, 0, 24))),
             "flight_search" => FlightSearchAsync(call),
             "web_search" => WebSearchAsync(call),
+            "look_at_image" => LookAtImageAsync(call),
+            "camera_look" => CameraLookAsync(call),
             "decide" => _decide is null
                 ? Task.FromResult<object?>(new { error = "The decision model isn't set up (assistant.decisionDeployment)." })
                 : Task.Run<object?>(() => _decide.HandleAsync(call.Args as System.Text.Json.Nodes.JsonObject)),
@@ -1992,7 +2055,9 @@ public sealed partial class MainWindow : Window
             _gateway.MeetingPrep = _meetingPrep;
             _gateway.Ideas = _ideas;
             _gateway.Mail = _mail;
-            _gateway.Cameras = new CameraFeed(() => _cameraConfigs);
+            _gateway.Cameras = Cameras;
+            // Without the assistant, Share still saves to-dos and notes.
+            _gateway.Share = _share ??= new ShareService(_agent, _vision) { Tasks = _taskService, Ideas = _ideas, Notes = () => Notes };
             _gateway.Notes = Notes;
             _gateway.Forecast = WeatherForPhone;
             _gateway.WeatherNext = () => NextWeatherChange(_wxCloud?.Outlook, DateTime.Now);

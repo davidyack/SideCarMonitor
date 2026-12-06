@@ -115,6 +115,8 @@ public sealed class IdeaRadar(AgentHost agent, string profile)
         public DateTime? LastRun { get; set; }
         public string LastResult { get; set; } = "";
         public DateTime? LastDeepPass { get; set; }
+        /// <summary>Things you shared from the phone or desk (Share > Idea), read with the next batch; kept 14 days.</summary>
+        public List<Post> Shared { get; set; } = [];
     }
 
     public sealed record Post(string Source, string Id, string Author, string Text, string Link, DateTime At);
@@ -150,7 +152,13 @@ public sealed class IdeaRadar(AgentHost agent, string profile)
         try
         {
             Seed();
-            var fresh = posts.Where(p => !Data.SeenPosts.Contains(Key(p)) && p.Text.Length >= 60)
+            List<Post> shared;
+            lock (Data.Shared)
+            {
+                Data.Shared.RemoveAll(p => p.At < DateTime.Now.AddDays(-14));
+                shared = Data.Shared.ToList();
+            }
+            var fresh = posts.Concat(shared).Where(p => !Data.SeenPosts.Contains(Key(p)) && (p.Text.Length >= 60 || p.Source == "shared" && p.Text.Length > 0))
                 .OrderByDescending(p => p.At).Take(40 * maxBatches).ToList();
             int added = 0, merged = 0;
             foreach (var batch in fresh.Chunk(40))
@@ -179,6 +187,19 @@ public sealed class IdeaRadar(AgentHost agent, string profile)
     }
 
     private static string Key(Post p) => $"{p.Source}:{p.Id}";
+
+    private static string SourceLabel(string source) => source switch { "x" => "X", "shared" => "shared by the user", _ => "LinkedIn" };
+
+    /// <summary>
+    /// Share > Idea: something you shared (a link, a post, a picture's description) goes into the next analysis batch as a
+    /// post from "You (shared)", so it can back an existing idea as evidence or start a new one.
+    /// </summary>
+    public void AddShared(string text, string? link)
+    {
+        var post = new Post("shared", "S" + Guid.NewGuid().ToString("N")[..10], "You (shared)", text.Trim(), link ?? "", DateTime.Now);
+        lock (Data.Shared) Data.Shared.Add(post);
+        Save();
+    }
 
     private async Task<(int Added, int Merged)> AnalyzeAsync(Post[] posts)
     {
@@ -214,7 +235,7 @@ public sealed class IdeaRadar(AgentHost agent, string profile)
                   "company-search or web-search for who already does this, get-news-search for why now). At most 4 " +
                   "context_call calls in this batch; use no other tools.\n\nPOSTS:\n"
                 : "Use no tools.\n\nPOSTS:\n") +
-            string.Join("\n\n", posts.Select((p, i) => $"P{i + 1} [{(p.Source == "x" ? "X" : "LinkedIn")}, {p.Author}, {p.At:MMM d}]\n{(p.Text.Length > 700 ? p.Text[..700] + "…" : p.Text)}"));
+            string.Join("\n\n", posts.Select((p, i) => $"P{i + 1} [{SourceLabel(p.Source)}, {p.Author}, {p.At:MMM d}]\n{(p.Text.Length > 700 ? p.Text[..700] + "…" : p.Text)}"));
 
         var reply = await agent.AskAsync(prompt, "idea-", TimeSpan.FromMinutes(4));
         var json = reply.Trim();
@@ -326,7 +347,7 @@ public sealed class IdeaRadar(AgentHost agent, string profile)
             (i.LastResearch.Length > 0 ? $"Earlier research: {i.LastResearch}\n" : "") +
             $"Evidence ({i.Evidence.Count} posts from {i.Authors} people{(i.BothFeeds ? ", LinkedIn and X" : "")}):\n" +
             string.Join("\n", i.Evidence.OrderByDescending(e => e.At).Take(25)
-                .Select(e => $"- {e.Author} ({(e.Source == "x" ? "X" : "LinkedIn")}, {e.At:MMM d}): \"{Clip(e.Quote, 220)}\""));
+                .Select(e => $"- {e.Author} ({SourceLabel(e.Source)}, {e.At:MMM d}): \"{Clip(e.Quote, 220)}\""));
         var prompt =
             "You are the user's product strategist, maturing ideas from their idea radar. Re-evaluate each idea below with ALL " +
             "of its evidence: score it again 0-100 (it can go up or down: more independent, specific pain and demand raises it; " +
@@ -436,7 +457,7 @@ public sealed class IdeaRadar(AgentHost agent, string profile)
                       $"Score {idea.Score}" + (idea.LastChange.Length > 0 ? $" ({idea.LastChange})" : "") + "\n" +
                       (idea.LastResearch.Length > 0 ? $"Research: {idea.LastResearch}\n" : "") +
                       $"\nSource posts ({idea.Evidence.Count}):\n" +
-                      string.Join("\n", idea.Evidence.OrderByDescending(e => e.At).Select(e => $"- {e.Author} ({(e.Source == "x" ? "X" : "LinkedIn")}, {e.At:MMM d}): \"{e.Quote}\" {e.Link}"));
+                      string.Join("\n", idea.Evidence.OrderByDescending(e => e.At).Select(e => $"- {e.Author} ({SourceLabel(e.Source)}, {e.At:MMM d}): \"{e.Quote}\" {e.Link}"));
         var first = idea.Evidence.OrderByDescending(e => e.At).FirstOrDefault(e => e.Link.Length > 0)?.Link;
         var task = Tasks.Add(SideCarTasks.Actor.User, (idea.IsPmCollab ? "PMCollab idea - " : "Idea - ") + idea.Title, details,
             link: first, linkLabel: idea.Evidence.Count > 1 ? "latest source post" : "source post");
@@ -469,7 +490,7 @@ public sealed class IdeaRadar(AgentHost agent, string profile)
             sb.AppendLine();
             sb.AppendLine("Evidence (quotes picked by an AI agent from public posts; check the source):");
             foreach (var e in i.Evidence.Take(6))
-                sb.AppendLine($"- {e.Author} ({(e.Source == "x" ? "X" : "LinkedIn")}, {e.At:MMM d}): \"{e.Quote}\"" + (e.Link.Length > 0 ? $" {e.Link}" : ""));
+                sb.AppendLine($"- {e.Author} ({SourceLabel(e.Source)}, {e.At:MMM d}): \"{e.Quote}\"" + (e.Link.Length > 0 ? $" {e.Link}" : ""));
         }
         sb.AppendLine();
         sb.Append("Found by SideCar's feed radar in the user's LinkedIn and X feeds; the score and analysis are the agent's, not a decision.");
@@ -534,7 +555,7 @@ public sealed class IdeaRadar(AgentHost agent, string profile)
         {
             var tmp = StatePath + ".tmp";
             string text;
-            lock (Data.Ideas) text = JsonSerializer.Serialize(Data, Json);
+            lock (Data.Ideas) lock (Data.Shared) text = JsonSerializer.Serialize(Data, Json);
             File.WriteAllText(tmp, text);
             File.Move(tmp, StatePath, overwrite: true);
         }

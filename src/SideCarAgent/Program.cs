@@ -256,6 +256,22 @@ var contextTools = new[]
             await AskHostAsync("context_call", new { tool, arguments }, 90)),
 };
 string[] contextToolNames = ["context_tools", "context_call"];
+// ---- Vision: pictures the user attached, and camera pictures (the kiosk runs the vision model; read-only) -----
+var visionTools = new[]
+{
+    HostTool("look_at_image",
+        [Description("Looks again at an image the user attached (its id is in the message, like att_0123456789ab) and answers a question about it: details, readable text, counts, colors. The first description is already in the message; use this for anything it didn't cover.")]
+        async ([Description("The attachment id, e.g. att_0123456789ab")] string attachment,
+               [Description("What to find out about the image")] string question = "") =>
+            await AskHostAsync("look_at_image", new { attachment, question }, 120)),
+    HostTool("camera_look",
+        [Description("Looks at one of the home's camera pictures and answers a question about it (\"is anything in the driveway?\", \"is the garage door open?\"). Returns what the vision model sees plus when the picture was taken. Battery cameras give their last stored picture unless fresh is true, which wakes the camera (slower, uses battery; only when the user wants it now). Pass an unknown name to get the list of cameras.")]
+        async ([Description("Camera name, e.g. Driveway (case doesn't matter)")] string camera,
+               [Description("What to look for or answer")] string question = "",
+               [Description("Battery cameras only: wake the camera for a new picture instead of the last one")] bool fresh = false) =>
+            await AskHostAsync("camera_look", new { camera, question, fresh }, 120)),
+};
+string[] visionToolNames = ["look_at_image", "camera_look"];
 
 var taskTools = new[]
 {
@@ -472,13 +488,23 @@ await using var session = await client.CreateSessionAsync(new CreateSessionOptio
             context_tools once, then context_tools with a tool name for its arguments, then context_call. If it says it
             isn't enabled, say so and use web_search. Its tools that change things (monitors, batches, access policies,
             webhooks, feedback) only on the user's explicit request; background tasks can only use the read-only ones.
+
+            Pictures: you can see images the user attaches. The kiosk looks at each one first and puts a line like
+            [The user attached an image (att_...). What it shows: ...] in the message; answer from it, and call
+            look_at_image with that id for details it didn't cover. You can also look at the home cameras with
+            camera_look ("is anything in the driveway?", "is the garage door open?"): say when the picture was taken,
+            and only pass fresh=true to wake a battery camera when the user wants it right now.
+            Links: when a message contains a URL the user wants understood (shared, "what's this?", "is this worth
+            reading?"), find out what it is before answering. Use Context.dev: web-answers or web-scrape in compact or
+            markdown mode for one page, its brand/company tools for a company's site, get-news-search for news. If
+            Context.dev isn't enabled, use web_search. Never guess what a link is from its address alone.
             """ + "\n\n" + memory.Digest() + "\n\n" + skills.Catalog(),
     },
     // Only our own host-answered tools. No built-in tools (shell, files) until we decide on them together.
     Tools = new SessionToolOptions
     {
-        AvailableTools = ["get_local_weather", "get_weather_forecast", .. memoryToolNames, .. taskToolNames, .. homeToolNames, .. calendarToolNames, .. reminderToolNames, .. flightToolNames, .. webToolNames, .. decideToolNames, .. contextToolNames],
-        Definitions = [weatherTool, forecastTool, .. memoryTools, .. taskTools, .. homeTools, .. calendarTools, .. reminderTools, .. flightTools, .. webTools, .. decideTools, .. contextTools],
+        AvailableTools = ["get_local_weather", "get_weather_forecast", .. memoryToolNames, .. taskToolNames, .. homeToolNames, .. calendarToolNames, .. reminderToolNames, .. flightToolNames, .. webToolNames, .. decideToolNames, .. contextToolNames, .. visionToolNames],
+        Definitions = [weatherTool, forecastTool, .. memoryTools, .. taskTools, .. homeTools, .. calendarTools, .. reminderTools, .. flightTools, .. webTools, .. decideTools, .. contextTools, .. visionTools],
     },
     Permissions = new SessionPermissionOptions
     {

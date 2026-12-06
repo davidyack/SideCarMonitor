@@ -224,8 +224,7 @@ public sealed class AgentHost : IAsyncDisposable
         Message += OnMessage; Idle += OnIdle; Error += OnError;
         try
         {
-            await SendChatAsync(prompt, CancellationToken.None, id, fromUser: fromUser);
-            if (fromUser && userText is not null) _turnText[id] = userText; // what you actually said, for the guards
+            await SendChatAsync(prompt, CancellationToken.None, id, fromUser: fromUser, userText: userText); // userText: what you actually said, for the guards
             return (await done.Task.WaitAsync(timeout)).Trim();
         }
         finally
@@ -238,14 +237,16 @@ public sealed class AgentHost : IAsyncDisposable
     public string? TurnText(string turn) => _turnText.TryGetValue(turn, out var t) ? t : null;
 
     /// <param name="fromUser">False for turns the kiosk starts itself (e.g. to-do reviews).</param>
-    public async Task<string> SendChatAsync(string text, CancellationToken ct = default, string? id = null, bool fromUser = true)
+    /// <param name="userText">What the user actually said, when <paramref name="text"/> carries more (e.g. what an attached
+    /// picture shows); the guards (home, calendar, reminders) judge the turn by this.</param>
+    public async Task<string> SendChatAsync(string text, CancellationToken ct = default, string? id = null, bool fromUser = true, string? userText = null)
     {
         await EnsureStartedAsync(ct);
         id ??= Guid.NewGuid().ToString("N")[..8];
         if (fromUser && !id.StartsWith("review-", StringComparison.Ordinal))
         {
             if (_turnText.Count > 200) _turnText.Clear();
-            _turnText[id] = text;
+            _turnText[id] = userText ?? text;
         }
         await WriteAsync(new { type = "chat", id, text }, ct);
         return id;
