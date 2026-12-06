@@ -1584,10 +1584,11 @@ public sealed partial class MainWindow : Window
             _mail.Changed += () => DispatcherQueue.TryEnqueue(() =>
             {
                 UpdateMailTile();
-        if (_mail is { } mt) _ = Task.Run(() => mt.UpgradeDigestsAsync()); // tag older digests' lines with their messages
                 if (MailView.Visibility == Visibility.Visible) MailView.Render();
             });
         UpdateMailTile();
+        // Once at start (it raises Changed when done, so it must never run from the Changed handler).
+        if (_mail is { } mt) _ = Task.Run(() => mt.UpgradeDigestsAsync()); // tag older digests' lines with their messages
         _calendarTools = new CalendarTools(_calendar, _judge);
         _calendar.Changed += () => DispatcherQueue.TryEnqueue(UpdateMeetingTile);
         CalendarView.Initialize(_calendar, _calendarTools);
