@@ -2202,6 +2202,7 @@ public sealed partial class MainWindow : Window
             _gateway.StocksVision = () => _vision;
             _gateway.PositionFiles = _positionFiles;
             _gateway.Monitor = _positionMonitor;
+            _gateway.Insights = _stocksInsights;
             _gateway.Mail = _mail;
             _gateway.Cameras = Cameras;
             // Without the assistant, Share still saves to-dos and notes.

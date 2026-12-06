@@ -201,6 +201,16 @@ public sealed class PositionMonitor
             };
     }
 
+    /// <summary>The latest runs that published something (newest first), for Insights' monitor highlights. Titles were
+    /// masked for account totals when recorded.</summary>
+    public List<RunRecord> RecentFindings(int count = 6, int days = 14)
+    {
+        var since = DateTime.Now.AddDays(-days);
+        lock (_lock) return _state.Runs.Where(r => r.At >= since && r.Card != "none" && r.Title.Length > 0).Reverse().Take(count).ToList();
+    }
+
+    public int DailyTurns => _settings.MonitorDailyTurns;
+
     /// <summary>The last runs that covered one symbol (for its holding page).</summary>
     public List<RunRecord> RunsFor(string symbol)
     {

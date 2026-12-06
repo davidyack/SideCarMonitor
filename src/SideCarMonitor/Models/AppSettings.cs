@@ -178,6 +178,14 @@ public sealed class StocksSettings
     public string MonitorWeeklyTime { get; set; } = "17:30";
     /// <summary>Starting sensitivity for a new position file (1 = wake on ~2σ moves; the agent tunes it per name).</summary>
     public double MonitorSensitivity { get; set; } = 1.0;
+
+    // ---- Insights (Services/StocksInsights.cs): the Stocks landing's portfolio-manager view ----
+    /// <summary>Have the assistant write "Today's story" (the computed panels work either way).</summary>
+    public bool InsightsEnabled { get; set; } = true;
+    /// <summary>Insight story turns a day (scheduled + Refresh), separate from the monitor's budget.</summary>
+    public int InsightsDailyTurns { get; set; } = 6;
+    /// <summary>When the story is rewritten on trading days, Eastern time: after the open, midday, after the close.</summary>
+    public string InsightsTimes { get; set; } = "10:00,12:30,16:30";
 }
 
 /// <summary>The master copy of the notes the desk and phone apps sync with (see NoteStore).</summary>

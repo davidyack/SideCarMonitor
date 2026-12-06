@@ -30,6 +30,9 @@ public sealed partial class Gateway
     /// <summary>The position monitor (null without the assistant).</summary>
     public PositionMonitor? Monitor { get; set; }
 
+    /// <summary>The Insights tab's computed panels and story (null when stocks is off).</summary>
+    public StocksInsights? Insights { get; set; }
+
     private const int MaxCsvBytes = 2 * 1024 * 1024;
 
     /// <summary>A request's "monitor" field: true / false, or null when it's not there.</summary>
@@ -72,6 +75,7 @@ public sealed partial class Gateway
             return new { available = false, connected = false, problem = "Stocks is turned off on the kiosk", portfolios = Array.Empty<object>() };
         var snap = s.Snapshot();
         var t = snap.Total;
+        var iv = Insights?.Build();
         return new
         {
             available = true,
@@ -92,6 +96,9 @@ public sealed partial class Gateway
                 concentration = snap.Concentration.Select(c => new { portfolio = c.Portfolio, symbol = c.Symbol, weight = R(c.Weight, 1) }),
                 allocation = AllocationJson(snap.Allocation),
                 maturities = snap.Maturities.Select(MaturityJson),
+                // The portfolio-manager view (StocksInsights): percentages for totals, $ only for moves, gains and income.
+                story = iv?.Story, market = iv?.Market, attribution = iv?.Attribution, exposure = iv?.Exposure, income = iv?.Income,
+                calendar = iv?.Calendar, monitor = iv?.Monitor, performance = iv?.Performance, source = iv?.Source, builtAt = iv?.BuiltAt,
             },
             portfolios = snap.Portfolios.Select(v => new
             {
@@ -123,6 +130,7 @@ public sealed partial class Gateway
             sparkline = v.Series.Select(p => R(p.Value)),
             concentration = StockMath.Concentrated(v.Figures).Select(c => new { symbol = c.Symbol, weight = R(c.Weight, 1) }),
             allocation = AllocationJson(v.Allocation),
+            insights = Insights?.ForPortfolio(id),
             holdings = v.Figures.Holdings.Select(h =>
             {
                 var held = bySymbol.GetValueOrDefault(h.Symbol);
@@ -343,6 +351,22 @@ public sealed partial class Gateway
             }
             if (quote is null) return Results.Json(new { ok = false, symbol, error = problem ?? (s.HasToken ? $"{symbol} doesn't quote on Tradier" : "The kiosk has no Tradier token") }, statusCode: 404);
             return Results.Json(new { ok = true, quote = QuoteJson(quote), problem });
+        });
+
+        // Key stats for a holding page (market cap, P/E, yield, beta, sector, next earnings / ex-dividend, 52-week range).
+        app.MapGet("/api/stocks/stats/{symbol}", async (string symbol) =>
+        {
+            if (Stocks is null || Insights is not { } ins) return Refuse("Stocks is turned off on the kiosk", 404);
+            symbol = StockMath.NormalizeSymbol(Unescape(symbol));
+            if (!StockImportReview.IsValidSymbol(symbol)) return Refuse("That symbol isn't valid");
+            return Results.Json(await ins.StatsAsync(symbol));
+        });
+
+        // Refresh insights: rewrite Today's story now (rate-limited, within stocks.insightsDailyTurns). Live only.
+        app.MapPost("/api/stocks/insights/refresh", () =>
+        {
+            if (Stocks is null || Insights is not { } ins) return Refuse("Stocks is turned off on the kiosk", 404);
+            return ins.RequestRefresh() is { } why ? Refuse(why, 409) : Results.Json(new { ok = true });
         });
 
         // Chart points: 1d (5-minute, latest session), 1m and 1y (daily), 5y (weekly). Cached on the kiosk.

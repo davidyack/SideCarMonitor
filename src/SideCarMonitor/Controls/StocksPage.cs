@@ -50,6 +50,10 @@ public sealed partial class StocksPage : UserControl
     private StocksService? _svc;
     /// <summary>Position files for monitored holdings (set by the kiosk once stocks start).</summary>
     public PositionFileStore? PositionFiles { get; set; }
+    /// <summary>The Insights tab's panels and story (null when stocks is off).</summary>
+    public StocksInsights? Insights { get; set; }
+    /// <summary>Opens the Workstream page (monitor highlights).</summary>
+    public Action? WorkStreamRequested { get; set; }
     private Func<Vision?> _vision = () => null;
     private Func<nint> _hwnd = () => 0;
 
@@ -295,7 +299,7 @@ public sealed partial class StocksPage : UserControl
         _actions.Children.Add(Btn("", "Refresh", "PanelBorder", () => _ = RefreshNowAsync()));
 
         if (!snap.HasToken || snap.Problem is not null) _body.Children.Add(ProblemPanel(snap));
-        _body.Children.Add(Insights(snap));
+        _body.Children.Add(SummaryPanel(snap));
 
         var grid = new Grid { ColumnSpacing = Res<double>("Gap"), RowSpacing = Res<double>("Gap") };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -355,7 +359,7 @@ public sealed partial class StocksPage : UserControl
         return Panel(panel);
     }
 
-    private UIElement Insights(StocksService.StocksSnapshot s)
+    private UIElement SummaryPanel(StocksService.StocksSnapshot s)
     {
         var t = s.Total;
         var stack = new StackPanel { Spacing = 8 };
