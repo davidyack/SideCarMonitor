@@ -363,7 +363,7 @@ private fun DigestSections(d: MailDigest, sections: List<Section>, openSections:
 
 /**
  * A tagged line's Actions: a 48dp button whose menu covers each message of the line (grouped "From — Subject" when several): Open, Unsubscribe
- * (opens the List-Unsubscribe page to confirm, or a mail draft for a mailto: one; never sent for you), Summarize the whole thread (when the
+ * (opens the List-Unsubscribe page, where some senders unsubscribe at once, or a mail draft for a mailto: one; never sent for you), Summarize the whole thread (when the
  * conversation has more than one message), Back to Inbox; then Make a to-do for the line. Unsubscribe links and thread sizes load on tap.
  */
 @Composable
@@ -399,7 +399,7 @@ private fun LineActions(digestId: String, text: String, items: List<MailItem>, h
                 val link = a?.link?.ifEmpty { null } ?: item.link
                 if (link.isNotEmpty()) Entry("Open") { h.open(link) }
                 when {
-                    !a?.unsubscribeUrl.isNullOrEmpty() -> Entry("Unsubscribe (opens the page to confirm)") { h.open(a!!.unsubscribeUrl) }
+                    !a?.unsubscribeUrl.isNullOrEmpty() -> Entry("Opens the unsubscribe page (some unsubscribe immediately)") { h.open(a!!.unsubscribeUrl) }
                     !a?.unsubscribeMailto.isNullOrEmpty() -> Entry("Unsubscribe by email (opens a draft)") { h.draft(a!!.unsubscribeMailto) }
                 }
                 if ((a?.threadCount ?: 0) > 1) Entry("Summarize the whole thread (${a!!.threadCount})") { h.thread(digestId, item) }

@@ -8,7 +8,7 @@ namespace SideCarMonitor;
 /// Workstream tile: CoWorkStream Personal (see Services/CoWorkStream.cs). The tile counts the waiting cards and shows
 /// the most urgent title; the page lists them with their verbs. Every new card goes to Activity (Source "workstream");
 /// decisions, incidents and error/critical signals are worth a look, pop up (unless someone is using the kiosk) and are
-/// spoken outside quiet hours.
+/// spoken outside quiet hours (except scheduled-job cards: the job speaks those itself when it's "+speak").
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -95,6 +95,13 @@ public sealed partial class MainWindow
             shown = true;
         }
         if (quiet) return;
+        // Scheduled jobs speak their own results when they're "+speak" (and stay silent when they aren't): announcing the
+        // card here too would say a decision twice. The position monitor and retirement planner don't speak themselves.
+        if (c.Attribution == ScheduledJobs.Attribution)
+        {
+            if (shown && _scheduled?.SpeaksItself(c.Title) != true) PlayChime();
+            return;
+        }
         var spoken = c.Category switch
         {
             "decision" => $"A decision is waiting for you: {c.Title}",

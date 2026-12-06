@@ -20,21 +20,41 @@ public static partial class MailRules
     [GeneratedRegex(@"\(PR #\d+\)|\bpull request\b|\bPR #\d+|\bmerged #\d+|\bdependabot\b", RegexOptions.IgnoreCase)]
     private static partial Regex PrSubject();
 
-    /// <summary>
-    /// GitHub notification mail: from a github.com address (notifications@, noreply@ ...), or a subject that starts with a
-    /// repository tag like "[Org/repo]" (optionally after Re:/Fwd:).
-    /// </summary>
-    public static bool IsGitHub(string? fromAddress, string? subject)
+    private static bool FromGitHub(string? fromAddress)
     {
         var at = (fromAddress ?? "").LastIndexOf('@');
         var domain = at >= 0 ? fromAddress![(at + 1)..].Trim().ToLowerInvariant() : "";
-        return domain == "github.com" || domain.EndsWith(".github.com") || RepoTag().IsMatch((subject ?? "").Trim());
+        return domain == "github.com" || domain.EndsWith(".github.com", StringComparison.Ordinal);
     }
 
-    /// <summary>Strong GitHub signal (checked ahead of the sales/newsletter guesses): notifications@github.com or a repo-tagged subject.</summary>
-    public static bool IsGitHubNotification(string? fromAddress, string? subject) =>
+    /// <summary>
+    /// True when a message carries GitHub's own notification headers (X-GitHub-Reason, X-GitHub-Sender, or a List-Id
+    /// under github.com), which GitHub Enterprise mail from other domains has too. <paramref name="header"/> looks up a
+    /// header value by name (null when missing).
+    /// </summary>
+    public static bool HasGitHubHeaders(Func<string, string?>? header)
+    {
+        if (header is null) return false;
+        if (!string.IsNullOrWhiteSpace(header("X-GitHub-Reason")) || !string.IsNullOrWhiteSpace(header("X-GitHub-Sender"))) return true;
+        var listId = (header("List-Id") ?? "").Trim().TrimEnd('>').Trim();
+        return listId.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// GitHub notification mail: from a github.com address (notifications@, noreply@ ...), or a subject that starts with a
+    /// repository tag like "[Org/repo]" (optionally after Re:/Fwd:) on mail that has GitHub's headers. A "[Word/Word]"
+    /// subject alone isn't enough (plenty of other senders bracket "Team/Project" in subjects).
+    /// </summary>
+    public static bool IsGitHub(string? fromAddress, string? subject, bool gitHubHeaders = false) =>
+        FromGitHub(fromAddress) || gitHubHeaders && RepoTag().IsMatch((subject ?? "").Trim());
+
+    /// <summary>
+    /// Strong GitHub signal (checked ahead of the sales/newsletter guesses): notifications@github.com, or a repo-tagged
+    /// subject from a github.com sender or with GitHub's headers.
+    /// </summary>
+    public static bool IsGitHubNotification(string? fromAddress, string? subject, bool gitHubHeaders = false) =>
         string.Equals((fromAddress ?? "").Trim(), "notifications@github.com", StringComparison.OrdinalIgnoreCase)
-        || RepoTag().IsMatch((subject ?? "").Trim());
+        || (FromGitHub(fromAddress) || gitHubHeaders) && RepoTag().IsMatch((subject ?? "").Trim());
 
     /// <summary>Pull request activity (opened, merged, synchronized, reviews, comments on a PR) by its subject.</summary>
     public static bool IsGitHubPullRequest(string? subject) => PrSubject().IsMatch(subject ?? "");

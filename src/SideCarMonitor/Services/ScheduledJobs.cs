@@ -30,7 +30,8 @@ public sealed class ScheduledJobs
     public static string StorePath { get; } = Path.Combine(Folder, "scheduled-jobs.json");
     public static string LogPath { get; } = Path.Combine(Folder, "scheduled-jobs.log");
     public const string TurnPrefix = "sched-";
-    private const string Attribution = "SideCar > scheduled job";
+    /// <summary>The attribution on Workstream cards from scheduled jobs (the Workstream alert doesn't speak these: the job does, when it's "+speak").</summary>
+    public const string Attribution = "SideCar > scheduled job";
 
     private readonly AgentHost _agent;
     private readonly object _lock = new();
@@ -109,19 +110,37 @@ public sealed class ScheduledJobs
 
     public ScheduledJob? Find(string id) { lock (_lock) return _all.FirstOrDefault(j => j.Id == id); }
 
+    /// <summary>Titles of results a "+speak" job is about to publish (and say itself), with when.</summary>
+    private readonly Dictionary<string, DateTime> _speaking = [];
+
+    /// <summary>
+    /// True when a "+speak" job published a card with this title in the last 10 minutes and says it itself, so the
+    /// Workstream alert shouldn't chime over it.
+    /// </summary>
+    public bool SpeaksItself(string title)
+    {
+        lock (_speaking)
+        {
+            foreach (var old in _speaking.Where(s => DateTime.UtcNow - s.Value > TimeSpan.FromMinutes(10)).Select(s => s.Key).ToList()) _speaking.Remove(old);
+            return _speaking.Keys.Any(t => title.StartsWith(t.Length > 60 ? t[..60] : t, StringComparison.Ordinal) || t.StartsWith(title, StringComparison.Ordinal));
+        }
+    }
+
     /// <summary>Cancels an active job. Null when done (or it was already cancelled/finished), else a reason.</summary>
     public string? Cancel(string id, string by)
     {
         if (!ScheduledJobRules.IsValidId(id)) return "That job id isn't valid";
         var job = Find(id);
         if (job is null) return "No such scheduled job";
-        if (!job.Active) return null;
+        // A one-time job is already "done" while its run is in progress; cancelling it then still stops the delivery.
+        if (!job.Active && job.LastStatus != "running") return null;
         lock (_lock)
         {
             job.Status = "cancelled";
             job.CancelledAt = DateTime.Now;
             job.CancelledBy = by;
             job.NextRun = null;
+            job.NextRunUtc = null;
         }
         Save();
         Log(job.Id, "cancelled");
@@ -167,12 +186,13 @@ public sealed class ScheduledJobs
                 if (deliver is null) return new { error = "deliver must be workstream, workstream+phone or workstream+speak." };
                 if (ScheduledJobRules.CheckNew(when, ActiveCount, now) is { } problem) return new { error = problem, now = nowText };
                 if (when < now) when = now; // "now" said a moment ago
+                when = DateTime.SpecifyKind(when, DateTimeKind.Unspecified);
                 var title = S("title") is { } t ? ScheduledJobRules.Short(t, 120) : ScheduledJobRules.Short(instructions.Split('\n')[0], 80);
                 var job = new ScheduledJob
                 {
                     Id = ScheduledJobRules.NewId(), Title = title, Created = now, CreatedTurn = call.Turn, CreatedDevice = DeviceOf(call.Turn),
                     When = when, Repeat = repeat, Instructions = instructions, OriginalRequest = ScheduledJobRules.Short(userText!.Trim(), 2000),
-                    Deliver = deliver, NextRun = when,
+                    Deliver = deliver, NextRun = when, NextRunUtc = ScheduledJobRules.ToUtc(when),
                 };
                 lock (_lock) _all.Add(job);
                 Save();
@@ -232,18 +252,18 @@ public sealed class ScheduledJobs
         when = DateTime.SpecifyKind(when, DateTimeKind.Unspecified);
         var repeat = ScheduledJobRules.NormalizeRepeat(S("repeat")) ?? "x";
         var monitored = symbol.Length > 0 && IsMonitored?.Invoke(symbol) == true;
+        // At least an hour ahead (CheckMonitorFollowUp): a follow-up "now" would run straight away and just repeat this check.
         if (ScheduledJobRules.CheckMonitorFollowUp(when, repeat, monitored, ActiveMonitorFor(symbol), now) is { } problem)
         {
             SystemEvents.Report("Refused a monitor follow-up", problem, dedupe: TimeSpan.FromMinutes(30));
             return new { error = problem, now = nowText };
         }
-        if (when < now) when = now;
         var title = S("title") is { } t ? ScheduledJobRules.Short(t, 120) : $"{symbol}: " + ScheduledJobRules.Short(instructions.Split('\n')[0], 80);
         var job = new ScheduledJob
         {
             Id = ScheduledJobRules.NewId(), Title = title, Created = now, CreatedTurn = call.Turn, CreatedDevice = "position monitor",
             When = when, Repeat = "", Instructions = instructions, OriginalRequest = $"Position monitor follow-up for {symbol}",
-            Deliver = "workstream", NextRun = when, Kind = "monitor", Symbol = symbol,
+            Deliver = "workstream", NextRun = when, NextRunUtc = ScheduledJobRules.ToUtc(when), Kind = "monitor", Symbol = symbol,
         };
         lock (_lock) _all.Add(job);
         Save();
@@ -271,16 +291,23 @@ public sealed class ScheduledJobs
         {
             while (true)
             {
-                var now = DateTime.Now;
+                // Due times are compared in UTC, so the hour repeated when daylight saving ends is handled right.
+                var nowUtc = DateTime.UtcNow;
                 ScheduledJob? job;
-                lock (_lock) job = _all.Where(j => j.Active && j.NextRun is { } n && n <= now).OrderBy(j => j.NextRun).FirstOrDefault();
+                DateTime dueUtc;
+                lock (_lock)
+                {
+                    (job, dueUtc) = _all.Where(j => j.Active).Select(j => (Job: j, Due: ScheduledJobRules.DueUtc(j)))
+                        .Where(x => x.Due is { } d && d <= nowUtc).Select(x => (x.Job, x.Due!.Value)).OrderBy(x => x.Value).FirstOrDefault();
+                }
                 if (job is null) return;
-                var due = job.NextRun!.Value;
-                var timing = ScheduledJobRules.TimingOf(due, now);
+                var due = ScheduledJobRules.ToLocal(dueUtc);
+                var timing = ScheduledJobRules.TimingOf(dueUtc, nowUtc);
                 // Move on to the next run first, so a crash mid-run doesn't repeat the delivery.
                 lock (_lock)
                 {
-                    job.NextRun = ScheduledJobRules.NextAfter(job.When, job.Repeat, now > due ? now : due);
+                    job.NextRunUtc = ScheduledJobRules.NextAfterUtc(job.When, job.Repeat, nowUtc > dueUtc ? nowUtc : dueUtc);
+                    job.NextRun = job.NextRunUtc is { } nextUtc ? ScheduledJobRules.ToLocal(nextUtc) : null;
                     if (job.NextRun is null) job.Status = timing == ScheduledJobRules.Timing.Missed ? "missed" : "done";
                     job.LastRunId = "run_" + Guid.NewGuid().ToString("N")[..10];
                     job.LastStatus = timing == ScheduledJobRules.Timing.Missed ? "missed" : "running";
@@ -290,15 +317,22 @@ public sealed class ScheduledJobs
                 Save();
                 if (job.IsMonitorFollowUp)
                 {
+                    if (timing == ScheduledJobRules.Timing.Missed)
+                    {
+                        // More than 12 hours late (the kiosk was off): a stale check isn't handed over; the daily sweep covers it.
+                        Save();
+                        Log(job.Id, "missed");
+                        SystemEvents.Report("Monitor follow-up missed", $"{job.Title} · was due {due:ddd MMM d h:mm tt} while the kiosk was off");
+                        continue;
+                    }
                     // Not an agent turn here: the position monitor queues it (budget, priorities) and runs it itself.
                     lock (_lock)
                     {
                         job.LastRun = DateTime.Now;
                         job.Runs++;
-                        job.LastStatus = timing == ScheduledJobRules.Timing.Missed ? "late" : "ok";
-                        job.LastResult = "Handed to the position monitor";
+                        job.LastStatus = timing == ScheduledJobRules.Timing.Late ? "late" : "ok";
+                        job.LastResult = "Handed to the position monitor" + (timing == ScheduledJobRules.Timing.Late ? " (late)" : "");
                         job.LastDeliveredTo = "monitor";
-                        if (job.Status == "missed") job.Status = "done";
                     }
                     Save();
                     Log(job.Id, "monitor");
@@ -323,6 +357,23 @@ public sealed class ScheduledJobs
         {
             var reply = await _agent.AskAsync(Prompt(job, due, late), TurnPrefix, TimeSpan.FromMinutes(8));
             var env = ScheduledJobRules.ParseEnvelope(reply, job.Title);
+            bool cancelled;
+            lock (_lock) cancelled = job.Status == "cancelled";
+            if (cancelled)
+            {
+                // Cancelled while it ran: the result isn't delivered anywhere.
+                lock (_lock)
+                {
+                    job.LastRun = DateTime.Now;
+                    job.LastStatus = "cancelled";
+                    job.LastResult = "Cancelled while it ran; the result wasn't delivered";
+                    job.LastBody = "";
+                    job.LastDeliveredTo = "";
+                }
+                Save();
+                Log(job.Id, "cancelled-during-run");
+                return;
+            }
             var to = await DeliverAsync(job, env, late);
             lock (_lock)
             {
@@ -382,10 +433,12 @@ public sealed class ScheduledJobs
     private async Task<string> DeliverAsync(ScheduledJob job, ScheduledJobRules.Envelope env, bool late)
     {
         var footer = $"\n\n---\n_Scheduled job, asked {job.Created:ddd MMM d}: “{ScheduledJobRules.Short(job.OriginalRequest, 300)}”" + (late ? " · ran late (the kiosk was off when it was due)" : "") + "_";
-        string? problem;
-        if (WorkStream?.Invoke() is not { } ws) problem = "Workstream is turned off";
+        CoWorkStream.PublishOutcome outcome;
+        // Tell the Workstream alert before the card can arrive that this job says it itself (no chime on top).
+        if (job.Spoken) lock (_speaking) _speaking[ScheduledJobRules.Short(env.Title, env.Kind == "decision" ? 500 : 250)] = DateTime.UtcNow;
+        if (WorkStream?.Invoke() is not { } ws) outcome = new("Workstream is turned off");
         else if (env.Kind == "decision")
-            problem = await ws.PublishAsync("record_decision", new JsonObject
+            outcome = await ws.PublishCheckedAsync("record_decision", new JsonObject
             {
                 ["summary"] = ScheduledJobRules.Short(env.Title, 500),
                 ["options"] = new JsonArray(env.Options.Select(o =>
@@ -400,7 +453,7 @@ public sealed class ScheduledJobs
                 ["attribution"] = Attribution,
             });
         else
-            problem = await ws.PublishAsync("record_prepared", new JsonObject
+            outcome = await ws.PublishCheckedAsync("record_prepared", new JsonObject
             {
                 ["topic"] = ScheduledJobRules.Short(env.Title, 250),
                 ["context_blob"] = ScheduledJobRules.Short(env.Body, 20_000) + footer,
@@ -408,14 +461,18 @@ public sealed class ScheduledJobs
                 ["attribution"] = Attribution,
             });
 
+        var problem = outcome.Error;
         var to = problem is null ? "workstream" : "activity";
         if (problem is not null)
         {
-            // Workstream couldn't take it: Activity (worth a look) on the kiosk, phone and desk instead.
+            // Workstream couldn't take it (or didn't answer in time and the card wasn't found in its inbox afterwards):
+            // Activity (worth a look) on the kiosk, phone and desk instead.
             SystemEvents.Report("Scheduled job result went to Activity", $"Workstream: {problem}", dedupe: TimeSpan.FromHours(6));
             var plain = VoiceService.PlainText(env.Body);
             AddActivity?.Invoke($"Scheduled: {env.Title}" + (env.Kind == "decision" ? " (needs a decision)" : ""),
+                (outcome.Uncertain ? "(Workstream was slow to answer: this may already be in Workstream too.)\n" : "") +
                 ScheduledJobRules.Short(plain, 1500) + (env.Kind == "decision" ? "\nOptions: " + string.Join("; ", env.Options.Select(o => o.Label)) : ""));
+            if (outcome.Uncertain) to = "activity?workstream";
         }
         if (job.ToPhone) to += "+phone"; // the phone picks it up from /api/scheduled (lastRunId changes)
         if (job.Spoken && Speak is { } speak)

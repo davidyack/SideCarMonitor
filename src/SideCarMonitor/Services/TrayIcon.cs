@@ -4,18 +4,22 @@ namespace SideCarMonitor.Services;
 
 /// <summary>
 /// The kiosk's notification-area (tray) icon: the kiosk window has no taskbar button, so this is how you bring it
-/// back or quit it. Click: show the kiosk. Right-click: Show kiosk / Quit SideCar. Plain Win32 (Shell_NotifyIcon on a hidden message
-/// window); events arrive on the UI thread that created it.
+/// back or quit it. Click: show the kiosk. Right-click: Show kiosk / Quit SideCar. Plain Win32 (Shell_NotifyIcon on a hidden
+/// top-level window, not a message-only one, so it hears the "TaskbarCreated" broadcast and adds the icon again after
+/// Explorer restarts); events arrive on the UI thread that created it.
 /// </summary>
 public sealed class TrayIcon : IDisposable
 {
     private const int WM_APP_TRAY = 0x8000 + 1, WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205, WM_COMMAND = 0x0111;
     private const int NIM_ADD = 0, NIM_DELETE = 2, NIF_MESSAGE = 1, NIF_ICON = 2, NIF_TIP = 4;
     private const int CMD_OPEN = 1, CMD_QUIT = 2;
+    private const int WS_EX_TOOLWINDOW = 0x80;
 
     private readonly WndProc _proc; // kept alive: Windows calls it
     private readonly IntPtr _hwnd;
     private readonly IntPtr _icon;
+    private readonly string _tooltip;
+    private readonly uint _taskbarCreated;
     private bool _added;
 
     public event Action? OpenRequested;
@@ -31,12 +35,23 @@ public sealed class TrayIcon : IDisposable
             hInstance = hInstance, lpszClassName = "SideCarKioskTray",
         };
         RegisterClassEx(ref cls);
-        _hwnd = CreateWindowEx(0, "SideCarKioskTray", "SideCar tray", 0, 0, 0, 0, 0, new IntPtr(-3) /* message-only */, IntPtr.Zero, hInstance, IntPtr.Zero);
+        // Hidden top-level window (never shown, tool window so it never gets a taskbar button): message-only windows
+        // don't receive broadcasts such as TaskbarCreated.
+        _hwnd = CreateWindowEx(WS_EX_TOOLWINDOW, "SideCarKioskTray", "SideCar tray", 0, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, hInstance, IntPtr.Zero);
+        _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
+        if (_taskbarCreated != 0) ChangeWindowMessageFilterEx(_hwnd, _taskbarCreated, 1 /* MSGFLT_ALLOW */, IntPtr.Zero); // in case the kiosk runs elevated
         _icon = ExtractIcon(hInstance, Environment.ProcessPath ?? "", 0);
         if (_icon == IntPtr.Zero || _icon == new IntPtr(1)) _icon = LoadIcon(IntPtr.Zero, new IntPtr(32512)); // IDI_APPLICATION
+        _tooltip = tooltip.Length > 120 ? tooltip[..120] : tooltip;
+        Add();
+    }
+
+    /// <summary>Adds the icon (at start, and again whenever Explorer's taskbar is recreated).</summary>
+    private void Add()
+    {
         var data = Data();
         data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-        data.szTip = tooltip.Length > 120 ? tooltip[..120] : tooltip;
+        data.szTip = _tooltip;
         _added = Shell_NotifyIcon(NIM_ADD, ref data);
     }
 
@@ -52,6 +67,13 @@ public sealed class TrayIcon : IDisposable
             var ev = (int)(lParam.ToInt64() & 0xFFFF);
             if (ev == WM_LBUTTONUP) OpenRequested?.Invoke();
             else if (ev == WM_RBUTTONUP) ShowMenu();
+            return IntPtr.Zero;
+        }
+        if (_taskbarCreated != 0 && msg == _taskbarCreated)
+        {
+            // Explorer restarted: the old icon is gone and, with no taskbar button, the tray icon is the only way back.
+            _added = false;
+            Add();
             return IntPtr.Zero;
         }
         if (msg == WM_COMMAND)
@@ -121,4 +143,6 @@ public sealed class TrayIcon : IDisposable
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr ExtractIcon(IntPtr inst, string file, int index);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern bool Shell_NotifyIcon(int msg, ref NOTIFYICONDATA data);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string? name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll")] private static extern bool ChangeWindowMessageFilterEx(IntPtr h, uint msg, uint action, IntPtr changeInfo);
 }

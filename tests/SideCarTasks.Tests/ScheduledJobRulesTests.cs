@@ -113,6 +113,60 @@ public class ScheduledJobRulesTests
     }
 
     [Fact]
+    public void Hourly_across_fall_back_runs_both_one_oclocks()
+    {
+        var tz = Denver();
+        // Nov 7, 2027: 1:00 MDT (07:00Z), then clocks go back, 1:00 MST (08:00Z), 2:00 MST (09:00Z).
+        var first = new DateTime(2027, 11, 7, 0, 0, 0); // 06:00Z
+        var at0100Mdt = new DateTime(2027, 11, 7, 7, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(at0100Mdt, NextAfterUtc(first, "hourly", new DateTime(2027, 11, 7, 6, 0, 30, DateTimeKind.Utc), tz));
+        // Run at 1:00 MDT (a few seconds late): the next is 1:00 MST, not 2:00.
+        Assert.Equal(new DateTime(2027, 11, 7, 8, 0, 0, DateTimeKind.Utc), NextAfterUtc(first, "hourly", at0100Mdt.AddSeconds(20), tz));
+        Assert.Equal(new DateTime(2027, 11, 7, 9, 0, 0, DateTimeKind.Utc), NextAfterUtc(first, "hourly", new DateTime(2027, 11, 7, 8, 0, 20, DateTimeKind.Utc), tz));
+        // Both 1:00s show as 1:00 local.
+        Assert.Equal(new DateTime(2027, 11, 7, 1, 0, 0), ToLocal(new DateTime(2027, 11, 7, 8, 0, 0, DateTimeKind.Utc), tz));
+    }
+
+    [Fact]
+    public void Utc_next_run_keeps_wall_clock_for_daily()
+    {
+        var tz = Denver();
+        var first = new DateTime(2027, 11, 6, 9, 0, 0); // 15:00Z (MDT)
+        Assert.Equal(new DateTime(2027, 11, 7, 16, 0, 0, DateTimeKind.Utc), NextAfterUtc(first, "daily", new DateTime(2027, 11, 6, 15, 0, 5, DateTimeKind.Utc), tz));
+        Assert.Null(NextAfterUtc(first, "", new DateTime(2027, 11, 6, 15, 0, 5, DateTimeKind.Utc), tz));
+        // A one-time first run in the future comes back as itself.
+        Assert.Equal(new DateTime(2027, 11, 6, 15, 0, 0, DateTimeKind.Utc), NextAfterUtc(first, "daily", new DateTime(2027, 11, 6, 12, 0, 0, DateTimeKind.Utc), tz));
+    }
+
+    [Fact]
+    public void Ambiguous_local_time_converts_to_its_first_instant()
+    {
+        Assert.Equal(new DateTime(2027, 11, 7, 7, 30, 0, DateTimeKind.Utc), ToUtc(new DateTime(2027, 11, 7, 1, 30, 0), Denver()));
+        Assert.Equal(new DateTime(2027, 3, 14, 9, 0, 0, DateTimeKind.Utc), ToUtc(new DateTime(2027, 3, 14, 2, 30, 0), Denver())); // gap → 3:00 MDT
+    }
+
+    [Fact]
+    public void Due_uses_utc_when_saved_else_the_local_time()
+    {
+        var tz = Denver();
+        var job = new ScheduledJob { NextRun = new DateTime(2027, 11, 7, 1, 0, 0), NextRunUtc = new DateTime(2027, 11, 7, 8, 0, 0, DateTimeKind.Utc) };
+        Assert.Equal(new DateTime(2027, 11, 7, 8, 0, 0, DateTimeKind.Utc), DueUtc(job, tz));
+        job.NextRunUtc = null;
+        Assert.Equal(new DateTime(2027, 11, 7, 7, 0, 0, DateTimeKind.Utc), DueUtc(job, tz));
+        job.NextRun = null;
+        Assert.Null(DueUtc(job, tz));
+    }
+
+    [Fact]
+    public void Monitor_follow_ups_must_be_an_hour_ahead()
+    {
+        Assert.NotNull(CheckMonitorFollowUp(Now, "", true, 0, Now));
+        Assert.NotNull(CheckMonitorFollowUp(Now.AddMinutes(59), "", true, 0, Now));
+        Assert.Null(CheckMonitorFollowUp(Now.AddHours(1), "", true, 0, Now));
+        Assert.NotNull(CheckMonitorFollowUp(Now.AddMinutes(-5), "", true, 0, Now));
+    }
+
+    [Fact]
     public void Caps_and_bounds()
     {
         Assert.Null(CheckNew(Now.AddDays(1), 0, Now));

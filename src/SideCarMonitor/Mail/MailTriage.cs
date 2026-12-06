@@ -26,8 +26,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     public const string Root = "#  SideCar"; // "#" + two spaces: sorts near the top of the folder list
     /// <summary>Subfolders of Root. List posts go to Lists unless they're signal for you (ListSignal); GitHub notifications go to GitHub.</summary>
     public static readonly string[] Folders = ["Sales", "Newsletters", "Invites", "Orders & Receipts", "Lists", "Updates", "Dev", "GitHub", "Notifications", "Suspicious"];
-    /// <summary>Message bodies kept for summaries (newsletters are summarized from up to <see cref="NewsletterCut"/>).</summary>
-    private const int BodyKeep = 12000;
+
     private const int NewsletterCut = 8000;
 
     /// <summary>Your interests (assistant.interests), for what the mail briefing puts first.</summary>
@@ -125,6 +124,15 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     private static readonly string StatePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SideCarMonitor", "mail-triage.json");
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     private readonly SemaphoreSlim _gate = new(1, 1);
+    /// <summary>
+    /// Guards Data's lists and dictionaries (Items, Digests, a digest's ItemIds, FolderIds) and the items' thread fields:
+    /// the triage run (under _gate) changes them while gateway threads read them (Actions, thread summaries, lists) and
+    /// save. Never held across an await.
+    /// </summary>
+    private readonly object _data = new();
+    /// <summary>Serializes writes of mail-triage.json (taken before _data, never inside it).</summary>
+    private readonly object _file = new();
+    private bool _saveFailReported;
     public State Data { get; } = Load();
     public bool Busy { get; private set; }
     /// <summary>What the current run is doing ("Catch-up: sorting 23 of 50…"), for the page, tile and phone.</summary>
@@ -163,6 +171,10 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         catch (Exception ex)
         {
             Data.LastResult = $"Failed: {ex.Message}"; Save();
+            // Catch-up messages aren't summarized by later passes: don't keep their bodies around.
+            List<string> caughtUp;
+            lock (_data) caughtUp = Data.Items.Where(i => i.CatchUp).Select(i => i.Id).ToList();
+            foreach (var id in caughtUp) _bodies.Remove(id);
             return Data.LastResult;
         }
         finally { Busy = false; CatchingUp = false; Progress = ""; _gate.Release(); Changed?.Invoke(); }
@@ -173,8 +185,12 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     {
         // Since the last run (a little overlap), or the last 24 hours the first time. Catch-up covers everything before.
         var since = (Data.LastRun ?? DateTimeOffset.Now.AddHours(-24)).AddMinutes(-10).UtcDateTime;
-        Data.CatchUpUntil ??= Data.Items.Count > 0 ? Data.Items.Min(i => i.Received) : new DateTimeOffset(since, TimeSpan.Zero);
-        var seen = Data.Items.Select(i => i.Id).ToHashSet();
+        HashSet<string> seen;
+        lock (_data)
+        {
+            Data.CatchUpUntil ??= Data.Items.Count > 0 ? Data.Items.Min(i => i.Received) : new DateTimeOffset(since, TimeSpan.Zero);
+            seen = Data.Items.Select(i => i.Id).ToHashSet();
+        }
         var fresh = new List<JsonNode>();
         var url = $"me/mailFolders/inbox/messages?$filter=receivedDateTime ge {since:yyyy-MM-ddTHH:mm:ssZ}&$orderby=receivedDateTime asc&$top=50" + Select;
         while (url is not null && fresh.Count < 300)
@@ -190,16 +206,21 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
             ct.ThrowIfCancellationRequested();
             var item = await TriageOneAsync(m, ct);
             if (item.Outcome == "Inbox") kept++; else moved++;
-            Data.Items.Add(item);
+            lock (_data) Data.Items.Add(item);
             Save();
         }
-        var toSummarize = Data.Items.Where(i => !i.CatchUp && i.Summary.Length == 0 && _bodies.ContainsKey(i.Id) && i.Outcome != "Inbox").ToList();
+        List<Item> toSummarize;
+        lock (_data) toSummarize = Data.Items.Where(i => !i.CatchUp && i.Summary.Length == 0 && _bodies.ContainsKey(i.Id) && i.Outcome != "Inbox").ToList();
         if (toSummarize.Count > 0) Report($"Summarizing {toSummarize.Count} messages\u2026");
         await SummarizeAsync(toSummarize);
-        var forDigest = Data.Items.Where(i => !i.CatchUp && i.Digest.Length == 0 && i.Outcome != "Inbox").OrderBy(i => i.Received).ToList();
+        List<Item> forDigest;
+        lock (_data) forDigest = Data.Items.Where(i => !i.CatchUp && i.Digest.Length == 0 && i.Outcome != "Inbox").OrderBy(i => i.Received).ToList();
         var digests = AddToDigests(forDigest);
-        Data.Items.RemoveAll(i => i.At < DateTimeOffset.Now.AddDays(-14));
-        Data.Digests.RemoveAll(d => d.At < DateTimeOffset.Now.AddDays(-14));
+        lock (_data)
+        {
+            Data.Items.RemoveAll(i => i.At < DateTimeOffset.Now.AddDays(-14));
+            Data.Digests.RemoveAll(d => d.At < DateTimeOffset.Now.AddDays(-14));
+        }
         Data.LastRun = DateTimeOffset.Now;
         Data.LastResult = $"{fresh.Count} new: {moved} {(Data.Trial ? "would move" : "moved")} to {Root}, {kept} kept in the Inbox";
         Save();
@@ -217,6 +238,11 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     private List<Digest> AddToDigests(List<Item> items)
     {
         if (items.Count == 0) return [];
+        lock (_data) return AddToDigestsLocked(items);
+    }
+
+    private List<Digest> AddToDigestsLocked(List<Item> items)
+    {
         var latest = Data.Digests.Where(d => !d.Archived && d.Title.Length == 0).OrderByDescending(d => d.At).FirstOrDefault();
         var open = latest is { Played: false } && latest.Status != "writing" && PlaybackMemory.Get($"mail:{latest.Id}") is null ? latest : null;
         var (toOpen, sizes) = SideCarTasks.MailDigestRules.Plan(open is null ? null : Data.Items.Count(i => i.Digest == open.Id), items.Count);
@@ -253,7 +279,8 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
                       $"&$orderby=receivedDateTime asc&$top={CatchUpBatch}" + Select;
             var page = await graph.MailGraphAsync(label, HttpMethod.Get, url, preferText: true);
             var all = page?["value"]?.AsArray().Where(m => m is not null).Select(m => m!).ToList() ?? [];
-            var known = Data.Items.Select(i => i.Id).ToHashSet();
+            HashSet<string> known;
+            lock (_data) known = Data.Items.Select(i => i.Id).ToHashSet();
             var caught = new List<Item>();
             foreach (var m in all)
             {
@@ -264,7 +291,8 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
                     Report($"Catch-up: {received.LocalDateTime:MMM d} \u00b7 {Data.CatchUpCount + 1} of ~{Data.CatchUpTotal}");
                     var item = await TriageOneAsync(m, ct);
                     item.CatchUp = true;
-                    Data.Items.Add(item); caught.Add(item);
+                    lock (_data) Data.Items.Add(item);
+                    caught.Add(item);
                     Data.CatchUpCount++;
                 }
                 Data.CatchUpFrom = received.AddSeconds(1);
@@ -291,6 +319,11 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
 
     private Digest MakeDigest(List<Item> items, string title)
     {
+        lock (_data) return MakeDigestLocked(items, title);
+    }
+
+    private Digest MakeDigestLocked(List<Item> items, string title)
+    {
         var id = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
         for (var n = 2; Data.Digests.Any(d => d.Id == id); n++) id = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + $"-{n}"; // several in one run
         var g = new Digest
@@ -304,9 +337,13 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     }
 
     /// <summary>Open digests small enough to combine (under 40 messages) that nobody has started listening to.</summary>
-    public List<Digest> SmallUnheardDigests() => Data.Digests
-        .Where(d => !d.Archived && d.Status != "writing" && !d.Played && PlaybackMemory.Get($"mail:{d.Id}") is null && d.ItemIds.Count < 40)
-        .ToList();
+    public List<Digest> SmallUnheardDigests()
+    {
+        lock (_data)
+            return Data.Digests
+                .Where(d => !d.Archived && d.Status != "writing" && !d.Played && PlaybackMemory.Get($"mail:{d.Id}") is null && d.ItemIds.Count < 40)
+                .ToList();
+    }
 
     /// <summary>
     /// Combine: regroups the small open digests nobody has listened to into digests of about 50 messages (at most 60,
@@ -322,13 +359,14 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
             var small = SmallUnheardDigests();
             if (small.Count < 2) return "Nothing to combine.";
             var ids = small.SelectMany(d => d.ItemIds).ToHashSet();
-            var items = Data.Items.Where(i => ids.Contains(i.Id)).OrderBy(i => i.Received).ToList();
+            List<Item> items;
+            lock (_data) items = Data.Items.Where(i => ids.Contains(i.Id)).OrderBy(i => i.Received).ToList();
             var kept = small.Sum(d => d.Kept);
             var allCatchUp = items.Count > 0 && items.All(i => i.CatchUp);
             foreach (var d in small)
             {
                 if (AudioReady(d)) try { File.Delete(AudioPath(d)); } catch { /* playing somewhere; cleaned up later */ }
-                Data.Digests.Remove(d);
+                lock (_data) Data.Digests.Remove(d);
             }
             var (_, sizes) = SideCarTasks.MailDigestRules.Plan(null, items.Count);
             var made = new List<Digest>();
@@ -368,6 +406,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         var fromAddr = m["from"]?["emailAddress"]?["address"]?.GetValue<string>() ?? "";
         var subject = m["subject"]?.GetValue<string>() ?? "";
         var body = m["body"]?["content"]?.GetValue<string>() ?? m["bodyPreview"]?.GetValue<string>() ?? "";
+        if (body.Length > MaxBodyRead) body = body[..MaxBodyRead]; // nothing below reads further
         var item = new Item
         {
             Id = id, From = fromName, FromAddress = fromAddr, Subject = subject, At = DateTimeOffset.Now,
@@ -396,7 +435,6 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
                                 || Regex.IsMatch(r.Name, @"\bRD\b|Regional Director", RegexOptions.IgnoreCase)))
         {
             item.Outcome = "Inbox"; item.Why = "RD list (your rule)";
-            _bodies[id] = Cut(body, BodyKeep);
             return item;
         }
         var me = Data.Me ?? "";
@@ -447,9 +485,11 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         var flag = balanceDue >= TriageQuestions.BalanceDueYes || phishSuspect;
         // SideCar additions: developer mail (GitHub, PMCollab tickets and CI) and automated account/service notices get
         // their own folders; outages, failures and security notices outside Dev stay in the Inbox.
-        // GitHub mail has its own folder (MailRules: github.com senders or "[Org/repo]" subjects); Dev keeps the rest.
-        var isGitHub = SideCarTasks.MailRules.IsGitHub(fromAddr, subject);
-        var gitHubNotice = SideCarTasks.MailRules.IsGitHubNotification(fromAddr, subject);
+        // GitHub mail has its own folder (MailRules: github.com senders, or "[Org/repo]" subjects with GitHub's headers);
+        // Dev keeps the rest.
+        var gitHubHeaders = SideCarTasks.MailRules.HasGitHubHeaders(headers.Count > 0 ? Header : null);
+        var isGitHub = SideCarTasks.MailRules.IsGitHub(fromAddr, subject, gitHubHeaders);
+        var gitHubNotice = SideCarTasks.MailRules.IsGitHubNotification(fromAddr, subject, gitHubHeaders);
         var isDev = isGitHub || subject.StartsWith("[PMCollab", StringComparison.OrdinalIgnoreCase)
                     || Regex.IsMatch(subject, @"^\[TKT-\d+\]") || fromName.Equals("PMCollab", StringComparison.OrdinalIgnoreCase);
         var isAlert = Regex.IsMatch(subject, @"\b(fail(ed|ure)?|down|outage|unreachable|error|alert|password|sign-?in|security|verification|suspend(ed)?|action required|final reminder)\b", RegexOptions.IgnoreCase);
@@ -475,7 +515,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
             item.Why = flag ? (phishSuspect ? $"Looks suspicious ({phish:0.00}); flagged for you" : "Money due; flagged")
                      : alreadyFlagged ? "Already flagged" : !categoryTrusted ? "Not sure what it is; left for you" : "Needs your attention";
         }
-        // GitHub notifications (notifications@github.com or a "[Org/repo]" subject) go to GitHub ahead of the
+        // GitHub notifications (notifications@github.com, or a "[Org/repo]" subject from GitHub) go to GitHub ahead of the
         // sales/newsletter guesses; production alerts stay in the Inbox.
         else if (gitHubNotice && !prodAlert) { item.Outcome = "GitHub"; item.Why = "GitHub notification"; }
         else if (sales) { item.Outcome = "Sales"; item.Why = $"Sales ({cat})"; }
@@ -495,7 +535,8 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
             if (item.Outcome != "Inbox") { item.Id = await MoveAsync(id, item.Outcome); item.Moved = true; }
             else if (item.Flag) await FlagAsync(id);
         }
-        _bodies[item.Id] = Cut(body, BodyKeep);
+        // Only sorted mail is summarized, from at most SummaryCut characters; the body is dropped once summarized.
+        if (item.Outcome != "Inbox") _bodies[item.Id] = Cut(body, SummaryCut(item));
         return item;
     }
 
@@ -541,12 +582,26 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     // ---- What the Mail page and phone show ----
 
     /// <summary>Mail sorted (or, in trial, that would be sorted) in the last <paramref name="hours"/>, newest first.</summary>
-    public List<Item> Sorted(int hours = 24) =>
-        Data.Items.Where(i => i.Outcome != "Inbox" && i.Received > DateTimeOffset.Now.AddHours(-hours)).OrderByDescending(i => i.Received).ToList();
+    public List<Item> Sorted(int hours = 24)
+    {
+        lock (_data) return Data.Items.Where(i => i.Outcome != "Inbox" && i.Received > DateTimeOffset.Now.AddHours(-hours)).OrderByDescending(i => i.Received).ToList();
+    }
 
     /// <summary>What was kept in the Inbox for you (flagged, needs you, Julie), newest first.</summary>
-    public List<Item> KeptForYou(int hours = 24) =>
-        Data.Items.Where(i => IsKeptForYou(i) && i.Received > DateTimeOffset.Now.AddHours(-hours)).OrderByDescending(i => i.Received).ToList();
+    public List<Item> KeptForYou(int hours = 24)
+    {
+        lock (_data) return Data.Items.Where(i => IsKeptForYou(i) && i.Received > DateTimeOffset.Now.AddHours(-hours)).OrderByDescending(i => i.Received).ToList();
+    }
+
+    private Item? FindItem(string id)
+    {
+        lock (_data) return Data.Items.FirstOrDefault(i => i.Id == id);
+    }
+
+    private Digest? FindDigest(string id)
+    {
+        lock (_data) return Data.Digests.FirstOrDefault(d => d.Id == id);
+    }
 
     /// <summary>Kept in the Inbox for a reason worth telling you (flagged, needs you, your rules, list signal), not just unsorted.</summary>
     public static bool IsKeptForYou(Item i) => i.Outcome == "Inbox" && (i.Flag || !i.Why.StartsWith("No sorting rule") && !i.Why.StartsWith("Left in the Inbox"));
@@ -557,21 +612,28 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     /// <summary>Back to Inbox: moves a sorted message back (and remembers it as a correction).</summary>
     public async Task<string?> ReturnToInboxAsync(string id)
     {
-        var item = Data.Items.FirstOrDefault(i => i.Id == id);
+        var item = FindItem(id);
         if (item is null) return "Not found";
         if (item.Moved)
         {
             try
             {
                 var moved = await graph.MailGraphAsync(label, HttpMethod.Post, $"me/messages/{id}/move", new JsonObject { ["destinationId"] = "inbox" });
-                item.Id = moved?["id"]?.GetValue<string>() ?? id;
-                foreach (var g in Data.Digests) for (var n = 0; n < g.Order.Count; n++) if (g.Order[n] == id) g.Order[n] = item.Id;
+                lock (_data)
+                {
+                    item.Id = moved?["id"]?.GetValue<string>() ?? id;
+                    foreach (var g in Data.Digests) for (var n = 0; n < g.Order.Count; n++) if (g.Order[n] == id) g.Order[n] = item.Id;
+                }
             }
             catch (Exception ex) { return ex.Message; }
         }
         item.ReturnedToInbox = true; item.Moved = false;
-        File.AppendAllText(Path.Combine(Path.GetDirectoryName(StatePath)!, "mail-corrections.log"),
-            $"{DateTimeOffset.Now:u}\t{item.Outcome}\t{item.FromAddress}\t{item.Subject}\n");
+        try
+        {
+            lock (_file) File.AppendAllText(Path.Combine(Path.GetDirectoryName(StatePath)!, "mail-corrections.log"),
+                $"{DateTimeOffset.Now:u}\t{item.Outcome}\t{item.FromAddress}\t{item.Subject}\n");
+        }
+        catch (IOException) { /* the correction itself is saved below */ }
         Save(); Changed?.Invoke();
         return null;
     }
@@ -587,7 +649,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     /// </summary>
     public async Task<ItemActions?> ItemActionsAsync(string id)
     {
-        var item = Data.Items.FirstOrDefault(i => i.Id == id);
+        var item = FindItem(id);
         if (item is null) return null;
         string? error = null;
         try
@@ -595,8 +657,8 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
             if (!item.HeadersChecked || item.ConversationId.Length == 0) { await ReadItemHeadersAsync(item); Save(); }
             if (item.ConversationId.Length > 0 && (item.ThreadCountAt is not { } at || DateTimeOffset.Now - at > TimeSpan.FromMinutes(30)))
             {
-                item.ThreadCount = (await ConversationAsync(item.ConversationId, "id")).Count;
-                item.ThreadCountAt = DateTimeOffset.Now;
+                var count = (await ConversationAsync(item.ConversationId, "id")).Count;
+                lock (_data) { item.ThreadCount = count; item.ThreadCountAt = DateTimeOffset.Now; }
                 Save();
             }
         }
@@ -608,15 +670,18 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     private async Task ReadItemHeadersAsync(Item item)
     {
         var m = await graph.MailGraphAsync(label, HttpMethod.Get, $"me/messages/{item.Id}?$select=internetMessageHeaders,conversationId,toRecipients,ccRecipients");
-        item.ConversationId = m?["conversationId"]?.GetValue<string>() ?? item.ConversationId;
         var headers = m?["internetMessageHeaders"]?.AsArray() ?? [];
-        ReadHeaders(item, name => headers.FirstOrDefault(h => string.Equals(h?["name"]?.GetValue<string>(), name, StringComparison.OrdinalIgnoreCase))?["value"]?.GetValue<string>());
-        if (item.Outcome == "Lists" && item.ListName.Length == 0)
+        lock (_data)
         {
-            var addrs = (m?["toRecipients"]?.AsArray() ?? []).Concat(m?["ccRecipients"]?.AsArray() ?? [])
-                .Select(x => x?["emailAddress"]?["address"]?.GetValue<string>() ?? "")
-                .OrderByDescending(a => a.EndsWith("@mstechdiscussions.com", StringComparison.OrdinalIgnoreCase));
-            item.ListName = SideCarTasks.MailRules.ListName(null, addrs, Data.Me);
+            item.ConversationId = m?["conversationId"]?.GetValue<string>() ?? item.ConversationId;
+            ReadHeaders(item, name => headers.FirstOrDefault(h => string.Equals(h?["name"]?.GetValue<string>(), name, StringComparison.OrdinalIgnoreCase))?["value"]?.GetValue<string>());
+            if (item.Outcome == "Lists" && item.ListName.Length == 0)
+            {
+                var addrs = (m?["toRecipients"]?.AsArray() ?? []).Concat(m?["ccRecipients"]?.AsArray() ?? [])
+                    .Select(x => x?["emailAddress"]?["address"]?.GetValue<string>() ?? "")
+                    .OrderByDescending(a => a.EndsWith("@mstechdiscussions.com", StringComparison.OrdinalIgnoreCase));
+                item.ListName = SideCarTasks.MailRules.ListName(null, addrs, Data.Me);
+            }
         }
     }
 
@@ -653,14 +718,14 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
 
     private async Task<ThreadResult> SummarizeThreadAsync(string id)
     {
-        var item = Data.Items.FirstOrDefault(i => i.Id == id) ?? throw new KeyNotFoundException("Unknown mail item.");
+        var item = FindItem(id) ?? throw new KeyNotFoundException("Unknown mail item.");
         if (item.ConversationId.Length == 0) { await ReadItemHeadersAsync(item); Save(); }
         if (item.ConversationId.Length == 0) throw new InvalidOperationException("This message has no conversation to summarize.");
         var all = await ConversationAsync(item.ConversationId, "id,subject,from,toRecipients,receivedDateTime,body");
         if (all.Count == 0) throw new InvalidOperationException("Couldn't find the messages of this thread.");
         var messages = all.TakeLast(40).ToList();
         var key = messages[^1]["id"]?.GetValue<string>() ?? "";
-        item.ThreadCount = all.Count; item.ThreadCountAt = DateTimeOffset.Now;
+        lock (_data) { item.ThreadCount = all.Count; item.ThreadCountAt = DateTimeOffset.Now; }
         var subject = messages[0]["subject"]?.GetValue<string>() ?? item.Subject;
         if (key.Length > 0 && key == item.ThreadSummaryKey && item.ThreadSummary.Length > 0)
             return new ThreadResult(subject, item.ThreadSummaryCount, item.ThreadSummary);
@@ -688,7 +753,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
             sb;
         var summary = (await agent.AskAsync(prompt, "mail-", TimeSpan.FromMinutes(4))).Trim();
         if (summary.Length == 0) throw new InvalidOperationException("The assistant didn't write a summary.");
-        item.ThreadSummary = summary; item.ThreadSummaryKey = key; item.ThreadSummaryCount = all.Count;
+        lock (_data) { item.ThreadSummary = summary; item.ThreadSummaryKey = key; item.ThreadSummaryCount = all.Count; }
         Save();
         return new ThreadResult(subject, all.Count, summary);
     }
@@ -704,10 +769,12 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         Busy = true;
         try
         {
-            var digests = Data.Digests.Where(d => !d.Archived && !d.Played && d.Status != "writing" && PlaybackMemory.Get($"mail:{d.Id}") is null).ToList();
+            List<Digest> digests;
+            lock (_data) digests = Data.Digests.Where(d => !d.Archived && !d.Played && d.Status != "writing" && PlaybackMemory.Get($"mail:{d.Id}") is null).ToList();
             if (digests.Count == 0) return "No open digests nobody has listened to.";
             var ids = digests.Select(d => d.Id).ToHashSet();
-            var items = Data.Items.Where(i => ids.Contains(i.Digest) && i.Outcome != "Inbox").ToList();
+            List<Item> items;
+            lock (_data) items = Data.Items.Where(i => ids.Contains(i.Digest) && i.Outcome != "Inbox").ToList();
             var resummarize = items.Where(i => i.Outcome is "Newsletters" or "Sales").ToList();
             var k = 0;
             foreach (var i in resummarize.Where(i => !_bodies.ContainsKey(i.Id)))
@@ -716,7 +783,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
                 try
                 {
                     var m = await graph.MailGraphAsync(label, HttpMethod.Get, $"me/messages/{i.Id}?$select=body", preferText: true);
-                    _bodies[i.Id] = Cut(m?["body"]?["content"]?.GetValue<string>() ?? "", BodyKeep);
+                    _bodies[i.Id] = Cut(m?["body"]?["content"]?.GetValue<string>() ?? "", SummaryCut(i));
                 }
                 catch { /* deleted or moved elsewhere: keep its old summary */ }
             }
@@ -745,20 +812,26 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     public bool AudioReady(Digest d) => d.Status == "ready" && d.AudioFile.Length > 0 && File.Exists(AudioPath(d));
 
     /// <summary>Digests you haven't archived, newest first.</summary>
-    public List<Digest> OpenDigests() => Data.Digests.Where(d => !d.Archived).OrderByDescending(d => d.At).ToList();
+    public List<Digest> OpenDigests()
+    {
+        lock (_data) return Data.Digests.Where(d => !d.Archived).OrderByDescending(d => d.At).ToList();
+    }
 
-    public List<Item> ItemsOf(Digest d) => Data.Items.Where(i => i.Digest == d.Id).OrderByDescending(i => i.Received).ToList();
+    public List<Item> ItemsOf(Digest d)
+    {
+        lock (_data) return Data.Items.Where(i => i.Digest == d.Id).OrderByDescending(i => i.Received).ToList();
+    }
 
     /// <summary>Someone started listening: later mail goes into a new digest instead of rewriting this one.</summary>
     public void MarkPlayed(string id)
     {
-        if (Data.Digests.FirstOrDefault(d => d.Id == id) is not { Played: false } d) return;
+        if (FindDigest(id) is not { Played: false } d) return;
         d.Played = true; Save();
     }
 
     public void Archive(string id, bool archived = true)
     {
-        if (Data.Digests.FirstOrDefault(d => d.Id == id) is not { } d) return;
+        if (FindDigest(id) is not { } d) return;
         d.Archived = archived; Save(); Changed?.Invoke();
     }
 
@@ -766,7 +839,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     public List<string> ArchiveAll()
     {
         var ids = OpenDigests().Select(d => d.Id).ToList();
-        foreach (var d in Data.Digests.Where(d => ids.Contains(d.Id))) d.Archived = true;
+        lock (_data) foreach (var d in Data.Digests.Where(d => ids.Contains(d.Id))) d.Archived = true;
         Save(); Changed?.Invoke();
         return ids;
     }
@@ -774,7 +847,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     public void Unarchive(IEnumerable<string> ids)
     {
         var set = ids.ToHashSet();
-        foreach (var d in Data.Digests.Where(d => set.Contains(d.Id))) d.Archived = false;
+        lock (_data) foreach (var d in Data.Digests.Where(d => set.Contains(d.Id))) d.Archived = false;
         Save(); Changed?.Invoke();
     }
 
@@ -794,7 +867,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     public static string SectionOf(Item i) => SideCarTasks.MailRules.Section(i.Outcome, i.FromAddress, i.Subject, i.ListName, i.From);
 
     public Task RetryDigestAsync(string id) =>
-        Data.Digests.FirstOrDefault(d => d.Id == id) is { } d ? WriteDigestAsync(d) : Task.CompletedTask;
+        FindDigest(id) is { } d ? WriteDigestAsync(d) : Task.CompletedTask;
 
     /// <summary>
     /// Writes the digest from its messages' summaries and voices it. Text format: one paragraph per folder, a heading line
@@ -874,8 +947,10 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
                 var (wav, _) = await Voice.SynthesizeNarrationAsync(string.Join("\n\n", spoken), CancellationToken.None);
                 d.AudioFile = $"mail-digest-{d.Id}.wav";
                 await File.WriteAllBytesAsync(AudioPath(d), wav);
+                HashSet<string> inUse;
+                lock (_data) inUse = Data.Digests.Where(x => !x.Archived).Select(x => x.AudioFile).ToHashSet();
                 foreach (var old in Directory.EnumerateFiles(AudioFolder, "mail-digest-*.wav"))
-                    if (!Data.Digests.Any(x => x.AudioFile == Path.GetFileName(old) && !x.Archived)) try { File.Delete(old); } catch { /* in use */ }
+                    if (!inUse.Contains(Path.GetFileName(old))) try { File.Delete(old); } catch { /* in use */ }
             }
             d.Status = "ready";
         }
@@ -904,8 +979,8 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         if (ids.Count == 0) throw new TodoException("No mail items given.");
         var items = new List<Item>();
         foreach (var id in ids)
-            items.Add(Data.Items.FirstOrDefault(i => i.Id == id) ?? throw new TodoException($"Unknown mail item: {id}"));
-        var digest = string.IsNullOrWhiteSpace(digestId) ? null : Data.Digests.FirstOrDefault(d => d.Id == digestId);
+            items.Add(FindItem(id) ?? throw new TodoException($"Unknown mail item: {id}"));
+        var digest = string.IsNullOrWhiteSpace(digestId) ? null : FindDigest(digestId);
 
         var line = Regex.Replace(Regex.Replace(text ?? "", @"^\s*\[[^\]]*\]\s*", ""), @"\s+", " ").Trim();
         if (line.Length == 0) line = items[0].Subject.Trim();
@@ -949,8 +1024,9 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     {
         var m = Regex.Match(line, @"^\[([^\]]*)\]\s*");
         if (!m.Success) return (line, []);
+        var order = d.Order;
         var items = Regex.Matches(m.Groups[1].Value, @"M?(\d+)").Select(x => int.Parse(x.Groups[1].Value) - 1)
-            .Where(n => n >= 0 && n < d.Order.Count).Select(n => Data.Items.FirstOrDefault(i => i.Id == d.Order[n]))
+            .Where(n => n >= 0 && n < order.Count).Select(n => FindItem(order[n]))
             .Where(i => i is not null).Select(i => i!).ToList();
         return (line[m.Length..], items);
     }
@@ -965,7 +1041,8 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         Busy = true;
         try
         {
-            var missing = Data.Items.Where(i => i.Outcome != "Inbox" && i.Summary.Length == 0).ToList();
+            List<Item> missing;
+            lock (_data) missing = Data.Items.Where(i => i.Outcome != "Inbox" && i.Summary.Length == 0).ToList();
             var k = 0;
             foreach (var i in missing)
             {
@@ -974,16 +1051,18 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
                 {
                     var m = await graph.MailGraphAsync(label, HttpMethod.Get, $"me/messages/{i.Id}?$select=body", preferText: true);
                     var body = m?["body"]?["content"]?.GetValue<string>() ?? "";
-                    _bodies[i.Id] = Cut(body, BodyKeep);
+                    _bodies[i.Id] = Cut(body, SummaryCut(i));
                 }
                 catch { /* deleted or moved elsewhere: leave it */ }
             }
             var fetched = missing.Where(i => _bodies.ContainsKey(i.Id)).ToList();
             if (fetched.Count > 0) { Report($"Repairing summaries: summarizing {fetched.Count}\u2026"); await SummarizeAsync(fetched); }
             var touched = fetched.Where(i => i.Summary.Length > 0).Select(i => i.Digest).ToHashSet();
-            foreach (var d in Data.Digests.Where(d => !d.Archived && d.Status != "writing"
-                         && (d.Order.Count == 0 || d.Status.StartsWith("failed") || touched.Contains(d.Id))).ToList())
-                await WriteDigestAsync(d);
+            List<Digest> rewrite;
+            lock (_data)
+                rewrite = Data.Digests.Where(d => !d.Archived && d.Status != "writing"
+                    && (d.Order.Count == 0 || d.Status.StartsWith("failed") || touched.Contains(d.Id))).ToList();
+            foreach (var d in rewrite) await WriteDigestAsync(d);
         }
         finally { Busy = false; Progress = ""; _gate.Release(); Changed?.Invoke(); }
     }
@@ -996,12 +1075,13 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         var top = await graph.MailGraphAsync(label, HttpMethod.Get, $"me/mailFolders?$filter={Uri.EscapeDataString($"displayName eq '{Root}'")}&$select=id,displayName");
         var rootId = (top?["value"]?.AsArray() ?? []).FirstOrDefault()?["id"]?.GetValue<string>()
                      ?? (await graph.MailGraphAsync(label, HttpMethod.Post, "me/mailFolders", new JsonObject { ["displayName"] = Root }))!["id"]!.GetValue<string>();
-        Data.FolderIds[Root] = rootId;
+        lock (_data) Data.FolderIds[Root] = rootId;
         var children = await graph.MailGraphAsync(label, HttpMethod.Get, $"me/mailFolders/{rootId}/childFolders?$select=id,displayName&$top=50");
         foreach (var name in Folders)
         {
             var existing = (children?["value"]?.AsArray() ?? []).FirstOrDefault(c => c?["displayName"]?.GetValue<string>() == name)?["id"]?.GetValue<string>();
-            Data.FolderIds[name] = existing ?? (await graph.MailGraphAsync(label, HttpMethod.Post, $"me/mailFolders/{rootId}/childFolders", new JsonObject { ["displayName"] = name }))!["id"]!.GetValue<string>();
+            var folderId = existing ?? (await graph.MailGraphAsync(label, HttpMethod.Post, $"me/mailFolders/{rootId}/childFolders", new JsonObject { ["displayName"] = name }))!["id"]!.GetValue<string>();
+            lock (_data) Data.FolderIds[name] = folderId;
         }
         Save();
     }
@@ -1066,10 +1146,16 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
             }
             catch { /* summaries are best effort; the digest shows subjects */ }
         }
+        // A body is only needed until its summary is written (UpgradeDigestsAsync refetches any that failed), so a
+        // catch-up over thousands of messages doesn't keep every body in memory.
+        foreach (var it in items) _bodies.Remove(it.Id);
         Save();
     }
 
+    /// <summary>Bodies of sorted mail waiting for its summary, each cut to its <see cref="SummaryCut"/>. Only the run (under _gate) touches it.</summary>
     private readonly Dictionary<string, string> _bodies = [];
+    /// <summary>The most of a body triage reads (the decision model gets 6,000; newsletters are summarized from <see cref="NewsletterCut"/>).</summary>
+    private const int MaxBodyRead = NewsletterCut;
 
     private static string Cut(string s, int max) => s.Length <= max ? s : s[..max] + "…";
 
@@ -1079,8 +1165,32 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         catch { return new(); }
     }
 
+    /// <summary>
+    /// Writes mail-triage.json (any thread): serialized under the data lock so no list changes mid-write, written whole to
+    /// a temp file and moved over, one writer at a time so an older snapshot never lands after a newer one. A failure is a
+    /// System event (once, until a save works again).
+    /// </summary>
     private void Save()
     {
-        try { File.WriteAllText(StatePath, JsonSerializer.Serialize(Data, Json)); } catch { /* best effort */ }
+        lock (_file)
+        {
+            try
+            {
+                string json;
+                lock (_data) json = JsonSerializer.Serialize(Data, Json);
+                Directory.CreateDirectory(Path.GetDirectoryName(StatePath)!);
+                var tmp = StatePath + ".tmp";
+                File.WriteAllText(tmp, json);
+                File.Move(tmp, StatePath, overwrite: true);
+                _saveFailReported = false;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[mail] couldn't save: {ex.GetType().Name}");
+                if (_saveFailReported) return;
+                _saveFailReported = true;
+                SystemEvents.Report("Mail triage couldn't save its state", $"mail-triage.json: {ex.GetType().Name}", alert: true);
+            }
+        }
     }
 }
