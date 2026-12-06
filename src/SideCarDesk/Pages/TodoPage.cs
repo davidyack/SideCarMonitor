@@ -58,6 +58,17 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
         Grid.SetColumn(_weekNav, 1);
         toolbar.Children.Add(_weekNav);
 
+        // A to-do added while the kiosk was out of reach shows as "waiting to send"; reload once the outbox delivers it.
+        Client.Sent += (item, _) =>
+        {
+            if (item.Path is not ("/api/tasks" or "/api/tasks/order")) return;
+            left.DispatcherQueue.TryEnqueue(async () =>
+            {
+                if (left.XamlRoot is null) return; // not on screen: the next visit loads anyway
+                try { await LoadListAsync(); } catch { }
+            });
+        };
+
         // Like the phone: the box adds to today, and stays ready for the next one. Ctrl+N jumps to it.
         _addBox = new TextBox { PlaceholderText = "Add a to-do for today", MinWidth = 240 };
         _addBox.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; _ = AddAsync(); } };
@@ -111,10 +122,16 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
 
     // ---- Lists ------------------------------------------------------------------------------------
 
+    private int _loadSeq;
+
     private async Task LoadListAsync()
     {
+        // Loads can overlap (the minute refresh, an add's reload): only the newest one draws, so an older answer
+        // that arrives late can't hide a to-do that was just added.
+        var seq = ++_loadSeq;
         _weekNav.Visibility = _mode == "Week" ? Visibility.Visible : Visibility.Collapsed;
         var tasks = await Client.GetJsonAsync("/api/tasks");
+        if (seq != _loadSeq) return;
         DrawBrief(tasks);
         if (_mode == "Week")
         {
@@ -124,6 +141,7 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
             var ahead = Arr(week, "days").Count(d => !Flag(d, "isPast"));
             if (ahead is > 0 and < 7 && DateOnly.TryParse(Str(week, "weekStart"), out var monday))
                 next = await Client.GetJsonAsync($"/api/tasks/week?start={monday.AddDays(7):yyyy-MM-dd}");
+            if (seq != _loadSeq) return;
             DrawWeek(week, next);
         }
         else
@@ -550,19 +568,47 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
         var r = await Desk.Send("/api/tasks", new JsonObject { ["title"] = title, ["pinToday"] = day.Length > 0 },
             "Add to-do", day == today ? "Added to today." : null);
         if (!r.Accepted) return false;
+        if (r.Queued)
+        {
+            // Waiting in the outbox: show it now (a reload would only find the saved list without it); it lands on
+            // today, or No day yet. The list reloads when the outbox gets it through (Client.Sent).
+            ShowAdded(day.Length == 0 ? "" : today, null, title);
+            if (day.Length > 0 && day != today) Desk.Say($"Saved for when the kiosk is back; it will land on today, so drag it to {label} then.");
+            return true;
+        }
+        ShowAdded(day, r.Body?["row"], title); // right away; the reload below confirms it
         if (day.Length > 0 && day != today)
         {
             if (r.Body?["row"] is { } row && Str(row, "id") is { } id)
             {
-                var ids = (_sections.FirstOrDefault(s => s.Key == day)?.Tasks ?? []).Select(x => Str(x, "id") ?? "").Where(x => x.Length > 0).Append(id);
+                var ids = (_sections.FirstOrDefault(s => s.Key == day)?.Tasks ?? []).Select(x => Str(x, "id") ?? "").Where(x => x.Length > 0).Append(id).Distinct();
                 await Desk.Send("/api/tasks/order", new JsonObject { ["date"] = day, ["ids"] = new JsonArray(ids.Select(x => (JsonNode)x!).ToArray()) },
                     $"Move to {label}", $"Added to {label}.");
             }
-            else Desk.Say($"Saved for when the kiosk is back; it will land on today, so drag it to {label} then.");
         }
         else if (day.Length == 0) Desk.Say("Added to No day yet.");
-        await LoadListAsync();
+        try { await LoadListAsync(); }
+        catch (Exception ex) when (ex is Services.KioskOfflineException or InvalidOperationException or System.Text.Json.JsonException or HttpRequestException) { }
         return true;
+    }
+
+    /// <summary>Puts a just-added to-do at the end of its day (or a "waiting to send" line when it's still in the outbox).</summary>
+    private void ShowAdded(string day, JsonNode? row, string title)
+    {
+        if (_mode != "Week" || _sections.FirstOrDefault(x => x.Key == day) is not { } section) return;
+        if (section.Tasks.Count == 0) section.Rows.Children.Clear(); // the "Drop a to-do here" line
+        if (row is not null && Str(row, "id") is { } id)
+        {
+            if (section.Tasks.Any(t => Str(t, "id") == id)) return;
+            section.Tasks.Add(row);
+            section.Rows.Children.Add(TaskRow(row, day, draggable: true));
+        }
+        else
+            section.Rows.Children.Add(new TextBlock
+            {
+                Text = $"{title}  ·  waiting to send", FontSize = 14, TextWrapping = TextWrapping.Wrap, Opacity = 0.7, Margin = new Thickness(32, 4, 0, 4),
+            });
+        section.Count.Text = $"{section.Rows.Children.Count} to-do{(section.Rows.Children.Count == 1 ? "" : "s")}";
     }
 
     // ---- Detail pane --------------------------------------------------------------------------------
