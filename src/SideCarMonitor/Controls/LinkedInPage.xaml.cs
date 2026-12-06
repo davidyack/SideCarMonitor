@@ -147,7 +147,7 @@ public sealed partial class LinkedInPage : UserControl
         var body = new StackPanel { Spacing = 4 };
         body.Children.Add(new TextBlock
         {
-            Text = p.Author + (p.Age.Length > 0 ? $"  ·  {p.Age}" : "") + (p.Promoted ? "  ·  Promoted" : ""),
+            Text = p.Author + (p.Age.Length > 0 ? $"  ·  {p.Age}" : "") + (p.Promoted ? "  ·  Promoted" : "") + (p.SharedByYou ? "  ·  Shared by you" : ""),
             FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis,
         });
         if (!compact && p.Headline.Length > 0)
@@ -168,7 +168,25 @@ public sealed partial class LinkedInPage : UserControl
             buttons.Children.Add(Action("Profile", "TileMauve", () => { _profileUrl = p.AuthorUrl; RenderProfile(p.AuthorUrl); }));
         if (p.Link.Length > 0)
             buttons.Children.Add(Action("Open", "PanelBorder", () => OpenInBrowser(p.Link)));
+        // Analyze comments: reads the post's comments and has the assistant sum them up (shown on the card, kept).
+        if (!compact && p.HasPostLink && p.Analysis.Length == 0)
+            buttons.Children.Add(_analyzing.Contains(p.Id)
+                ? Action("Analyzing comments…", "PanelBorder", () => { })
+                : Action("Analyze comments", "TileCobalt", () => _ = AnalyzeCommentsAsync(p)));
         body.Children.Add(buttons);
+        if (!compact && (p.Analysis.Length > 0 || _analysisErrors.ContainsKey(p.Id)))
+        {
+            body.Children.Add(new TextBlock
+            {
+                Text = p.Analysis.Length > 0 ? $"Post and {p.AnalysisComments} comments analyzed {p.AnalysisAt:ddd h:mm tt}" : "Couldn't analyze the comments",
+                FontSize = Font("FontCaption"), FontWeight = FontWeights.SemiBold, Foreground = Res<Brush>("AccentText"), Margin = new Thickness(0, 6, 0, 0),
+            });
+            body.Children.Add(new TextBlock
+            {
+                Text = p.Analysis.Length > 0 ? p.Analysis.Replace("**", "") : _analysisErrors[p.Id],
+                FontSize = Font("FontCaption"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+            });
+        }
 
         var now = _nowIds.Contains(p.Id);
         return new Border
@@ -177,6 +195,20 @@ public sealed partial class LinkedInPage : UserControl
             Background = Res<Brush>("PanelBackground"),
             BorderBrush = now ? Res<Brush>("TileAmber") : null, BorderThickness = new Thickness(now ? 3 : 0),
         };
+    }
+
+    private readonly HashSet<string> _analyzing = [];
+    private readonly Dictionary<string, string> _analysisErrors = [];
+
+    private async Task AnalyzeCommentsAsync(LiPost p)
+    {
+        if (!_analyzing.Add(p.Id)) return;
+        _analysisErrors.Remove(p.Id);
+        Render(keepScroll: true);
+        try { await Task.Run(() => _feed!.AnalyzePostAsync(p.Link, default, p.Id)); }
+        catch (Exception ex) { _analysisErrors[p.Id] = ex.Message; }
+        finally { _analyzing.Remove(p.Id); }
+        Render(keepScroll: true);
     }
 
     /// <summary>Sources tab: who's mostly noise (last 30 days), with Suppress / Unsuppress.</summary>
