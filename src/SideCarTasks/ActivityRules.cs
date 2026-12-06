@@ -15,7 +15,7 @@ public static class ActivityRules
     /// <summary>The camera-event reason the decision model gives for animals (see EventVerdict.Reasons).</summary>
     public const string AnimalReason = "Animal in the yard";
 
-    /// <param name="Source">"camera", "door", "house", "sidecar", "system" or "weather".</param>
+    /// <param name="Source">"camera", "door", "house", "sidecar", "system", "weather" or "workstream".</param>
     /// <param name="Label">The event's label, e.g. "Person", "Door opened", "Camera offline: Driveway".</param>
     /// <param name="Alert">Already flagged worth a look: the decision model's verdict or odd-house score, a risky
     /// house event, a blocked SideCar action, a System event reported as an alert.</param>
@@ -59,6 +59,8 @@ public static class ActivityRules
                                       || label.Contains("unlock", StringComparison.OrdinalIgnoreCase));
             case "sidecar":
                 return f.Alert;                                // blocked actions (home control paused)
+            case "workstream":
+                return f.Alert;                                // CoWorkStream decisions, incidents, error/critical signals
             case "system":
                 return f.Alert || Failure.Any(w => label.Contains(w, StringComparison.OrdinalIgnoreCase));
             default:                                           // "house": automations and other devices
