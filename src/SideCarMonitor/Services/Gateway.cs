@@ -344,7 +344,7 @@ public sealed class Gateway : IAsyncDisposable
             if (Mail is not { } m) return Results.Json(new { available = false });
             return Results.Json(new
             {
-                available = true, trial = m.Data.Trial, busy = m.Busy, lastRun = m.Data.LastRun, lastResult = m.Data.LastResult, catchUp = m.CatchUpStatus, progress = m.Progress, catchingUp = m.CatchingUp,
+                available = true, trial = m.Data.Trial, busy = m.Busy, lastRun = m.Data.LastRun, lastResult = m.Data.LastResult, catchUp = m.CatchUpStatus, progress = m.Progress, catchingUp = m.CatchingUp, smallDigests = m.SmallUnheardDigests().Count,
                 folders = SideCarMonitor.Mail.MailTriage.Folders,
                 digests = m.OpenDigests().Select(g => new
                 {
@@ -383,6 +383,13 @@ public sealed class Gateway : IAsyncDisposable
             return error is null ? Results.Ok(new { ok = true }) : Results.Json(new { error }, statusCode: 400);
         });
         app.MapPost("/api/mail/stop", () => { Mail?.StopCatchUp(); return Results.Ok(new { ok = true }); });
+        // Combine: regroup small digests nobody has listened to into digests of about 50 messages (runs in the background).
+        app.MapPost("/api/mail/combine", () =>
+        {
+            if (Mail is not { Busy: false } m) return Results.Json(new { error = "Mail is busy, try again in a moment." }, statusCode: 409);
+            _ = Task.Run(m.CombineSmallDigestsAsync);
+            return Results.Ok(new { ok = true });
+        });
         app.MapPost("/api/mail/run", () =>
         {
             if (Mail is { Busy: false } m) _ = Task.Run(() => m.RunAsync(onDemand: true));

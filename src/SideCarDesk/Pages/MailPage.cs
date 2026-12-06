@@ -76,6 +76,8 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
 
         if (!Flag(m, "busy")) _buttons.Children.Add(Btn("Run now", () => Act("/api/mail/run", null, "Run mail now", "Mail triage started."), ""));
         if (Flag(m, "catchingUp")) _buttons.Children.Add(Btn("Stop catch-up", () => Act("/api/mail/stop", null, "Stop catch-up", "Catch-up stops after this batch."), ""));
+        if (!Flag(m, "busy") && Int(m, "smallDigests") > 1)
+            _buttons.Children.Add(Btn($"Combine small digests ({Int(m, "smallDigests")})", () => Act("/api/mail/combine", null, "Combine digests", "Combining small digests into sets of about 50…"), "\uE8B3"));
         if (Arr(m, "digests").Any())
             _buttons.Children.Add(Btn("Archive all", ArchiveAllAsync, "", accent: true));
         DrawCards();

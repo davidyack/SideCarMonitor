@@ -285,6 +285,59 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         return g;
     }
 
+    /// <summary>Open digests small enough to combine (under 40 messages) that nobody has started listening to.</summary>
+    public List<Digest> SmallUnheardDigests() => Data.Digests
+        .Where(d => !d.Archived && d.Status != "writing" && !d.Played && PlaybackMemory.Get($"mail:{d.Id}") is null && d.ItemIds.Count < 40)
+        .ToList();
+
+    /// <summary>
+    /// Combine: regroups the small open digests nobody has listened to into digests of about 50 messages (at most 60,
+    /// MailDigestRules), oldest mail first, rewrites each through the usual digest writer (so the [M3 M7] lines still
+    /// open the right mail), and removes the old small ones. Returns what happened.
+    /// </summary>
+    public async Task<string> CombineSmallDigestsAsync()
+    {
+        if (!await _gate.WaitAsync(0)) return "Busy, try again in a moment";
+        Busy = true;
+        try
+        {
+            var small = SmallUnheardDigests();
+            if (small.Count < 2) return "Nothing to combine.";
+            var ids = small.SelectMany(d => d.ItemIds).ToHashSet();
+            var items = Data.Items.Where(i => ids.Contains(i.Id)).OrderBy(i => i.Received).ToList();
+            var kept = small.Sum(d => d.Kept);
+            var allCatchUp = items.Count > 0 && items.All(i => i.CatchUp);
+            foreach (var d in small)
+            {
+                if (AudioReady(d)) try { File.Delete(AudioPath(d)); } catch { /* playing somewhere; cleaned up later */ }
+                Data.Digests.Remove(d);
+            }
+            var (_, sizes) = SideCarTasks.MailDigestRules.Plan(null, items.Count);
+            var made = new List<Digest>();
+            var next = 0;
+            foreach (var size in sizes)
+            {
+                var part = items.GetRange(next, size);
+                next += size;
+                var from = part.First().Received; var to = part.Last().Received;
+                var title = allCatchUp ? $"Catch-up · {from:MMM d}" + (to.Date != from.Date ? $"–{to:MMM d}" : "") : "";
+                made.Add(MakeDigest(part, title));
+            }
+            if (made.Count > 0) made[^1].Kept = kept;
+            Save();
+            Changed?.Invoke();
+            for (var n = 0; n < made.Count; n++)
+            {
+                Report($"Combining digests: writing {n + 1} of {made.Count}…");
+                await WriteDigestAsync(made[n]);
+            }
+            var result = $"Combined {small.Count} small digests ({items.Count} messages) into {made.Count}.";
+            SystemEvents.Report("Mail digests combined", result);
+            return result;
+        }
+        finally { Busy = false; Progress = ""; _gate.Release(); Changed?.Invoke(); }
+    }
+
     /// <summary>Catch-up state for the page and phone.</summary>
     public string CatchUpStatus => Data.CatchUpDone && Data.CatchUpUnread ? $"Catch-up done ({Data.CatchUpCount} unread messages sorted)"
         : Data.CatchUpUnread && Data.CatchUpCount > 0 ? $"Catch-up: {Data.CatchUpCount} of ~{Data.CatchUpTotal} unread sorted" + (CatchingUp ? "" : " (Run now continues)")

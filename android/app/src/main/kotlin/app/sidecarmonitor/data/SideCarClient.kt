@@ -191,6 +191,8 @@ data class MailDigest(val id: String = "", val at: String = "", val title: Strin
 
 @Serializable
 data class MailInfo(val available: Boolean = false, val trial: Boolean = false, val busy: Boolean = false, val lastResult: String = "", val catchUp: String = "", val progress: String = "", val catchingUp: Boolean = false,
+                    /** Open digests under 40 messages nobody has heard: Combine regroups them into ~50. */
+                    val smallDigests: Int = 0,
                     val folders: List<String> = emptyList(), val digests: List<MailDigest> = emptyList())
 
 @Serializable
@@ -527,6 +529,7 @@ class SideCarClient(private val pairing: Pairing) {
     suspend fun mailToInbox(id: String) = postJson("/api/mail/item/inbox", buildJsonObject { put("id", id) })
     suspend fun mailStop() = postJson("/api/mail/stop", buildJsonObject { })
     suspend fun mailRun() = postJson("/api/mail/run", buildJsonObject { })
+    suspend fun mailCombine() = postJson("/api/mail/combine", buildJsonObject { })
 
     suspend fun linkedInPerson(url: String): LiPerson = withContext(Dispatchers.IO) {
         val u = "$base/api/linkedin/person?url=" + java.net.URLEncoder.encode(url, "UTF-8")

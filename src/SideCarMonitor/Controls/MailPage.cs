@@ -295,6 +295,16 @@ public sealed partial class MailPage : UserControl
         }));
         if (_mail.CatchingUp)
             _bar.Children.Add(Btn("\uE71A", "Stop catch-up", "AlertBrush", () => { _mail.StopCatchUp(); Render(); }));
+        // Combine: regroup small digests nobody has listened to into digests of about 50 messages.
+        var small = _mail.SmallUnheardDigests().Count;
+        if (small > 1 && !_mail.Busy)
+            _bar.Children.Add(Btn("\uE8B3", $"Combine small digests ({small})", "PanelBorder", () =>
+            {
+                StopPlayer();
+                var mail = _mail;
+                _ = Task.Run(async () => { _note = await mail.CombineSmallDigestsAsync(); DispatcherQueue.TryEnqueue(() => Render()); });
+                Render();
+            }));
         var openCount = _mail.OpenDigests().Count;
         if (openCount > 1)
             _bar.Children.Add(Btn("\uE7B8", $"Archive all ({openCount})", "TileEmerald", () =>

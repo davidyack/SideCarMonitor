@@ -123,6 +123,10 @@ fun MailScreen(vm: AppViewModel, onBack: () -> Unit) {
                     Chip(if (i?.busy == true) i.progress.ifEmpty { "Sorting…" } else "Run now", SideCarColors.PanelBorder) {
                         scope.launch { vm.kiosk?.mailRun(); note = "Checking for new mail…"; delay(3_000); reload() }
                     }
+                    if ((i?.smallDigests ?: 0) > 1 && i?.busy != true) Chip("Combine (${i?.smallDigests})", SideCarColors.PanelBorder) {
+                        stop()
+                        scope.launch { vm.kiosk?.mailCombine(); note = "Combining small digests into sets of about 50…"; delay(3_000); reload() }
+                    }
                 }
                 if (note.isNotEmpty()) Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(note, fontSize = 14.sp, color = Color(0xFF6CB4FF), modifier = Modifier.weight(1f))
