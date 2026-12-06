@@ -152,7 +152,13 @@ public sealed class XPage : DeskPage
             Fluent.Small($"@{username} · {detail}", Fluent.Text2));
         Grid.SetColumn(info, 1);
         grid.Children.Add(info);
-        if (action is not null) { Grid.SetColumn(action, 2); grid.Children.Add(action); }
+        // Their page on X in the browser (no API call), then the card's own action.
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        if (username.Length > 0)
+            buttons.Children.Add(Fluent.Quiet("Open profile", () => Desk.OpenUrl($"https://x.com/{Uri.EscapeDataString(username.TrimStart('@'))}"), ""));
+        if (action is not null) buttons.Children.Add(action);
+        Grid.SetColumn(buttons, 2);
+        grid.Children.Add(buttons);
         return Fluent.FCard(grid, 16);
     }
 

@@ -209,9 +209,17 @@ public sealed partial class LinkedInPage : UserControl
                 ? Action("Unsuppress", "TileEmerald", () => _feed!.SetSuppressed(s.Author, false))
                 : Action("Suppress", "AlertBrush", () => _feed!.SetSuppressed(s.Author, true));
             button.MinHeight = Res<double>("TouchTarget");
-            button.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(button, 1);
-            row.Children.Add(button);
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+            if (s.AuthorUrl.Length > 0)
+            {
+                var url = s.AuthorUrl;
+                var open = Action("Open profile", "PanelBorder", () => OpenInBrowser(url));
+                open.MinHeight = Res<double>("TouchTarget");
+                buttons.Children.Add(open);
+            }
+            buttons.Children.Add(button);
+            Grid.SetColumn(buttons, 1);
+            row.Children.Add(buttons);
             PostsPanel.Children.Add(new Border
             {
                 Child = row, Padding = Res<Thickness>("PanelPadding"), CornerRadius = Res<CornerRadius>("SmallCorner"),

@@ -210,7 +210,7 @@ data class HouseSummary(val paused: String? = null, val lightsOn: Int = 0, val l
 data class HomeSummary(val x: FeedSummary? = null, val linkedin: FeedSummary? = null, val house: HouseSummary? = null, val weatherNext: String? = null)
 
 @Serializable
-data class LiSource(val author: String = "", val headline: String = "", val posts: Int = 0, val signal: Int = 0, val ads: Int = 0, val suppressed: Boolean = false)
+data class LiSource(val author: String = "", val headline: String = "", val authorUrl: String = "", val posts: Int = 0, val signal: Int = 0, val ads: Int = 0, val suppressed: Boolean = false)
 
 @Serializable
 data class MeetingInfo(

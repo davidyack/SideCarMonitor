@@ -167,8 +167,12 @@ public sealed class LinkedInPage : DeskPage
             if ((await Desk.Send("/api/linkedin/suppress", new JsonObject { ["author"] = author, ["suppressed"] = !suppressed }, suppressed ? "Unmute" : "Mute")).Accepted)
                 await LoadAsync();
         });
-        Grid.SetColumn(b, 2);
-        grid.Children.Add(b);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        if (Str(s, "authorUrl") is { Length: > 0 } url && url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            buttons.Children.Add(Fluent.Quiet("Open profile", () => Desk.OpenUrl(url), ""));
+        buttons.Children.Add(b);
+        Grid.SetColumn(buttons, 2);
+        grid.Children.Add(buttons);
         return Fluent.FCard(grid, 16);
     }
 

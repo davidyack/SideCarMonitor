@@ -40,6 +40,7 @@ public sealed partial class NotesPage : UserControl
     private readonly Button _delete;
 
     public event Action? HomeRequested;
+    public event Action? SwitcherRequested;
 
     public NotesPage()
     {
@@ -63,7 +64,12 @@ public sealed partial class NotesPage : UserControl
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        header.Children.Add(Btn("", "Home", "PanelBorder", () => { Flush(); HomeRequested?.Invoke(); }));
+        // Home, and the tile switcher (saves the open note first, as leaving does), so it's at hand while editing
+        // even when the on-screen keyboard covers the round tiles button.
+        var nav = new StackPanel { Orientation = Orientation.Horizontal, Spacing = gap };
+        nav.Children.Add(Btn("", "Home", "PanelBorder", () => { Flush(); HomeRequested?.Invoke(); }));
+        nav.Children.Add(Btn("", "Tiles", "TileSteel", () => { Flush(); SwitcherRequested?.Invoke(); }));
+        header.Children.Add(nav);
         var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         titles.Children.Add(new TextBlock { Text = "Notes", FontSize = Res<double>("FontTitle"), FontWeight = FontWeights.SemiBold });
         titles.Children.Add(_where);
@@ -345,6 +351,9 @@ public sealed partial class NotesPage : UserControl
     }
 
     private void Flush() => Post(new JsonObject { ["type"] = "flush" });
+
+    /// <summary>Saves the open note's pending edits now (the editor sends them back and they're saved as usual).</summary>
+    public void SavePending() => Flush();
 
     private void Post(JsonObject msg)
     {

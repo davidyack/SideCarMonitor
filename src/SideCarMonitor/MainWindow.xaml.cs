@@ -1046,6 +1046,7 @@ public sealed partial class MainWindow : Window
             catch (Exception ex) { SystemEvents.Report("Notes folder unavailable", $"{_settings.Notes.Folder}: {ex.Message}", alert: true); return null; }
             NotesView.Initialize(_notes);
             NotesView.HomeRequested += ShowHome;
+            NotesView.SwitcherRequested += OpenSwitcher;
             _ = WatchNotesTileAsync(_notes);
             return _notes;
         }

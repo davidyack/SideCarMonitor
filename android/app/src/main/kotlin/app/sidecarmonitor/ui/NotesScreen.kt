@@ -381,6 +381,8 @@ private fun NoteEditor(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { renameFromTitle() }),
                 colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                     focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent))
+            // One pane hides the Notes header, so the tile switcher sits here; the note's pending edits are saved first.
+            if (onBack != null) TileSwitcherButton { bridge.send(JSONObject().put("type", "flush")); renameFromTitle() }
         }
         Text(store.where(file) + (if (store.isPrivate(file.parentFile!!)) "  ·  private" else "") + (saved?.let { "  ·  Saved $it" } ?: ""),
             Modifier.padding(start = 20.dp, bottom = 4.dp), color = SideCarColors.Muted, fontSize = 13.sp)

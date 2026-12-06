@@ -192,6 +192,7 @@ public sealed partial class MainWindow : Window
         });
         _pages.Clear();
         _desk = new Desk(_client, _player, DispatcherQueue, () => Content.XamlRoot, Say, Show);
+        _desk.TileShortcut = n => { if (n >= 0 && n <= 9 && n < RailTiles.Length) Show(RailTiles[n].Page); };
         _notes?.Dispose();
         try { _notes = new NoteSync(_client); _desk.Notes = _notes; }
         catch (Exception ex) { Say($"Notes: couldn't start syncing ({ex.Message})", true); }
