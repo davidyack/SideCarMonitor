@@ -141,6 +141,31 @@ public partial class App : Application
             return;
         }
 
+        // "--vision-test <image> <out.txt> [question]": looks at one picture the way the assistant will, for checking.
+        if (cl.Contains("--vision-test", StringComparer.OrdinalIgnoreCase))
+        {
+            var rest = cl.SkipWhile(x => !x.Equals("--vision-test", StringComparison.OrdinalIgnoreCase)).Skip(1).ToList();
+            _ = Task.Run(async () =>
+            {
+                string result;
+                try
+                {
+                    var (settings, _) = AppSettings.Load();
+                    var credential = new Azure.Identity.ChainedTokenCredential(
+                        new Azure.Identity.AzureCliCredential(), new Azure.Identity.InteractiveBrowserCredential());
+                    var vision = Services.Vision.Create(settings.Assistant, credential) ?? throw new InvalidOperationException("No Foundry project in settings.");
+                    var bytes = File.ReadAllBytes(rest[0]);
+                    var started = DateTime.Now;
+                    result = await vision.LookAsync(bytes, rest[0].EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg", rest.ElementAtOrDefault(2));
+                    result += $"\n\n[{(DateTime.Now - started).TotalSeconds:0.0}s]";
+                }
+                catch (Exception ex) { result = $"{ex.GetType().Name}: {ex.Message}"; }
+                File.WriteAllText(rest.ElementAtOrDefault(1) ?? Path.Combine(Path.GetTempPath(), "vision-test.txt"), result);
+                Environment.Exit(0);
+            });
+            return;
+        }
+
         if (cl.Contains("--pmcollab-login", StringComparer.OrdinalIgnoreCase) || cl.Contains("--pmcollab-tools", StringComparer.OrdinalIgnoreCase))
         {
             _ = Task.Run(async () =>
