@@ -753,6 +753,27 @@ class SideCarClient(private val pairing: Pairing) {
         catch (e: kotlinx.serialization.SerializationException) { StLookup(error = "The kiosk sent something unexpected") }
     }
 
+    /** Key stats for a holding page (market cap, P/E, yield, beta, next earnings / ex-dividend); null from an older kiosk. */
+    suspend fun stocksStats(symbol: String): StStats? = withContext(Dispatchers.IO) {
+        runCatching {
+            call(Request.Builder().url("$base/api/stocks/stats/${enc(symbol)}").build()).use { r ->
+                if (r.isSuccessful) json.decodeFromString<StStats>(r.body.string()) else null
+            }
+        }.getOrNull()
+    }
+
+    /** Refresh insights: the kiosk rewrites Today's story now. Live only (never the outbox): null when started, else why not. */
+    suspend fun stocksRefreshInsights(): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val (code, text) = live("POST", "/api/stocks/insights/refresh", "{}".toRequestBody("application/json".toMediaType()))
+            when {
+                code in 200..299 -> null
+                code == 404 && !text.contains("error") -> "The kiosk needs an update for Refresh insights"
+                else -> runCatching { json.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull() ?: "The kiosk refused ($code)"
+            }
+        }.getOrElse { "Can't reach the kiosk" }
+    }
+
     /** A portfolio change through the outbox (Idempotency-Key; kept and retried when the kiosk is out of reach). */
     suspend fun stocksWrite(path: String, body: JsonObject, label: String): Outbox.Result = Outbox.send(this, path, body.toString(), label)
 

@@ -1,0 +1,665 @@
+package app.sidecarmonitor.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.sidecarmonitor.data.StAccountInsights
+import app.sidecarmonitor.data.StAttribution
+import app.sidecarmonitor.data.StContribution
+import app.sidecarmonitor.data.StHolding
+import app.sidecarmonitor.data.StInsights
+import app.sidecarmonitor.data.StLadderRung
+import app.sidecarmonitor.data.StPerfRow
+import app.sidecarmonitor.data.StPoint
+import app.sidecarmonitor.data.StPortfolio
+import app.sidecarmonitor.data.StQuote
+import app.sidecarmonitor.data.StStats
+import app.sidecarmonitor.data.StWeight
+import app.sidecarmonitor.data.StockFormat
+import app.sidecarmonitor.data.StocksInfo
+
+// The Stocks Insights tab (a portfolio manager's view from the kiosk's Services/StocksInsights.cs), the tab row, the
+// Retirement placeholder, and the account / holding detail panels (allocation, income, vs S&P, CD ladder, key stats,
+// an interactive chart). Privacy: only account totals are masked (total(...)); moves, gains and income always show.
+
+/** The tabs at the top of Stocks. Retirement is a placeholder another change fills in. */
+enum class StocksTab(val label: String) { Insights("Insights"), Accounts("Accounts"), Retirement("Retirement") }
+
+/** The last tab, remembered for the app session (not saved). */
+object StocksTabMemory { var last: StocksTab = StocksTab.Insights }
+
+/** Tabular figures so numbers line up in columns. */
+internal val Num = TextStyle(fontFeatureSettings = "tnum")
+
+@Composable
+internal fun NumText(text: String, modifier: Modifier = Modifier, color: Color = Color.White, size: TextUnit = 15.sp,
+                     weight: FontWeight = FontWeight.Normal, align: TextAlign = TextAlign.End) =
+    Text(text, modifier, color = color, fontSize = size, fontWeight = weight, style = Num, textAlign = align, maxLines = 1)
+
+@Composable
+fun StocksTabRow(tab: StocksTab, onTab: (StocksTab) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        StocksTab.entries.forEach { t ->
+            val selected = t == tab
+            Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable { onTab(t) }.semantics { contentDescription = t.label + if (selected) ", selected" else "" },
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(t.label, Modifier.padding(top = 12.dp, bottom = 8.dp), fontSize = 16.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = if (selected) Color.White else SideCarColors.Muted)
+                Box(Modifier.fillMaxWidth().height(3.dp).background(if (selected) SideCarColors.Cobalt else SideCarColors.PanelBorder))
+            }
+        }
+    }
+}
+
+/** Retirement: coming next (its own change fills this in). */
+@Composable
+fun RetirementTab() {
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Retirement", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Text("Coming next: retirement planning built on your accounts.", fontSize = 14.sp, color = SideCarColors.Muted)
+        }
+    }
+}
+
+// ---- Insights tab ----
+
+/** A collapsible card; open by default, remembered per key while the screen lives. */
+@Composable
+internal fun InsightCard(title: String, key: String, modifier: Modifier = Modifier, trailing: String? = null, content: @Composable () -> Unit) {
+    var open by rememberSaveable(key) { mutableStateOf(true) }
+    Column(modifier.fillMaxWidth().background(SideCarColors.Panel)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { open = !open }.padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            if (trailing != null) Text(trailing, fontSize = 13.sp, color = SideCarColors.Muted, modifier = Modifier.padding(end = 8.dp))
+            Text(if (open) "▾" else "▸", fontSize = 16.sp, color = SideCarColors.Muted)
+        }
+        if (open) Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
+    }
+}
+
+@Composable
+private fun Caption(text: String, color: Color = SideCarColors.Muted) = Text(text, fontSize = 12.sp, color = color)
+
+/** The whole Insights tab: stacked cards, two columns on tablets. Narrative first. */
+@Composable
+fun InsightsTab(info: StocksInfo, refreshNote: String?, onRefreshInsights: () -> Unit, onWorkStream: (() -> Unit)?) {
+    val ins = info.insights
+    val cards = mutableListOf<@Composable () -> Unit>()
+    cards += { StoryCard(info, refreshNote, onRefreshInsights) }
+    cards += { TotalsCard(info) }
+    if (ins.market != null) cards += { MarketCard(ins) }
+    if (!ins.attribution.isNullOrEmpty()) cards += { AttributionCard(ins.attribution) }
+    if (ins.exposure != null) cards += { ExposureCard(ins) }
+    if (ins.income != null) cards += { IncomeCard(ins) }
+    if (ins.calendar != null) cards += { CalendarCard(ins) }
+    if (ins.monitor != null) cards += { MonitorCard(ins, onWorkStream) }
+    if (ins.performance != null) cards += { PerformanceCard(ins) }
+    if (ins.market == null) cards += { LegacyMovers(ins) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (isWide() && cards.size > 2) {
+            cards[0]()
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) { cards.drop(1).filterIndexed { i, _ -> i % 2 == 0 }.forEach { it() } }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) { cards.drop(1).filterIndexed { i, _ -> i % 2 == 1 }.forEach { it() } }
+            }
+        } else cards.forEach { it() }
+        val foot = listOfNotNull(ins.source ?: "Tradier market data", asOf(info.asOf), ins.performance?.basis?.takeIf { it.isNotBlank() }).joinToString(" · ")
+        Caption(foot)
+        if (info.portfolios.isEmpty()) Text("No portfolios yet: open Accounts and tap + to add one.", fontSize = 14.sp, color = SideCarColors.Muted)
+        Spacer(Modifier.heightIn(min = 96.dp)) // room above the mic button
+    }
+}
+
+@Composable
+private fun StoryCard(info: StocksInfo, refreshNote: String?, onRefresh: () -> Unit) {
+    val s = info.insights.story
+    val uri = LocalUriHandler.current
+    InsightCard("Today's story", "story", trailing = s?.asOf?.let { asOf(it) }) {
+        when {
+            s == null -> Text("This kiosk doesn't write a story yet (it needs an update).", fontSize = 14.sp, color = SideCarColors.Muted)
+            s.status == "writing" -> Text("Writing…", fontSize = 15.sp, color = SideCarColors.Amber)
+            s.text.isNullOrBlank() -> Text(if (s.status == "off") "Stories are off on the kiosk." else "No story yet today" + (s.nextSlot?.let { ": the next one is at $it" } ?: "."),
+                fontSize = 14.sp, color = SideCarColors.Muted)
+        }
+        if (!s?.text.isNullOrBlank()) Text(s!!.text!!, fontSize = 16.sp, lineHeight = 23.sp)
+        if (s != null && s.watch.isNotEmpty()) {
+            Text("What to watch", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            s.watch.forEach { Text("• $it", fontSize = 14.sp) }
+        }
+        if (s != null && s.sources.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            s.sources.forEach { src -> Chip(src.title.ifBlank { "Source" }) { runCatching { uri.openUri(src.url) } } }
+        }
+        s?.error?.let { Text("Last try failed: $it", fontSize = 13.sp, color = SideCarColors.Amber) }
+        if (s != null && s.status != "off") Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Chip(if (s.status == "writing") "Writing…" else "Refresh insights", color = SideCarColors.Cobalt, enabled = s.canRefresh && s.status != "writing", onClick = onRefresh)
+            Caption("${s.turnsToday} of ${s.dailyTurns} today" + (s.nextSlot?.let { " · next $it" } ?: ""))
+        }
+        if (s != null && !s.canRefresh && s.refreshProblem != null && s.status != "writing") Caption(s.refreshProblem)
+        refreshNote?.let { Text(it, fontSize = 13.sp, color = SideCarColors.Amber) }
+    }
+}
+
+@Composable
+private fun TotalsCard(info: StocksInfo) {
+    val t = info.totals
+    InsightCard("All accounts", "totals") {
+        Text("Total market value", fontSize = 12.sp, color = SideCarColors.Muted)
+        NumText(if (t.priced > 0) total(t.value) else "--", size = 28.sp, weight = FontWeight.SemiBold, align = TextAlign.Start)
+        Row(Modifier.fillMaxWidth()) {
+            Column(Modifier.weight(1f)) {
+                Caption("Day change")
+                NumText(if (t.priced > 0) StockFormat.change(t.dayChange, t.dayChangePct) else "--", color = upDown(t.dayChange), align = TextAlign.Start)
+            }
+            Column(Modifier.weight(1f)) {
+                Caption("Unrealized G/L")
+                NumText(t.gain?.let { StockFormat.change(it, t.gainPct) } ?: "--", color = upDown(t.gain), align = TextAlign.Start)
+            }
+        }
+        if (t.gain != null && t.costCovered < t.priced) Caption("Unrealized G/L covers ${t.costCovered} of ${t.priced} holdings (the rest have no cost basis).")
+        if (!LocalReveal.current.on && t.priced > 0) Caption("Account totals are hidden: tap the eye to show them for 5 minutes.")
+        val market = info.market?.let { m -> m.description.ifBlank { m.state } }
+        Caption(listOfNotNull(market, asOf(info.asOf), if (t.unpriced > 0) "${t.unpriced} without a price" else null).joinToString(" · "))
+    }
+}
+
+@Composable
+private fun MarketCard(ins: StInsights) {
+    val m = ins.market ?: return
+    InsightCard("Markets", "market", trailing = asOf(m.asOf)) {
+        if (m.items.isEmpty()) Caption("No market quotes yet.")
+        m.items.forEach { i ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(i.label, fontSize = 15.sp)
+                    Caption(i.symbol)
+                }
+                if (i.kind == "yield" && i.value != null) {
+                    NumText(StockFormat.weight(i.value, 2), Modifier.width(80.dp))
+                    NumText(i.changeBps?.let { (if (it > 0) "▲ " else if (it < 0) "▼ " else "") + StockFormat.bps(it) } ?: "--", Modifier.width(110.dp), color = upDown(i.changeBps))
+                } else {
+                    NumText(StockFormat.num(i.last), Modifier.width(80.dp))
+                    NumText(StockFormat.arrowPct(i.changePct), Modifier.width(110.dp), color = upDown(i.changePct))
+                }
+            }
+        }
+        if (m.verdict != null && m.vsSpyPts != null) {
+            val word = when (m.verdict) { "beat" -> "Beat"; "lagged" -> "Lagged"; else -> "Matched" }
+            val text = if (m.verdict == "matched") "Matched the S&P 500 today (${StockFormat.pct(m.portfolioPct)} vs ${StockFormat.pct(m.spyPct)})"
+                else "$word the S&P 500 by ${String.format(java.util.Locale.US, "%.2f", kotlin.math.abs(m.vsSpyPts))} pts (${StockFormat.pct(m.portfolioPct)} vs ${StockFormat.pct(m.spyPct)})"
+            Text(text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = upDown(m.vsSpyPts), style = Num, modifier = Modifier.padding(top = 4.dp))
+        }
+    }
+}
+
+@Composable
+private fun AttributionCard(list: List<StAttribution>) {
+    var period by rememberSaveable { mutableStateOf(list.first().period) }
+    val a = list.firstOrNull { it.period == period } ?: list.first()
+    InsightCard("Attribution", "attribution", trailing = a.portfolioPct?.let { "Portfolio " + StockFormat.arrowPct(it) }) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            list.forEach { x -> Chip(when (x.period) { "today" -> "Today"; "mtd" -> "MTD"; "ytd" -> "YTD"; else -> x.label }, x.period == a.period) { period = x.period } }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+            Caption("Holding", ); Spacer(Modifier.weight(1f))
+            Text("$", Modifier.width(92.dp), fontSize = 12.sp, color = SideCarColors.Muted, textAlign = TextAlign.End)
+            Text("Pts", Modifier.width(72.dp), fontSize = 12.sp, color = SideCarColors.Muted, textAlign = TextAlign.End)
+            Text("Return", Modifier.width(76.dp), fontSize = 12.sp, color = SideCarColors.Muted, textAlign = TextAlign.End)
+        }
+        if (a.contributors.isEmpty() && a.detractors.isEmpty()) Caption("Nothing moved yet.")
+        if (a.contributors.isNotEmpty()) { Caption("Top contributors", SideCarColors.Ok); a.contributors.forEach { ContributionRow(it) } }
+        if (a.detractors.isNotEmpty()) { Caption("Top detractors", SideCarColors.Alert); a.detractors.forEach { ContributionRow(it) } }
+        Caption("Points = share of the portfolio's move (weight × return). Periods use today's holdings at past prices.")
+    }
+}
+
+@Composable
+private fun ContributionRow(c: StContribution) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(c.symbol, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(listOfNotNull(c.name, c.weight?.let { "wt " + StockFormat.weight(it) }).joinToString(" · "), fontSize = 12.sp, color = SideCarColors.Muted,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        NumText(StockFormat.signedWhole(c.dollars), Modifier.width(92.dp), color = upDown(c.dollars))
+        NumText((if (c.points > 0) "▲" else if (c.points < 0) "▼" else "") + String.format(java.util.Locale.US, "%+.2f", c.points), Modifier.width(72.dp), color = upDown(c.points))
+        NumText(StockFormat.pct(c.changePct).ifBlank { "--" }, Modifier.width(76.dp), color = upDown(c.changePct))
+    }
+}
+
+/** Horizontal weight bars (sectors, asset classes). */
+@Composable
+internal fun WeightBars(items: List<StWeight>, max: Int = 10) {
+    val top = items.maxOfOrNull { it.weight }?.coerceAtLeast(1.0) ?: 1.0
+    items.take(max).forEach { w ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(w.name, Modifier.width(150.dp), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Box(Modifier.weight(1f).height(14.dp).background(SideCarColors.PanelBorder)) {
+                Box(Modifier.fillMaxWidth((w.weight / top).toFloat().coerceIn(0.01f, 1f)).height(14.dp).background(SideCarColors.Teal))
+            }
+            NumText(StockFormat.weight(w.weight), Modifier.width(64.dp), size = 14.sp)
+        }
+    }
+    if (items.size > max) Caption("+ ${items.size - max} more")
+}
+
+@Composable
+private fun KeyFigure(label: String, value: String, modifier: Modifier, color: Color = Color.White) {
+    Column(modifier) {
+        Caption(label)
+        NumText(value, color = color, size = 16.sp, weight = FontWeight.SemiBold, align = TextAlign.Start)
+    }
+}
+
+@Composable
+private fun ExposureCard(ins: StInsights) {
+    val e = ins.exposure ?: return
+    InsightCard("Exposure & risk", "exposure") {
+        Row(Modifier.fillMaxWidth()) {
+            KeyFigure("Beta vs S&P", e.beta?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "--", Modifier.weight(1f))
+            KeyFigure("Volatility (1Y)", StockFormat.weight(e.volatility), Modifier.weight(1f))
+            KeyFigure("From 52-wk high", e.drawdownPct?.let { if (it < 0) "▼ " + StockFormat.weight(it) else "At high" } ?: "--", Modifier.weight(1f), upDown(e.drawdownPct))
+        }
+        Row(Modifier.fillMaxWidth()) {
+            KeyFigure("Top 5 weight", StockFormat.weight(e.top5Weight), Modifier.weight(1f))
+            KeyFigure("Cash", StockFormat.weight(e.cashPct), Modifier.weight(1f))
+            KeyFigure("Fixed income", StockFormat.weight(e.fixedPct), Modifier.weight(1f))
+        }
+        if (e.top5.isNotEmpty()) Caption("Top 5: " + e.top5.joinToString(", "))
+        if (e.sectors.isNotEmpty()) {
+            Text("Sectors", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            WeightBars(e.sectors)
+            if (e.sectorsKnown < e.stocks) Caption("Sector known for ${e.sectorsKnown} of ${e.stocks} stocks so far (fundamentals still loading).")
+        }
+        if (e.clusters.isNotEmpty()) {
+            Text("Moves together", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            e.clusters.forEach { c ->
+                Row(Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f)) {
+                        Text(c.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Caption(c.symbols.joinToString(", ") + " · avg correlation " + String.format(java.util.Locale.US, "%.2f", c.correlation))
+                    }
+                    NumText(StockFormat.weight(c.weight), Modifier.width(64.dp), color = if (c.weight >= 20) SideCarColors.Amber else Color.White)
+                }
+            }
+        }
+        if (e.highDate != null && (e.drawdownPct ?: 0.0) < 0) Caption("52-week high on ${StockFormat.date(e.highDate)} (today's holdings at past prices).")
+    }
+}
+
+@Composable
+private fun IncomeCard(ins: StInsights) {
+    val i = ins.income ?: return
+    InsightCard("Income", "income") {
+        Row(Modifier.fillMaxWidth()) {
+            KeyFigure("Next 30 days", StockFormat.whole(i.next30), Modifier.weight(1f))
+            KeyFigure("Next 90 days", StockFormat.whole(i.next90), Modifier.weight(1f))
+            KeyFigure("Forward annual", StockFormat.whole(i.forwardAnnual), Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth()) {
+            KeyFigure("TTM yield", StockFormat.weight(i.ttmYieldPct, 2), Modifier.weight(1f))
+            KeyFigure("Forward yield", StockFormat.weight(i.forwardYieldPct, 2), Modifier.weight(1f))
+            KeyFigure("Trailing 12 mo", StockFormat.whole(i.trailing12), Modifier.weight(1f))
+        }
+        if (i.maturingNext90 > 0) Caption("CD / bond principal maturing in 90 days: ${StockFormat.whole(i.maturingNext90)} (not counted as income).", SideCarColors.Amber)
+        if (i.upcoming.isNotEmpty()) {
+            Text("Upcoming payments", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            i.upcoming.take(10).forEach { u ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    NumText(StockFormat.date(u.date), Modifier.width(76.dp), size = 14.sp, align = TextAlign.Start)
+                    Column(Modifier.weight(1f)) {
+                        Text(u.symbol + if (u.kind == "maturity") " matures" else "", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Caption(listOfNotNull(if (u.kind == "dividend") "${StockFormat.money(u.perShare)}/sh" else "principal",
+                            u.exDate?.let { "ex " + StockFormat.date(it) }, if (u.estimated) "est." else null).joinToString(" · "))
+                    }
+                    NumText(StockFormat.money(u.amount), Modifier.width(100.dp), size = 14.sp)
+                }
+            }
+        }
+        Caption("Dividend data for ${i.covered} of ${i.stocks} stocks / ETFs. Estimates follow each payer's recent pattern.")
+    }
+}
+
+@Composable
+private fun CalendarCard(ins: StInsights) {
+    val cal = ins.calendar ?: return
+    InsightCard("Calendar", "calendar", trailing = if (cal.isEmpty()) null else "${cal.size}") {
+        if (cal.isEmpty()) Caption("Nothing in the next 30 days.")
+        cal.groupBy { it.date }.entries.take(14).forEach { (date, items) ->
+            Text(StockFormat.date(date) + runCatching { " · " + java.time.LocalDate.parse(date.take(10)).dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.US) }.getOrDefault(""),
+                fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            items.forEach { c ->
+                val icon = when (c.kind) { "earnings" -> "📊"; "exdiv" -> "💵"; "maturity" -> "⏳"; "holiday" -> "🚫"; "earlyclose" -> "⏰"; else -> "•" }
+                Text("$icon ${c.text}" + (c.detail?.let { " · $it" } ?: ""), fontSize = 14.sp,
+                    color = if (c.kind == "maturity" && c.text.startsWith("Matured")) SideCarColors.Amber else Color.White)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonitorCard(ins: StInsights, onWorkStream: (() -> Unit)?) {
+    val m = ins.monitor ?: return
+    InsightCard("Position monitor", "monitor", trailing = "${m.monitored} monitored") {
+        if (!m.enabled) Caption("The monitor is off on the kiosk.")
+        else Caption("${m.turnsToday} of ${m.dailyTurns} looks used today")
+        if (m.items.isEmpty()) Caption(if (m.monitored == 0) "Turn Monitor on for a holding (its detail page) to have SideCar watch it." else "No findings in the last two weeks.")
+        m.items.forEach { f ->
+            Column(Modifier.fillMaxWidth().then(if (onWorkStream != null) Modifier.clickable(onClick = onWorkStream) else Modifier).padding(vertical = 4.dp)) {
+                Text(f.title, fontSize = 14.sp)
+                Caption(listOfNotNull(asOf(f.at)?.removePrefix("as of "), f.card.takeIf { it.isNotBlank() && it != "none" }, f.symbols.take(4).joinToString(", ").ifBlank { null }).joinToString(" · "))
+            }
+        }
+        if (onWorkStream != null && m.items.isNotEmpty()) Chip("Open Workstream", onClick = onWorkStream)
+    }
+}
+
+@Composable
+private fun PerformanceCard(ins: StInsights) {
+    val p = ins.performance ?: return
+    InsightCard("Performance", "performance") {
+        PerfTable(p.rows + listOfNotNull(p.spy))
+        Caption("% only. " + p.basis)
+    }
+}
+
+/** Rows of Today / MTD / YTD / 1Y / from-high, in %. The last row is the S&P when present. */
+@Composable
+internal fun PerfTable(rows: List<StPerfRow>) {
+    Row(Modifier.horizontalScroll(rememberScrollState())) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row {
+                Text("", Modifier.width(130.dp))
+                listOf("Today", "MTD", "YTD", "1Y", "From high").forEach { Text(it, Modifier.width(76.dp), fontSize = 12.sp, color = SideCarColors.Muted, textAlign = TextAlign.End) }
+            }
+            rows.forEach { r ->
+                val spy = r.name.contains("S&P")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(r.name, Modifier.width(130.dp), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = if (spy) SideCarColors.Muted else Color.White, fontWeight = if (spy) FontWeight.Normal else FontWeight.SemiBold)
+                    listOf(r.today, r.mtd, r.ytd, r.y1).forEach { v -> NumText(StockFormat.pct(v).ifBlank { "--" }, Modifier.width(76.dp), color = upDown(v), size = 14.sp) }
+                    NumText(r.drawdownPct?.let { StockFormat.weight(it) } ?: "--", Modifier.width(76.dp), color = if ((r.drawdownPct ?: 0.0) < 0) SideCarColors.Alert else SideCarColors.Muted, size = 14.sp)
+                }
+            }
+        }
+    }
+}
+
+/** An older kiosk without the new panels: the old movers and concentration warnings. */
+@Composable
+private fun LegacyMovers(ins: StInsights) {
+    if (ins.up.isEmpty() && ins.down.isEmpty() && ins.concentration.isEmpty() && ins.maturities.isEmpty()) return
+    InsightCard("Movers", "legacy") {
+        (ins.up + ins.down).forEach { m ->
+            Row(Modifier.fillMaxWidth()) {
+                Text(m.symbol, Modifier.width(72.dp), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                Text(m.description ?: "", Modifier.weight(1f), fontSize = 13.sp, color = SideCarColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                NumText(StockFormat.arrowPct(m.changePct), color = upDown(m.changePct))
+            }
+        }
+        ins.concentration.forEach { Text("⚠ ${it.symbol} is ${StockFormat.weight(it.weight, 0)} of ${it.portfolio ?: "everything"}", fontSize = 14.sp, color = SideCarColors.Amber) }
+        ins.maturities.forEach { Text("⏳ ${it.name ?: it.symbol}: ${it.note ?: ""} (${StockFormat.date(it.date)})", fontSize = 13.sp, color = if (it.days < 0) SideCarColors.Amber else SideCarColors.Muted) }
+    }
+}
+
+// ---- Account detail ----
+
+/** The one-line strip on a drilled-down account: today vs the S&P plus this account's day and unrealized G/L. */
+@Composable
+fun AccountStrip(p: StPortfolio, spyPct: Double?) {
+    val parts = listOfNotNull(
+        "Today " + StockFormat.arrowPct(p.dayChangePct) + (spyPct?.let { " vs S&P " + StockFormat.pct(it) } ?: ""),
+        "Day " + StockFormat.signedMoney(p.dayChange),
+        p.gain?.let { "G/L " + StockFormat.signedMoney(it) },
+    )
+    Text(parts.joinToString("  ·  "), Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(horizontal = 12.dp, vertical = 8.dp),
+        fontSize = 13.sp, color = upDown(p.dayChange), style = Num, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+/** The account's summary header: market value (masked), day change, unrealized G/L, yield, cash %. */
+@Composable
+fun AccountSummary(p: StPortfolio) {
+    val priced = p.holdings.any { it.value != null }
+    Column(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Caption("Market value")
+        NumText(if (priced) total(p.value) else "--", size = 28.sp, weight = FontWeight.SemiBold, align = TextAlign.Start)
+        Row(Modifier.fillMaxWidth()) {
+            KeyFigure("Day change", if (priced) StockFormat.change(p.dayChange, p.dayChangePct) else "--", Modifier.weight(1f), upDown(p.dayChange))
+            KeyFigure("Unrealized G/L", p.gain?.let { StockFormat.change(it, p.gainPct) } ?: "--", Modifier.weight(1f), upDown(p.gain))
+        }
+        Row(Modifier.fillMaxWidth()) {
+            KeyFigure("Cost basis", p.cost?.let { StockFormat.money(it) } ?: "--", Modifier.weight(1f))
+            KeyFigure("Yield", StockFormat.weight(p.insights?.income?.yieldPct, 2), Modifier.weight(1f))
+            KeyFigure("Cash", StockFormat.weight(p.allocation?.cashPct), Modifier.weight(1f))
+        }
+        p.insights?.let { a ->
+            Caption(listOfNotNull(a.beta?.let { "Beta " + String.format(java.util.Locale.US, "%.2f", it) }, a.volatility?.let { "Volatility " + StockFormat.weight(it) },
+                a.income?.annual?.takeIf { it > 0 }?.let { "Annual income " + StockFormat.whole(it) }).joinToString(" · ").ifBlank { " " })
+        }
+        if (!LocalReveal.current.on && priced) Caption("Market value is hidden: tap the eye to show it for 5 minutes.")
+    }
+}
+
+/** Allocation (asset class and sector), income by holding, vs the S&P and the CD ladder. */
+@Composable
+fun AccountPanels(p: StPortfolio, onOpen: (String) -> Unit) {
+    val a: StAccountInsights = p.insights ?: return
+    if (a.assetClasses.isNotEmpty() || a.sectors.isNotEmpty()) InsightCard("Allocation", "acct-alloc") {
+        if (a.assetClasses.isNotEmpty()) { Text("Asset class", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold); WeightBars(a.assetClasses) }
+        if (a.sectors.isNotEmpty()) { Text("Sector", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp)); WeightBars(a.sectors) }
+    }
+    if (a.performance != null) InsightCard("Performance vs S&P 500", "acct-perf") {
+        PerfTable(listOfNotNull(a.performance, a.spy))
+        Caption("% only · today's holdings at past prices")
+    }
+    val inc = a.income
+    if (inc != null && inc.holdings.any { it.annual != null || it.nextExDate != null }) InsightCard("Income by holding", "acct-income",
+        trailing = StockFormat.whole(inc.annual) + "/yr" + (inc.yieldPct?.let { " · " + StockFormat.weight(it, 2) } ?: "")) {
+        Row(Modifier.fillMaxWidth()) {
+            Caption("Holding"); Spacer(Modifier.weight(1f))
+            Text("Annual", Modifier.width(84.dp), fontSize = 12.sp, color = SideCarColors.Muted, textAlign = TextAlign.End)
+            Text("Yield", Modifier.width(64.dp), fontSize = 12.sp, color = SideCarColors.Muted, textAlign = TextAlign.End)
+            Text("Next ex", Modifier.width(76.dp), fontSize = 12.sp, color = SideCarColors.Muted, textAlign = TextAlign.End)
+        }
+        inc.holdings.filter { it.annual != null || it.nextExDate != null }.sortedByDescending { it.annual ?: 0.0 }.forEach { h ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).clickable { onOpen(h.symbol) }, verticalAlignment = Alignment.CenterVertically) {
+                Text(p.holdings.firstOrNull { it.symbol == h.symbol }?.title ?: h.symbol, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                NumText(StockFormat.whole(h.annual), Modifier.width(84.dp), size = 14.sp)
+                NumText(StockFormat.weight(h.yieldPct, 2), Modifier.width(64.dp), size = 14.sp)
+                NumText(h.nextExDate?.let { StockFormat.date(it) + if (h.nextExEstimated) "*" else "" } ?: "--", Modifier.width(76.dp), size = 14.sp)
+            }
+        }
+        Caption("Dividends at the current rate; CDs / bonds at their coupon. * estimated ex-date.")
+    }
+    if (a.ladder.isNotEmpty()) InsightCard("CD & bond ladder", "acct-ladder") { Ladder(a.ladder) }
+}
+
+@Composable
+private fun Ladder(rungs: List<StLadderRung>) {
+    val max = rungs.maxOf { it.face }.coerceAtLeast(1.0)
+    rungs.forEach { r ->
+        val label = if (r.bucket.length == 7) runCatching { java.time.YearMonth.parse(r.bucket).format(java.time.format.DateTimeFormatter.ofPattern("MMM yyyy", java.util.Locale.US)) }.getOrDefault(r.bucket) else r.bucket
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.width(84.dp), fontSize = 14.sp, color = if (r.bucket == "Matured") SideCarColors.Amber else Color.White)
+            Box(Modifier.weight(1f).height(18.dp).background(SideCarColors.PanelBorder)) {
+                Box(Modifier.fillMaxWidth((r.face / max).toFloat().coerceIn(0.02f, 1f)).height(18.dp).background(if (r.bucket == "Matured") SideCarColors.Amber else SideCarColors.Cobalt))
+            }
+            NumText(StockFormat.whole(r.face), Modifier.width(92.dp), size = 14.sp)
+            NumText(r.averageRate?.let { StockFormat.weight(it, 2) } ?: "--", Modifier.width(60.dp), size = 14.sp)
+        }
+        r.holdings.forEach { h ->
+            Caption("   ${h.name ?: h.symbol} · ${StockFormat.date(h.maturity)} · ${h.rate?.let { StockFormat.weight(it, 2) } ?: "--"} · ${StockFormat.whole(h.face)} face")
+        }
+    }
+    Caption("Face value by maturity; the rate is face-weighted.")
+}
+
+// ---- Holding detail ----
+
+/** A 52-week range bar with the current price marked. */
+@Composable
+internal fun RangeBar(low: Double?, high: Double?, last: Double?) {
+    if (low == null || high == null || last == null || high <= low) return
+    val f = ((last - low) / (high - low)).toFloat().coerceIn(0f, 1f)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Caption("52-week range")
+        Canvas(Modifier.fillMaxWidth().height(16.dp)) {
+            val y = size.height / 2
+            drawLine(SideCarColors.PanelBorder, Offset(0f, y), Offset(size.width, y), 6.dp.toPx())
+            drawLine(SideCarColors.Teal, Offset(0f, y), Offset(size.width * f, y), 6.dp.toPx())
+            drawCircle(Color.White, 7.dp.toPx(), Offset(size.width * f, y))
+        }
+        Row(Modifier.fillMaxWidth()) {
+            NumText(StockFormat.money(low), size = 12.sp, color = SideCarColors.Muted, align = TextAlign.Start)
+            Spacer(Modifier.weight(1f))
+            NumText(StockFormat.money(last) + " · " + String.format(java.util.Locale.US, "%.0f%% of range", f * 100), size = 12.sp)
+            Spacer(Modifier.weight(1f))
+            NumText(StockFormat.money(high), size = 12.sp, color = SideCarColors.Muted)
+        }
+    }
+}
+
+/** Key stats: market cap, P/E, dividend yield, beta, average volume, next earnings, ex-dividend, sector, 52-week range. */
+@Composable
+fun KeyStats(stats: StStats?, q: StQuote?) {
+    InsightCard("Key stats", "keystats", trailing = stats?.sector) {
+        RangeBar(stats?.week52Low ?: q?.week52Low, stats?.week52High ?: q?.week52High, q?.last)
+        val rows = listOf(
+            "Market cap" to StockFormat.cap(stats?.marketCap),
+            "P/E" to (stats?.pe?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "--"),
+            "Dividend yield" to (stats?.dividendYieldPct?.let { StockFormat.weight(it, 2) + (stats.annualDividend?.let { a -> " (${StockFormat.money(a)}/yr)" } ?: "") } ?: "--"),
+            "Beta" to (stats?.beta?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "--"),
+            "Avg volume" to StockFormat.volume(stats?.averageVolume ?: q?.averageVolume),
+            "Next earnings" to (stats?.nextEarnings?.let { StockFormat.date(it) } ?: "--"),
+            "Ex-dividend" to (stats?.nextExDate?.let { StockFormat.date(it) + (stats.nextExAmount?.let { a -> " · ${StockFormat.money(a)}" } ?: "") + if (stats.nextExEstimated) " (est.)" else "" } ?: "--"),
+        )
+        rows.chunked(2).forEach { pair ->
+            Row(Modifier.fillMaxWidth()) { pair.forEach { (l, v) -> KeyFigure(l, v, Modifier.weight(1f)) }; if (pair.size == 1) Spacer(Modifier.weight(1f)) }
+        }
+        if (stats == null) Caption("Fundamentals aren't available for this symbol (or the kiosk needs an update).")
+        else stats.fundamentalsAsOf?.let { Caption("Fundamentals: Tradier · " + (asOf(it) ?: it)) }
+    }
+}
+
+/** Your position: shares, average cost, market value, unrealized G/L, weight in the account and overall. */
+@Composable
+fun PositionCard(h: StHolding, weightOverall: Double?) {
+    InsightCard("Your position", "position") {
+        Row(Modifier.fillMaxWidth()) {
+            KeyFigure("Shares", StockFormat.shares(h.shares), Modifier.weight(1f))
+            KeyFigure("Average cost", h.costPerShare?.let { StockFormat.money(it) } ?: "Not set", Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth()) {
+            KeyFigure("Market value", StockFormat.money(h.value), Modifier.weight(1f))
+            KeyFigure("Cost basis", h.costBasis?.let { StockFormat.money(it) } ?: "--", Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth()) {
+            KeyFigure("Day change", h.dayChange?.let { StockFormat.change(it, h.changePct) } ?: "--", Modifier.weight(1f), upDown(h.dayChange))
+            KeyFigure("Unrealized G/L", h.gain?.let { StockFormat.change(it, h.gainPct) } ?: "--", Modifier.weight(1f), upDown(h.gain))
+        }
+        Row(Modifier.fillMaxWidth()) {
+            KeyFigure("Weight (account)", StockFormat.weight(h.weight), Modifier.weight(1f))
+            KeyFigure("Weight (all)", StockFormat.weight(weightOverall), Modifier.weight(1f))
+        }
+        if (h.acquired != null) Caption("Acquired ${StockFormat.date(h.acquired)}")
+        if (!h.note.isNullOrBlank()) Caption(h.note)
+    }
+}
+
+/**
+ * The price chart: the line, yesterday's close (dashed, 1D) and your cost per share (dotted amber); tap or drag to read
+ * a point's price and time.
+ */
+@Composable
+fun InteractiveChart(points: List<StPoint>, prevClose: Double?, costPerShare: Double?, range: String, modifier: Modifier) {
+    var sel by remember(points) { mutableStateOf<Int?>(null) }
+    val values = points.map { it.p }
+    if (values.size < 2) return
+    val ref = if (range == "1d") prevClose ?: values.first() else values.first()
+    val color = if (values.last() >= ref) SideCarColors.Ok else SideCarColors.Alert
+    Column(modifier) {
+        val i = sel
+        val label = if (i != null) {
+            val p = points[i]
+            val time = p.t.replace('T', ' ').let { if (range == "1d") it.drop(11).take(5) else StockFormat.date(it) }
+            "$time · ${StockFormat.money(p.p)} · ${StockFormat.pct((p.p - ref) / ref * 100)}"
+        } else "Tap or drag the chart to read a price"
+        NumText(label, size = 13.sp, color = if (i != null) Color.White else SideCarColors.Muted, align = TextAlign.Start)
+        Canvas(Modifier.fillMaxWidth().weight(1f).padding(vertical = 6.dp)
+            .pointerInput(points) { detectTapGestures { o -> sel = ((o.x / size.width) * (values.size - 1)).toInt().coerceIn(0, values.size - 1) } }
+            .pointerInput(points) {
+                detectDragGestures(onDragEnd = {}) { change, _ ->
+                    sel = ((change.position.x / size.width) * (values.size - 1)).toInt().coerceIn(0, values.size - 1)
+                }
+            }) {
+            val extras = listOfNotNull(if (range == "1d") prevClose else null, costPerShare?.takeIf { c -> c in (values.min() * 0.7)..(values.max() * 1.3) })
+            val all = values + extras
+            val min = all.min()
+            val max = all.max()
+            val span = if (max - min > 0) max - min else maxOf(1.0, kotlin.math.abs(max) * 0.01)
+            fun y(v: Double) = (size.height * (1 - (v - min) / span)).toFloat()
+            fun x(k: Int) = size.width * k / (values.size - 1)
+            if (range == "1d" && prevClose != null) drawLine(SideCarColors.Muted, Offset(0f, y(prevClose)), Offset(size.width, y(prevClose)), 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f)))
+            val cost = costPerShare?.takeIf { it in extras }
+            if (cost != null) drawLine(SideCarColors.Amber, Offset(0f, y(cost)), Offset(size.width, y(cost)), 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f, 6f)))
+            val path = Path()
+            values.forEachIndexed { k, v -> if (k == 0) path.moveTo(x(k), y(v)) else path.lineTo(x(k), y(v)) }
+            drawPath(path, color, style = Stroke(width = 2.dp.toPx(), join = StrokeJoin.Round))
+            sel?.let { k ->
+                drawLine(Color.White.copy(alpha = 0.6f), Offset(x(k), 0f), Offset(x(k), size.height), 1.dp.toPx())
+                drawCircle(Color.White, 4.dp.toPx(), Offset(x(k), y(values[k])))
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            NumText("Low ${StockFormat.num(values.min())}", size = 12.sp, color = SideCarColors.Muted, align = TextAlign.Start)
+            NumText("High ${StockFormat.num(values.max())}", size = 12.sp, color = SideCarColors.Muted, align = TextAlign.Start)
+            if (range == "1d" && prevClose != null) Text("- - prev close", fontSize = 12.sp, color = SideCarColors.Muted)
+            if (costPerShare != null && costPerShare in (values.min() * 0.7)..(values.max() * 1.3)) Text("··· your cost", fontSize = 12.sp, color = SideCarColors.Amber)
+        }
+    }
+}

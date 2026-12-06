@@ -34,7 +34,114 @@ data class StMaturity(val symbol: String = "", val name: String? = null, val dat
 
 @Serializable
 data class StInsights(val up: List<StMover> = emptyList(), val down: List<StMover> = emptyList(), val concentration: List<StConcentration> = emptyList(),
-                      val allocation: StAllocation? = null, val maturities: List<StMaturity> = emptyList())
+                      val allocation: StAllocation? = null, val maturities: List<StMaturity> = emptyList(),
+                      // The portfolio-manager view (kiosk Services/StocksInsights.cs); all null from an older kiosk.
+                      val story: StStory? = null, val market: StMarketStrip? = null, val attribution: List<StAttribution>? = null,
+                      val exposure: StExposure? = null, val income: StIncome? = null, val calendar: List<StCalendarItem>? = null,
+                      val monitor: StMonitorView? = null, val performance: StPerformance? = null, val source: String? = null, val builtAt: String? = null)
+
+// ---- Insights (percentages for account totals; $ only for moves, gains and income) ----
+
+@Serializable
+data class StSource(val title: String = "", val url: String = "")
+
+/** "Today's story": written by the kiosk's assistant after the open, midday and after the close (status ok|writing|none|off). */
+@Serializable
+data class StStory(
+    val status: String = "none", val text: String? = null, val watch: List<String> = emptyList(), val sources: List<StSource> = emptyList(),
+    val asOf: String? = null, val error: String? = null, val canRefresh: Boolean = false, val refreshProblem: String? = null,
+    val turnsToday: Int = 0, val dailyTurns: Int = 0, val nextSlot: String? = null,
+)
+
+/** One market-strip entry; for the 10-year yield (kind "yield") [value] is the yield in % and [changeBps] its change. */
+@Serializable
+data class StMarketItem(val symbol: String = "", val label: String = "", val last: Double? = null, val changePct: Double? = null,
+                        val value: Double? = null, val kind: String = "", val changeBps: Double? = null)
+
+@Serializable
+data class StMarketStrip(val asOf: String? = null, val items: List<StMarketItem> = emptyList(), val portfolioPct: Double? = null,
+                         val spyPct: Double? = null, val vsSpyPts: Double? = null, val verdict: String? = null)
+
+@Serializable
+data class StContribution(val symbol: String = "", val name: String? = null, val dollars: Double = 0.0, val points: Double = 0.0,
+                          val changePct: Double? = null, val weight: Double? = null)
+
+@Serializable
+data class StAttribution(val period: String = "", val label: String = "", val portfolioPct: Double? = null,
+                         val contributors: List<StContribution> = emptyList(), val detractors: List<StContribution> = emptyList())
+
+@Serializable
+data class StWeight(val name: String = "", val weight: Double = 0.0)
+
+@Serializable
+data class StCluster(val label: String = "", val symbols: List<String> = emptyList(), val weight: Double = 0.0, val correlation: Double = 0.0)
+
+@Serializable
+data class StExposure(
+    val sectors: List<StWeight> = emptyList(), val top5Weight: Double? = null, val top5: List<String> = emptyList(), val holdings: Int = 0,
+    val beta: Double? = null, val volatility: Double? = null, val drawdownPct: Double? = null, val highDate: String? = null,
+    val clusters: List<StCluster> = emptyList(), val cashPct: Double? = null, val fixedPct: Double? = null, val sectorsKnown: Int = 0, val stocks: Int = 0,
+)
+
+@Serializable
+data class StIncomeItem(val symbol: String = "", val name: String? = null, val kind: String = "", val date: String = "", val exDate: String? = null,
+                        val perShare: Double = 0.0, val amount: Double = 0.0, val estimated: Boolean = false)
+
+@Serializable
+data class StIncome(
+    val next30: Double = 0.0, val next90: Double = 0.0, val trailing12: Double = 0.0, val forwardAnnual: Double = 0.0,
+    val ttmYieldPct: Double? = null, val forwardYieldPct: Double? = null, val maturingNext90: Double = 0.0,
+    val upcoming: List<StIncomeItem> = emptyList(), val covered: Int = 0, val stocks: Int = 0,
+)
+
+@Serializable
+data class StCalendarItem(val date: String = "", val kind: String = "", val symbol: String? = null, val text: String = "", val detail: String? = null)
+
+@Serializable
+data class StMonitorItem(val at: String = "", val title: String = "", val card: String = "", val symbols: List<String> = emptyList())
+
+@Serializable
+data class StMonitorView(val enabled: Boolean = false, val monitored: Int = 0, val turnsToday: Int = 0, val dailyTurns: Int = 0,
+                         val items: List<StMonitorItem> = emptyList())
+
+@Serializable
+data class StPerfRow(val id: String? = null, val name: String = "", val today: Double? = null, val mtd: Double? = null, val ytd: Double? = null,
+                     val y1: Double? = null, val drawdownPct: Double? = null)
+
+@Serializable
+data class StPerformance(val rows: List<StPerfRow> = emptyList(), val spy: StPerfRow? = null, val basis: String = "")
+
+// ---- One account's extras (detail page) ----
+
+@Serializable
+data class StHoldingIncome(val symbol: String = "", val annual: Double? = null, val yieldPct: Double? = null, val nextExDate: String? = null,
+                           val nextExAmount: Double? = null, val nextExEstimated: Boolean = false, val sector: String = "")
+
+@Serializable
+data class StAccountIncome(val annual: Double = 0.0, val yieldPct: Double? = null, val holdings: List<StHoldingIncome> = emptyList())
+
+@Serializable
+data class StLadderItem(val symbol: String = "", val name: String? = null, val maturity: String? = null, val rate: Double? = null, val face: Double = 0.0)
+
+@Serializable
+data class StLadderRung(val bucket: String = "", val start: String = "", val face: Double = 0.0, val averageRate: Double? = null,
+                        val holdings: List<StLadderItem> = emptyList())
+
+@Serializable
+data class StAccountInsights(
+    val assetClasses: List<StWeight> = emptyList(), val sectors: List<StWeight> = emptyList(), val income: StAccountIncome? = null,
+    val performance: StPerfRow? = null, val spy: StPerfRow? = null, val ladder: List<StLadderRung> = emptyList(),
+    val todayPct: Double? = null, val spyPct: Double? = null, val beta: Double? = null, val volatility: Double? = null,
+)
+
+/** Key stats for a holding page (/api/stocks/stats). */
+@Serializable
+data class StStats(
+    val symbol: String = "", val sector: String? = null, val marketCap: Double? = null, val pe: Double? = null, val dividendYieldPct: Double? = null,
+    val annualDividend: Double? = null, val beta: Double? = null, val nextEarnings: String? = null, val nextEarningsWhat: String? = null,
+    val lastEarnings: String? = null, val nextExDate: String? = null, val nextExAmount: Double? = null, val nextExEstimated: Boolean = false,
+    val week52Low: Double? = null, val week52High: Double? = null, val averageVolume: Long? = null, val fundamentalsAsOf: String? = null,
+)
 
 @Serializable
 data class StPortfolioCard(
@@ -79,6 +186,7 @@ data class StPortfolio(
     val market: StMarket? = null, val value: Double = 0.0, val dayChange: Double = 0.0, val dayChangePct: Double? = null,
     val cost: Double? = null, val gain: Double? = null, val gainPct: Double? = null, val sparkline: List<Double?> = emptyList(),
     val concentration: List<StConcentration> = emptyList(), val holdings: List<StHolding> = emptyList(), val allocation: StAllocation? = null,
+    val insights: StAccountInsights? = null,
 )
 
 @Serializable
@@ -208,6 +316,40 @@ object StockFormat {
         if (v == null) return "--"
         val arrow = if (v > 0) "▲ " else if (v < 0) "▼ " else ""
         return arrow + signedMoney(v) + (if (pct != null) " (${pct(pct)})" else "")
+    }
+
+    /** "+0.45%" with an arrow: "▲ +0.45%" (colour is never the only cue). */
+    fun arrowPct(v: Double?): String = if (v == null) "--" else arrow(v) + " " + pct(v)
+
+    /** Percentage points: "+0.40 pts". */
+    fun pts(v: Double?, decimals: Int = 2): String = if (v == null) "--" else (if (v > 0) "+" else "") + String.format(us, "%.${decimals}f pts", v)
+
+    /** Basis points: "+12 bps". */
+    fun bps(v: Double?): String = if (v == null) "--" else (if (v > 0) "+" else "") + String.format(us, "%.0f bps", v)
+
+    /** A plain percent without sign: "24.5%". */
+    fun weight(v: Double?, decimals: Int = 1): String = if (v == null) "--" else String.format(us, "%.${decimals}f%%", v)
+
+    /** Whole dollars with sign: "+$1,234" / "-$56". */
+    fun signedWhole(v: Double?): String = if (v == null) "--" else (if (v > 0) "+" else if (v < 0) "-" else "") + "$" + String.format(us, "%,.0f", kotlin.math.abs(v))
+
+    /** Whole dollars: "$1,234". */
+    fun whole(v: Double?): String = if (v == null) "--" else "$" + String.format(us, "%,.0f", v)
+
+    /** Market cap: "$2.41T", "$812.3B", "$4.1M". */
+    fun cap(v: Double?): String = when {
+        v == null -> "--"
+        kotlin.math.abs(v) >= 1e12 -> "$" + String.format(us, "%.2fT", v / 1e12)
+        kotlin.math.abs(v) >= 1e9 -> "$" + String.format(us, "%.1fB", v / 1e9)
+        kotlin.math.abs(v) >= 1e6 -> "$" + String.format(us, "%.1fM", v / 1e6)
+        else -> whole(v)
+    }
+
+    /** "2026-12-15" → "Dec 15" (or "Dec 15, 2027" in another year). */
+    fun date(iso: String?): String {
+        val d = iso?.take(10)?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } ?: return iso ?: "--"
+        val f = if (d.year == java.time.LocalDate.now().year) "MMM d" else "MMM d, yyyy"
+        return d.format(java.time.format.DateTimeFormatter.ofPattern(f, us))
     }
 
     fun shares(v: Double?): String = if (v == null) "" else java.math.BigDecimal(v).setScale(6, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()

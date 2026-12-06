@@ -249,6 +249,7 @@ public sealed partial class StocksPage : UserControl
         switch (_view)
         {
             case View.Overview: HomeRequested?.Invoke(); break;
+            case View.Portfolio: _tab = Tab.Accounts; Go(View.Overview); break;
             case View.Holding or View.RenamePortfolio or View.AddToPortfolio: Go(View.Portfolio); break;
             case View.HoldingForm: Go(_editing is not null && _symbol is not null ? View.Holding : _pid is not null && _svc?.Find(_pid) is not null ? View.Portfolio : View.Overview); break;
             case View.Review: Go(_reviewTarget is not null && _svc?.Find(_reviewTarget) is not null ? View.Portfolio : View.Overview); break;
@@ -266,7 +267,7 @@ public sealed partial class StocksPage : UserControl
         _body.Children.Clear();
         _actions.Children.Clear();
         _subtitle.Text = "";
-        _plus.Visibility = _view == View.Overview && _svc is not null ? Visibility.Visible : Visibility.Collapsed;
+        _plus.Visibility = _view == View.Overview && _tab == Tab.Accounts && _svc is not null ? Visibility.Visible : Visibility.Collapsed;
         if (_svc is null)
         {
             _title.Text = "Stocks";
@@ -298,21 +299,14 @@ public sealed partial class StocksPage : UserControl
         _subtitle.Text = StatusLine(snap);
         _actions.Children.Add(Btn("", "Refresh", "PanelBorder", () => _ = RefreshNowAsync()));
 
+        _body.Children.Add(TabBar());
         if (!snap.HasToken || snap.Problem is not null) _body.Children.Add(ProblemPanel(snap));
-        _body.Children.Add(SummaryPanel(snap));
-
-        var grid = new Grid { ColumnSpacing = Res<double>("Gap"), RowSpacing = Res<double>("Gap") };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var cards = snap.Portfolios.Select(PortfolioCard).ToList();
-        for (var i = 0; i < cards.Count; i++)
+        switch (_tab)
         {
-            if (i % 2 == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            Grid.SetRow(cards[i], i / 2);
-            Grid.SetColumn(cards[i], i % 2);
-            grid.Children.Add(cards[i]);
+            case Tab.Insights: RenderInsightsTab(snap); break;
+            case Tab.Accounts: RenderAccountsTab(snap); break;
+            case Tab.Retirement: RenderRetirementTab(); break;
         }
-        _body.Children.Add(grid);
     }
 
     private async Task RefreshNowAsync()
@@ -365,11 +359,11 @@ public sealed partial class StocksPage : UserControl
         var stack = new StackPanel { Spacing = 8 };
         var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24 };
         var value = new StackPanel();
-        value.Children.Add(Caption("Total value", "MutedText"));
+        value.Children.Add(Caption("Total market value", "MutedText"));
         value.Children.Add(new TextBlock { Text = t.Priced > 0 ? Total(t.Value) : "--", FontSize = Font("FontBig"), FontWeight = FontWeights.SemiBold });
         top.Children.Add(value);
-        top.Children.Add(Figure("Today", t.Priced > 0 ? AcctChange(t.DayChange, t.DayChangePercent) : "--", t.DayChange));
-        top.Children.Add(Figure("Total gain", t.Gain is { } g ? AcctChange(g, t.GainPercent) : "--", t.Gain));
+        top.Children.Add(Figure("Day change", t.Priced > 0 ? AcctChange(t.DayChange, t.DayChangePercent) : "--", t.DayChange));
+        top.Children.Add(Figure("Unrealized gain/loss", t.Gain is { } g ? AcctChange(g, t.GainPercent) : "--", t.Gain));
         stack.Children.Add(top);
         if (!_revealed && t.Priced > 0) stack.Children.Add(Caption("Account totals are hidden: tap the eye at the top to show them for 5 minutes.", "MutedText"));
         if (t.Gain is not null && t.CostCovered < t.Priced) stack.Children.Add(Caption($"Gain covers {t.CostCovered} of {t.Priced} holdings (the rest have no cost basis).", "MutedText"));
@@ -404,6 +398,7 @@ public sealed partial class StocksPage : UserControl
         {
             var p = s.Portfolios.FirstOrDefault(v => v.Portfolio.Holdings.Any(x => x.Symbol == h.Symbol));
             if (p is null) return;
+            _tab = Tab.Accounts;
             _pid = p.Portfolio.Id;
             _symbol = h.Symbol;
             Go(View.Holding);
@@ -418,8 +413,8 @@ public sealed partial class StocksPage : UserControl
         var stack = new StackPanel { Spacing = 4 };
         stack.Children.Add(new TextBlock { Text = v.Portfolio.Name, FontSize = Font("FontTitle"), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
         stack.Children.Add(new TextBlock { Text = f.Priced > 0 ? Total(f.Value) : v.Portfolio.Holdings.Count == 0 ? "Empty" : "--", FontSize = Font("FontTileValue") });
-        stack.Children.Add(Text(f.Priced > 0 ? "Today " + AcctChange(f.DayChange, f.DayChangePercent) : " ", "FontBody", Brush(f.DayChange)));
-        if (f.Gain is { } g) stack.Children.Add(Text("Gain " + AcctChange(g, f.GainPercent), "FontCaption", Brush(g)));
+        stack.Children.Add(Text(f.Priced > 0 ? "Day " + AcctChange(f.DayChange, f.DayChangePercent) : " ", "FontBody", Brush(f.DayChange)));
+        if (f.Gain is { } g) stack.Children.Add(Text("Unrealized " + AcctChange(g, f.GainPercent), "FontCaption", Brush(g)));
         if (v.Series.Count >= 2)
         {
             // The portfolio's value line is an account total: drawn (no axis or labels) only while revealed.
@@ -435,7 +430,7 @@ public sealed partial class StocksPage : UserControl
             stack.Children.Add(line);
         }
         stack.Children.Add(Caption($"{v.Portfolio.Holdings.Count} holding{(v.Portfolio.Holdings.Count == 1 ? "" : "s")}", "MutedText"));
-        var b = CardButton(stack, () => { _pid = v.Portfolio.Id; _sort = "value"; Go(View.Portfolio); });
+        var b = CardButton(stack, () => { _tab = Tab.Accounts; _pid = v.Portfolio.Id; _sort = "value"; Go(View.Portfolio); });
         AutomationProperties.SetName(b, v.Portfolio.Name);
         return b;
     }
@@ -451,14 +446,29 @@ public sealed partial class StocksPage : UserControl
         var f = v.Figures;
         _title.Text = v.Portfolio.Name;
         _subtitle.Text = StatusLine(snap);
+        var acct = Insights?.ForPortfolio(v.Portfolio.Id);
+        _body.Children.Add(AccountStrip(v, acct));
 
-        var summary = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24 };
-        summary.Children.Add(Figure("Value", f.Priced > 0 ? Total(f.Value) : "--", null));
-        summary.Children.Add(Figure("Today", f.Priced > 0 ? AcctChange(f.DayChange, f.DayChangePercent) : "--", f.DayChange));
-        summary.Children.Add(Figure("Total gain", f.Gain is { } g ? AcctChange(g, f.GainPercent) : "--", f.Gain));
-        _body.Children.Add(Panel(summary));
-        if (v.Allocation.CashPercent is { } cp && v.Allocation.FixedPercent is { } fp && (cp > 0 || fp > 0))
-            _body.Children.Add(Caption($"Cash {cp:0.#}% · Fixed income {fp:0.#}%", "MutedText"));
+        var summary = new Grid { ColumnSpacing = 24 };
+        var heads = new List<StackPanel>
+        {
+            Figure("Market value", f.Priced > 0 ? Total(f.Value) : "--", null),
+            Figure("Day change", f.Priced > 0 ? AcctChange(f.DayChange, f.DayChangePercent) : "--", f.DayChange),
+            Figure("Unrealized gain/loss", f.Gain is { } g ? AcctChange(g, f.GainPercent) : "--", f.Gain),
+            Figure("Yield", acct?.Income.YieldPct is { } yp ? yp.ToString("0.00", Us) + "%" : "--", null),
+            Figure("Cash", v.Allocation.CashPercent is { } cpp ? cpp.ToString("0.0", Us) + "%" : "--", null),
+        };
+        for (var i = 0; i < heads.Count; i++)
+        {
+            summary.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(i < 3 ? 1.6 : 1, GridUnitType.Star) });
+            Grid.SetColumn(heads[i], i);
+            summary.Children.Add(heads[i]);
+        }
+        var summaryPanel = new StackPanel { Spacing = 6 };
+        summaryPanel.Children.Add(summary);
+        if (f.Gain is not null && f.CostCovered < f.Priced) summaryPanel.Children.Add(Caption($"Unrealized gain/loss covers {f.CostCovered} of {f.Priced} holdings (the rest have no cost basis).", "MutedText"));
+        if (!_revealed && f.Priced > 0) summaryPanel.Children.Add(Caption("Market value is hidden: tap the eye to show account totals for 5 minutes.", "MutedText"));
+        _body.Children.Add(Panel(summaryPanel));
         foreach (var c in StockMath.Concentrated(f))
             _body.Children.Add(Text($"⚠ {c.Symbol} is {c.Weight:0}% of this portfolio", "FontCaption", "TileAmber"));
 
@@ -487,16 +497,19 @@ public sealed partial class StocksPage : UserControl
 
         var chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         chips.Children.Add(Caption("Sort", "MutedText"));
-        foreach (var (key, label) in new[] { ("value", "Value"), ("day", "Day %"), ("gain", "Gain"), ("weight", "Weight"), ("symbol", "Symbol") })
+        foreach (var (key, label) in new[] { ("value", "Market value"), ("day", "Day %"), ("gain", "Unrealized $"), ("gainpct", "Unrealized %"), ("weight", "Weight"), ("yield", "Yield"), ("symbol", "Symbol") })
             chips.Children.Add(Btn("", label, _sort == key ? "TileCobalt" : "PanelBorder", () => { _sort = key; Render(top: false); }));
         _body.Children.Add(HScroll(chips));
 
-        _body.Children.Add(TableRow(null, ["Holding", "Price", "Day", "Value", "Gain", "Weight"], header: true));
+        var yields = acct?.Income.Holdings.ToDictionary(x => x.Symbol, x => x.YieldPct, StringComparer.OrdinalIgnoreCase) ?? [];
+        _body.Children.Add(TableRow(null, ["Holding", "Shares", "Price", "Day %", "Market value", "Weight", "Cost basis", "Unrealized G/L", "Yield"], header: true));
         IEnumerable<HoldingFigures> rows = f.Holdings;
         rows = _sort switch
         {
             "day" => rows.OrderByDescending(h => h.DayChangePercent ?? decimal.MinValue),
             "gain" => rows.OrderByDescending(h => h.Gain ?? decimal.MinValue),
+            "gainpct" => rows.OrderByDescending(h => h.GainPercent ?? decimal.MinValue),
+            "yield" => rows.OrderByDescending(h => yields.GetValueOrDefault(h.Symbol) ?? -1),
             "weight" => rows.OrderByDescending(h => h.Weight ?? -1),
             "symbol" => rows.OrderBy(h => h.Symbol, StringComparer.Ordinal),
             _ => rows.OrderByDescending(h => h.Value ?? -1),
@@ -507,30 +520,52 @@ public sealed partial class StocksPage : UserControl
             var stored = v.Portfolio.Holdings.FirstOrDefault(x => x.Symbol == h.Symbol);
             var manual = stored?.IsManual == true;
             if (manual) q = null;
+            var kind = stored?.KindOrStock ?? HoldingKinds.Stock;
             var cells = new[]
             {
-                (manual ? KindTitle(stored!) : h.Symbol) + (stored?.Monitored == true ? " ◉" : ""), UnitPriceText(stored, h.Price), manual ? "–" : h.DayChangePercent is { } d ? $"{Arrow(d)} {Pct(d)}" : "--",
-                h.Value is { } val ? Acct(val) : "--", h.Gain is { } gn ? Acct(gn, signed: true) : "--", h.Weight is { } w ? $"{w:0.0}%" : "--",
+                (manual ? KindTitle(stored!) : h.Symbol) + (stored?.Monitored == true ? " ◉" : ""),
+                kind == HoldingKinds.Cash ? "--" : kind == HoldingKinds.Fixed ? Money(h.Shares) : Shares(h.Shares),
+                UnitPriceText(stored, h.Price), manual ? "–" : h.DayChangePercent is { } d ? $"{Arrow(d)} {Pct(d)}" : "--",
+                h.Value is { } val ? Acct(val) : "--", h.Weight is { } w ? $"{w:0.0}%" : "--", h.Cost is { } cb ? Acct(cb) : "--",
+                h.Gain is { } gn ? $"{Arrow(gn)} {Acct(gn, signed: true)}" + (h.GainPercent is { } gp ? $"\n{Pct(gp)}" : "") : "--",
+                yields.GetValueOrDefault(h.Symbol) is { } yv ? $"{yv:0.00}%" : "--",
             };
-            var name = manual ? ManualLine(stored!) : q?.Description ?? (q is null && snap.HasToken && snap.AsOf is not null ? "No quote for this symbol" : "");
+            var badge = kind == HoldingKinds.Stock ? (q?.Type is "etf" ? "ETF" : "Stock") : HoldingKinds.Label(kind);
+            var name = badge + " · " + (manual ? ManualLine(stored!) : q?.Description ?? (q is null && snap.HasToken && snap.AsOf is not null ? "No quote for this symbol" : ""));
             var row = TableRow(name, cells, header: false, dayChange: manual ? null : h.DayChangePercent, gain: h.Gain);
             var b = CardButton(row, () => { _symbol = h.Symbol; _range = "1M"; Go(View.Holding); });
             b.Padding = Res<Thickness>("RowPadding");
-            AutomationProperties.SetName(b, $"{h.Symbol} {cells[3]}");
+            AutomationProperties.SetName(b, $"{h.Symbol} {cells[4]}");
             _body.Children.Add(b);
         }
+        _body.Children.Add(Caption("◉ = monitored. Prices: Tradier" + (snap.AsOf is { } at ? $", as of {at.ToString(at.Date == DateTime.Today ? "h:mm tt" : "ddd MMM d h:mm tt", Us)}" : "") +
+                                   "; cash, CDs and other holdings use their manual price. Unrealized G/L = market value − cost basis.", "MutedText"));
+        if (acct is null) return;
+        _body.Children.Add(AllocationPanel(acct));
+        var cols = new Grid { ColumnSpacing = Res<double>("Gap") };
+        cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var left = new StackPanel { Spacing = Res<double>("Gap") };
+        var right = new StackPanel { Spacing = Res<double>("Gap") };
+        left.Children.Add(IncomeByHoldingPanel(acct, v));
+        right.Children.Add(AccountPerformancePanel(acct));
+        if (acct.Ladder.Count > 0) right.Children.Add(LadderPanel(acct));
+        Grid.SetColumn(right, 1);
+        cols.Children.Add(left);
+        cols.Children.Add(right);
+        _body.Children.Add(cols);
     }
 
     private static Grid TableRow(string? name, string[] cells, bool header, decimal? dayChange = null, decimal? gain = null)
     {
         var grid = new Grid { ColumnSpacing = 10 };
-        foreach (var w in new[] { 2.0, 1.1, 1.1, 1.3, 1.3, 0.8 }) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(w, GridUnitType.Star) });
+        foreach (var w in new[] { 2.3, 1.0, 1.1, 1.0, 1.4, 0.8, 1.4, 1.5, 0.8 }) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(w, GridUnitType.Star) });
         for (var i = 0; i < cells.Length; i++)
         {
-            var brush = header ? Res<Brush>("MutedText") : i == 2 ? ChangeBrush(dayChange) : i == 4 ? ChangeBrush(gain) : new SolidColorBrush(Microsoft.UI.Colors.White);
+            var brush = header ? Res<Brush>("MutedText") : i == 3 ? ChangeBrush(dayChange) : i == 7 ? ChangeBrush(gain) : new SolidColorBrush(Microsoft.UI.Colors.White);
             FrameworkElement cell = new TextBlock
             {
-                Text = cells[i], FontSize = Font(header ? "FontCaption" : "FontBody"), Foreground = brush,
+                Text = cells[i], FontSize = Font(header || i > 0 ? "FontCaption" : "FontBody"), Foreground = brush, TextAlignment = i == 0 ? TextAlignment.Left : TextAlignment.Right,
                 FontWeight = i == 0 && !header ? FontWeights.SemiBold : FontWeights.Normal, TextTrimming = TextTrimming.CharacterEllipsis,
                 HorizontalAlignment = i == 0 ? HorizontalAlignment.Left : HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
             };
@@ -710,10 +745,11 @@ public sealed partial class StocksPage : UserControl
 
         var priceRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24 };
         var price = new StackPanel();
-        price.Children.Add(Caption("Price", "MutedText"));
+        price.Children.Add(Caption("Last price", "MutedText"));
         price.Children.Add(new TextBlock { Text = q?.Last is { } last ? Money(last) : "--", FontSize = Font("FontBig"), FontWeight = FontWeights.SemiBold });
         priceRow.Children.Add(price);
-        priceRow.Children.Add(Figure("Change", q?.Change is { } ch ? $"{Arrow(ch)} {Money(ch, signed: true)} ({Pct(q.ChangePercent)})" : "--", q?.Change));
+        priceRow.Children.Add(Figure("Day change", q?.Change is { } ch ? $"{Arrow(ch)} {Money(ch, signed: true)} ({Pct(q.ChangePercent)})" : "--", q?.Change));
+        if (q?.TradeTime is { } tt) priceRow.Children.Add(Figure("Last trade", tt.ToLocalTime().ToString(tt.ToLocalTime().Date == DateTime.Today ? "h:mm tt" : "ddd MMM d h:mm tt", Us), null));
         _body.Children.Add(Panel(priceRow));
 
         // Chart with range chips.
@@ -726,7 +762,7 @@ public sealed partial class StocksPage : UserControl
         chartPanel.Children.Add(chips);
         chartPanel.Children.Add(chartHost);
         _body.Children.Add(Panel(chartPanel));
-        if (_svc.HasToken) _ = LoadChartAsync(h.Symbol, _range, chartHost, q?.PrevClose);
+        if (_svc.HasToken) _ = LoadChartAsync(h.Symbol, _range, chartHost, q?.PrevClose, h.CostPerShare);
 
         // Market stats.
         if (q is not null)
@@ -748,15 +784,25 @@ public sealed partial class StocksPage : UserControl
             }
             _body.Children.Add(Panel(stats));
         }
+        if (Insights is not null)
+        {
+            var statsHost = new StackPanel { Spacing = 8 };
+            statsHost.Children.Add(PanelTitle("Key stats"));
+            statsHost.Children.Add(Caption("Loading fundamentals…", "MutedText"));
+            _body.Children.Add(Panel(statsHost));
+            _ = LoadStatsAsync(h.Symbol, statsHost, q);
+        }
 
         // Your position.
         var pos = new Grid { ColumnSpacing = 24, RowSpacing = 6 };
         for (var c = 0; c < 3; c++) pos.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var mine = new List<(string, string, decimal?)>
         {
-            ("Shares", Shares(h.Shares), null), ("Value", h.Value is { } val ? Acct(val) : "--", null), ("Weight", h.Weight is { } w ? $"{w:0.0}%" : "--", null),
-            ("Avg cost", h.CostPerShare is { } cps ? Money(cps) : "Not set", null), ("Gain", h.Gain is { } g ? AcctChange(g, h.GainPercent) : "--", h.Gain),
-            ("Today", h.DayChange is { } dc ? AcctChange(dc, h.DayChangePercent) : "--", h.DayChange),
+            ("Shares", Shares(h.Shares), null), ("Market value", h.Value is { } val ? Acct(val) : "--", null),
+            ("Weight", (h.Weight is { } w ? $"{w:0.0}% of account" : "--") + (snap.Total.Holdings.FirstOrDefault(x => x.Symbol == h.Symbol)?.Weight is { } tw && snap.Portfolios.Count > 1 ? $" · {tw:0.0}% overall" : ""), null),
+            ("Average cost", h.CostPerShare is { } cps ? Money(cps) : "Not set", null), ("Cost basis", h.Cost is { } cb ? Acct(cb) : "--", null),
+            ("Unrealized gain/loss", h.Gain is { } g ? AcctChange(g, h.GainPercent) : "--", h.Gain),
+            ("Day change", h.DayChange is { } dc ? AcctChange(dc, h.DayChangePercent) : "--", h.DayChange),
         };
         if (stored.Acquired is { } acq) mine.Add(("Acquired", acq.ToString("MMM d, yyyy", Us), null));
         for (var i = 0; i < mine.Count; i++)
@@ -860,7 +906,7 @@ public sealed partial class StocksPage : UserControl
         return Panel(panel);
     }
 
-    private async Task LoadChartAsync(string symbol, string range, Grid host, decimal? prevClose)
+    private async Task LoadChartAsync(string symbol, string range, Grid host, decimal? prevClose, decimal? cost = null)
     {
         var request = ++_chartRequest;
         IReadOnlyList<(DateTime Time, decimal Price)> points;
@@ -874,23 +920,8 @@ public sealed partial class StocksPage : UserControl
         var values = points.Select(p => p.Price).ToList();
         var baseline = range == "1D" && prevClose is { } pc ? pc : values[0];
         var change = values[^1] - baseline;
-        var chart = new Grid { ColumnSpacing = 8, RowSpacing = 4 };
-        chart.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        chart.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        chart.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        chart.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        chart.Children.Add(LineChart(values, Font("FontBody") * 6, ChangeBrush(change)));
-        var scale = new Grid();
-        scale.Children.Add(new TextBlock { Text = Money(values.Max()), FontSize = Font("FontCaption"), Foreground = Res<Brush>("MutedText"), VerticalAlignment = VerticalAlignment.Top });
-        scale.Children.Add(new TextBlock { Text = Money(values.Min()), FontSize = Font("FontCaption"), Foreground = Res<Brush>("MutedText"), VerticalAlignment = VerticalAlignment.Bottom });
-        Grid.SetColumn(scale, 1);
-        chart.Children.Add(scale);
-        var fmt = range == "1D" ? "h:mm tt" : range == "5Y" ? "MMM yyyy" : "MMM d";
-        var axis = new Grid();
-        axis.Children.Add(new TextBlock { Text = points[0].Time.ToString(fmt, Us), FontSize = Font("FontCaption"), Foreground = Res<Brush>("MutedText") });
-        axis.Children.Add(new TextBlock { Text = points[^1].Time.ToString(fmt, Us), FontSize = Font("FontCaption"), Foreground = Res<Brush>("MutedText"), HorizontalAlignment = HorizontalAlignment.Right });
-        Grid.SetRow(axis, 1);
-        chart.Children.Add(axis);
+        var fmt = range == "1D" ? "h:mm tt" : range == "5Y" ? "MMM yyyy" : "MMM d, yyyy";
+        var chart = InteractiveChart(points, Font("FontBody") * 6.5, ChangeBrush(change), range == "1D" ? prevClose : null, cost, fmt);
         var label = range == "1D" ? (points[0].Time.Date == DateTime.Today ? "Today" : points[0].Time.ToString("ddd MMM d", Us)) : range;
         var wrap = new StackPanel { Spacing = 6 };
         wrap.Children.Add(Text($"{label}: {Change(change, StockMath.PercentChange(baseline, values[^1]))}", "FontCaption", Brush(change)));
@@ -919,22 +950,23 @@ public sealed partial class StocksPage : UserControl
             case HoldingKinds.Fixed:
                 items.Add(("Face value", Acct(stored.Shares), null));
                 items.Add(("Price", stored.Price is { } pp ? $"{pp.ToString("0.###", Us)}% of par" : "Not set", null));
-                items.Add(("Value", Acct(h.Value), null));
+                items.Add(("Market value", Acct(h.Value), null));
                 items.Add(("Rate", stored.Rate is { } r ? $"{r.ToString("0.###", Us)}%" : "--", null));
+                if (stored.Rate is { } cr && !HoldingKinds.IsMatured(stored.Maturity, today)) items.Add(("Annual coupon", Acct(stored.Shares * cr / 100m), null));
                 items.Add(("Maturity", stored.Maturity is { } m ? m.ToString("MMM d, yyyy", Us) : "--", null));
                 if (HoldingKinds.MaturityNote(stored.Maturity, today) is { } note && note != HoldingKinds.MaturedFlag) items.Add(("", note, null));
-                items.Add(("Cost", h.Cost is { } c ? Acct(c) : "Not set", null));
-                items.Add(("Gain", h.Gain is { } g ? AcctChange(g, h.GainPercent) : "--", h.Gain));
+                items.Add(("Cost basis", h.Cost is { } c ? Acct(c) : "Not set", null));
+                items.Add(("Unrealized gain/loss", h.Gain is { } g ? AcctChange(g, h.GainPercent) : "--", h.Gain));
                 break;
             default:
                 items.Add(("Shares", Shares(stored.Shares), null));
                 items.Add(("Price", stored.Price is { } op ? Money(op) : "Not set", null));
-                items.Add(("Value", Acct(h.Value), null));
-                items.Add(("Avg cost", stored.CostPerShare is { } cps ? Money(cps) : "Not set", null));
-                items.Add(("Gain", h.Gain is { } g2 ? AcctChange(g2, h.GainPercent) : "--", h.Gain));
+                items.Add(("Market value", Acct(h.Value), null));
+                items.Add(("Average cost", stored.CostPerShare is { } cps ? Money(cps) : "Not set", null));
+                items.Add(("Unrealized gain/loss", h.Gain is { } g2 ? AcctChange(g2, h.GainPercent) : "--", h.Gain));
                 break;
         }
-        items.Add(("Weight", h.Weight is { } w ? $"{w:0.0}%" : "--", null));
+        items.Add(("Weight", h.Weight is { } w ? $"{w:0.0}% of account" : "--", null));
         var grid = new Grid { ColumnSpacing = 24, RowSpacing = 6 };
         for (var c = 0; c < 3; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         for (var i = 0; i < items.Count; i++)
@@ -1945,7 +1977,7 @@ public sealed partial class StocksPage : UserControl
     private static string Money(decimal v, bool signed = false)
     {
         var abs = Math.Abs(v);
-        var s = abs >= 1000 ? abs.ToString("$#,0", Us) : abs >= 1 ? abs.ToString("$#,0.00", Us) : abs.ToString("$0.00##", Us);
+        var s = abs >= 1 || abs == 0 ? abs.ToString("$#,0.00", Us) : abs.ToString("$0.00##", Us);
         return v < 0 ? "-" + s : signed && v > 0 ? "+" + s : s;
     }
 
