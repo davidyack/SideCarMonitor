@@ -1512,7 +1512,7 @@ public sealed partial class MainWindow : Window
         // Mail triage (CTC), ported from DailMailManager v4: hourly, on Microsoft-Decision.
         if (_judge is not null && _agent is not null && _calendar.Has("CTC"))
             _mail = new SideCarMonitor.Mail.MailTriage(_calendar, new SideCarMonitor.Mail.TypeSafeClient(_judge.Endpoint, _judge.Deployment, _judge.BearerAsync), _agent)
-            { Interests = a.Interests, Voice = _voice };
+            { Interests = a.Interests, Voice = _voice, Tasks = _taskService };
         MailView.Initialize(_mail);
         MailView.HomeRequested += ShowHome;
         if (_mail is not null)

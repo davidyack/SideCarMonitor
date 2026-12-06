@@ -233,7 +233,7 @@ public sealed partial class MailPage : UserControl
                     .Where(s => s.Trim().Length > 0).Select(s => (s.Trim(), new List<MailTriage.Item>()))); // older digests: untagged sentences
             }
             if (points.Count == 0) continue;
-            cards.Add((SectionCard(heading, !m.Success, points), block.Length + 200));
+            cards.Add((SectionCard(g.Id, heading, !m.Success, points), block.Length + 200));
         }
         if (InWindow && cards.Count > 1)
         {
@@ -258,7 +258,54 @@ public sealed partial class MailPage : UserControl
         ["Invites"] = "TileEmerald", ["Notifications"] = "TileSky", ["Sales"] = "TileCrimson", ["Suspicious"] = "AlertBrush",
     };
 
-    private Border SectionCard(string heading, bool continued, List<(string Text, List<MailTriage.Item> Items)> points)
+    /// <summary>Lines already made into to-dos (digest + message ids), so the button stays "Added" across redraws.</summary>
+    private readonly HashSet<string> _todoAdded = [];
+
+    /// <summary>A line's To-do button: makes a to-do for today from the line and its messages.</summary>
+    private Button TodoButton(string digestId, string text, List<MailTriage.Item> items)
+    {
+        var key = digestId + "|" + string.Join(",", items.Select(i => i.Id));
+        var done = _todoAdded.Contains(key);
+        var b = SmallBtn(done ? "\uE73E" : "\uE8FD", done ? "Added" : "To-do");
+        b.IsEnabled = !done;
+        ToolTipService.SetToolTip(b, done ? "Added to today's to-dos" : "Make a to-do for today from this line");
+        b.Tapped += (_, e) => e.Handled = true; // don't also open the mail
+        b.Click += (_, _) =>
+        {
+            try
+            {
+                _mail!.AddTodo(digestId, items.Select(i => i.Id), text);
+                _todoAdded.Add(key);
+                b.Content = SmallContent("\uE73E", "Added to today's to-dos");
+                b.IsEnabled = false;
+            }
+            catch (Exception ex) { ToolTipService.SetToolTip(b, "Couldn't add it: " + ex.Message); b.Content = SmallContent("\uE783", "Couldn't add"); }
+        };
+        return b;
+    }
+
+    private StackPanel SmallContent(string glyph, string text)
+    {
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 * _k };
+        content.Children.Add(new FontIcon { Glyph = glyph, FontSize = Font("FontCaption") });
+        content.Children.Add(new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center });
+        return content;
+    }
+
+    /// <summary>A compact button for a digest line, still touch-sized on the kiosk.</summary>
+    private Button SmallBtn(string glyph, string text)
+    {
+        var b = new Button
+        {
+            Content = SmallContent(glyph, text), FontSize = Font("FontCaption"), MinHeight = Res<double>("TouchTarget") * 0.8 * _k,
+            MinWidth = Res<double>("TouchTarget") * _k, Padding = new Thickness(10 * _k, 2 * _k, 10 * _k, 2 * _k), VerticalAlignment = VerticalAlignment.Top,
+            CornerRadius = Res<CornerRadius>("SmallCorner"), Background = Res<Brush>("PanelBorder"),
+        };
+        AutomationProperties.SetName(b, text);
+        return b;
+    }
+
+    private Border SectionCard(string digestId, string heading, bool continued, List<(string Text, List<MailTriage.Item> Items)> points)
     {
         var brush = Res<Brush>(SectionBrush.GetValueOrDefault(heading, heading.StartsWith("Orders", StringComparison.OrdinalIgnoreCase) ? "TileEmerald"
             : heading.StartsWith("Newsletter", StringComparison.OrdinalIgnoreCase) ? "TileMauve" : "TileSteel"));
@@ -271,7 +318,14 @@ public sealed partial class MailPage : UserControl
             var row = new Grid { ColumnSpacing = 10 * _k, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), Padding = new Thickness(4 * _k, 2 * _k, 4 * _k, 2 * _k), CornerRadius = new CornerRadius(4) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.Children.Add(new TextBlock { Text = "\u2022", FontSize = size, Foreground = brush });
+            if (items.Count > 0 && _mail?.Tasks is not null)
+            {
+                var todo = TodoButton(digestId, text, items);
+                Grid.SetColumn(todo, 2);
+                row.Children.Add(todo);
+            }
             var tb = new TextBlock { Text = text, FontSize = size, TextWrapping = TextWrapping.Wrap, LineHeight = size * 1.5, Opacity = 0.92 };
             if (items.Count > 1) tb.Text += $"  ({items.Count})";
             Grid.SetColumn(tb, 1);

@@ -641,6 +641,66 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     }
 
     /// <summary>The messages a digest line covers ("[M3 M7] ..."), and the line without its tag.</summary>
+    /// <summary>The kiosk's to-do list, for a digest line's To-do (kiosk page, desk and phone via /api/mail/todo).</summary>
+    public SideCarTasks.TaskService? Tasks { get; set; }
+
+    public sealed class TodoException(string message, int status = 400) : Exception(message)
+    {
+        public int Status { get; } = status;
+    }
+
+    /// <summary>
+    /// Makes a to-do for today from a digest line: "Mail: &lt;the line, at most 80 chars&gt;", linked to the first message
+    /// (Open item opens it in Outlook), with every covered message in the details (from, subject, received, summary, link).
+    /// Item ids are the messages' current ids (as in /api/mail); unknown or none is a TodoException (400).
+    /// </summary>
+    public SideCarTasks.TaskItem AddTodo(string? digestId, IEnumerable<string> itemIds, string? text)
+    {
+        if (Tasks is null) throw new TodoException("The to-do list isn't available.", 503);
+        var ids = itemIds.Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).Distinct().ToList();
+        if (ids.Count == 0) throw new TodoException("No mail items given.");
+        var items = new List<Item>();
+        foreach (var id in ids)
+            items.Add(Data.Items.FirstOrDefault(i => i.Id == id) ?? throw new TodoException($"Unknown mail item: {id}"));
+        var digest = string.IsNullOrWhiteSpace(digestId) ? null : Data.Digests.FirstOrDefault(d => d.Id == digestId);
+
+        var line = Regex.Replace(Regex.Replace(text ?? "", @"^\s*\[[^\]]*\]\s*", ""), @"\s+", " ").Trim();
+        if (line.Length == 0) line = items[0].Subject.Trim();
+        if (line.Length == 0) line = "message from " + items[0].From;
+        var title = "Mail: " + Shorten(line, 80);
+
+        var sb = new System.Text.StringBuilder();
+        if (line.Length > 0) sb.AppendLine(line).AppendLine();
+        sb.AppendLine(items.Count == 1 ? "From the mail digest:" : $"From the mail digest ({items.Count} messages):");
+        foreach (var i in items)
+        {
+            sb.AppendLine().AppendLine($"- {i.From} — {i.Subject}");
+            sb.AppendLine($"  Received {i.Received.LocalDateTime:ddd MMM d, h:mm tt}" + (i.Outcome != "Inbox" ? $" · {i.Outcome}" : ""));
+            if (i.Summary.Trim().Length > 0) sb.AppendLine("  " + i.Summary.Trim().Replace("\n", "\n  "));
+            if (i.WebLink.Length > 0) sb.AppendLine("  " + i.WebLink);
+        }
+        if (digest is not null) sb.AppendLine().AppendLine($"Digest of {digest.At.LocalDateTime:ddd MMM d, h:mm tt}.");
+
+        var link = items.Select(i => i.WebLink).FirstOrDefault(l => l.Length > 0);
+        try
+        {
+            return Tasks.Add(SideCarTasks.Actor.User, title, sb.ToString().Trim(), pinToday: true,
+                link: link, linkLabel: link is null ? null : items.Count == 1 ? "mail" : "first mail");
+        }
+        catch (SideCarTasks.TaskRuleException ex) { throw new TodoException(ex.Message, 409); }
+    }
+
+    /// <summary>Cuts text to at most max characters at a word boundary, with an ellipsis.</summary>
+    public static string Shorten(string text, int max)
+    {
+        text = text.Trim().TrimEnd('.');
+        if (text.Length <= max) return text;
+        var cut = text[..(max - 1)];
+        var sp = cut.LastIndexOf(' ');
+        if (sp > max / 2) cut = cut[..sp];
+        return cut.TrimEnd(' ', ',', ';', ':', '-', '—') + "…";
+    }
+
     public (string Text, List<Item> Items) ParseLine(Digest d, string line)
     {
         var m = Regex.Match(line, @"^\[([^\]]*)\]\s*");

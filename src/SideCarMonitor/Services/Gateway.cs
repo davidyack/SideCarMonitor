@@ -418,6 +418,22 @@ public sealed class Gateway : IAsyncDisposable
             var error = await m.ReturnToInboxAsync(id);
             return error is null ? Results.Ok(new { ok = true }) : Results.Json(new { error }, statusCode: 400);
         });
+        // A digest line's To-do: {digest, items: [mail item ids as in /api/mail], text} -> {ok, id, title}. Sent through the
+        // phone's and desk's outbox with an Idempotency-Key (the middleware replays the first answer for a repeat).
+        app.MapPost("/api/mail/todo", (JsonObject b) =>
+        {
+            if (Mail is not { } m) return Results.Json(new { error = "Mail triage isn't running on the kiosk." }, statusCode: 503);
+            string? S(string k) => b[k] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+            var ids = b["items"] is JsonArray arr
+                ? arr.Select(x => x is JsonValue v && v.TryGetValue<string>(out var s) ? s : null).Where(x => x is not null).Select(x => x!).ToList()
+                : [];
+            try
+            {
+                var t = m.AddTodo(S("digest"), ids, S("text"));
+                return Results.Json(new { ok = true, id = t.Id, title = t.Title });
+            }
+            catch (SideCarMonitor.Mail.MailTriage.TodoException ex) { return Results.Json(new { error = ex.Message }, statusCode: ex.Status); }
+        });
         app.MapPost("/api/mail/stop", () => { Mail?.StopCatchUp(); return Results.Ok(new { ok = true }); });
         // Combine: regroup small digests nobody has listened to into digests of about 50 messages (runs in the background).
         app.MapPost("/api/mail/combine", () =>

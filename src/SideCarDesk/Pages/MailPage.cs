@@ -189,7 +189,7 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         var items = Arr(g, "items").Where(n => n is not null).Select(n => n!).ToList();
         var byId = items.Where(i => Str(i, "id") is not null).GroupBy(i => Str(i, "id")!).ToDictionary(x => x.Key, x => x.First());
         var order = Arr(g, "order").Select(n => n?.ToString() ?? "").ToList();
-        foreach (var section in Sections(Str(g, "text") ?? "", order, byId)) panel.Children.Add(section);
+        foreach (var section in Sections(id, Str(g, "text") ?? "", order, byId)) panel.Children.Add(section);
 
         if (items.Count > 0)
         {
@@ -236,7 +236,7 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         _ => "TileSteel",
     };
 
-    private IEnumerable<UIElement> Sections(string text, List<string> order, Dictionary<string, JsonNode> byId)
+    private IEnumerable<UIElement> Sections(string digestId, string text, List<string> order, Dictionary<string, JsonNode> byId)
     {
         var heading = "Kept for you";
         foreach (var block in text.Split("\n\n").Select(b => b.Trim()).Where(b => b.Length > 0))
@@ -268,7 +268,7 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
             var body = new StackPanel { Spacing = 6, Padding = new Thickness(12, 8, 8, 8) };
             if (m.Success)
                 body.Children.Add(new TextBlock { Text = heading.ToUpperInvariant(), FontSize = 12, FontWeight = FontWeights.Bold, Foreground = Res(color), CharacterSpacing = 60 });
-            foreach (var (pointText, linked) in points) body.Children.Add(Point(pointText, linked, color));
+            foreach (var (pointText, linked) in points) body.Children.Add(WithTodo(digestId, pointText, linked, Point(pointText, linked, color)));
             var row = new Grid { Background = Res("DeskBackground") };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
             row.ColumnDefinitions.Add(new ColumnDefinition());
@@ -277,6 +277,33 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
             row.Children.Add(body);
             yield return row;
         }
+    }
+
+    /// <summary>
+    /// A tagged line gets a small To-do link beside it: POST /api/mail/todo through the outbox (Idempotency-Key), so a
+    /// to-do for today is made from the line and its messages, linked to the first one.
+    /// </summary>
+    private UIElement WithTodo(string digestId, string text, List<JsonNode> items, UIElement point)
+    {
+        var ids = items.Select(i => Str(i, "id")).Where(x => x is { Length: > 0 }).Select(x => x!).ToList();
+        if (ids.Count == 0 || digestId.Length == 0) return point;
+        var grid = new Grid { ColumnSpacing = 6 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.Children.Add(point);
+        var todo = new HyperlinkButton { Content = "To-do", FontSize = 12, Padding = new Thickness(6, 2, 6, 2), VerticalAlignment = VerticalAlignment.Top };
+        ToolTipService.SetToolTip(todo, "Make a to-do for today from this line");
+        todo.Click += async (_, _) =>
+        {
+            todo.IsEnabled = false;
+            var body = new JsonObject { ["digest"] = digestId, ["items"] = new JsonArray(ids.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()), ["text"] = text };
+            var r = await Desk.Send("/api/mail/todo", body, "Mail to-do", "Added to today's to-dos.");
+            if (r.Accepted) todo.Content = r.Queued ? "Saved" : "Added ✓";
+            else todo.IsEnabled = true;
+        };
+        Grid.SetColumn(todo, 1);
+        grid.Children.Add(todo);
+        return grid;
     }
 
     /// <summary>One point; clickable when it covers messages (one opens directly, several offer a list).</summary>
