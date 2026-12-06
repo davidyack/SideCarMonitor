@@ -25,7 +25,19 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
@@ -79,10 +91,14 @@ import kotlinx.serialization.json.put
 
 /**
  * Stocks: your portfolios with market data from the kiosk (the Tradier token never leaves it). Landing: Insights
- * (total, today, gain, market, movers, concentration) and a card per portfolio with a month sparkline. A portfolio:
- * holdings with sort chips, Add holding (search as you type), Import CSV, From screenshot (several pictures for a long
- * list: thumbnails, then read one request each and merged on the kiosk; Add more on the review), Rename, Delete. A holding:
- * price, ranges, volume, a 1D/1M/1Y/5Y chart and your position with Edit / Remove. Imports are parsed on the kiosk
+ * (total, today, gain, market, movers, concentration, cash / fixed income share, CD maturities) and a card per portfolio;
+ * the header's + adds a portfolio (name plus Enter holdings / Import CSV / From screenshots / empty on one screen). A
+ * portfolio: holdings with sort chips; every action under "…" (Add holding, Import CSV, From screenshots (several
+ * pictures for a long list: thumbnails, then read one request each and merged on the kiosk; Add more on the review),
+ * Rename, Delete). Holdings have kinds: stocks quote; cash, CDs / bonds and other carry a manual price "as of" a date.
+ * A holding: price, ranges, volume, a 1D/1M/1Y/5Y chart and your position with Edit / Remove (a manual one: its price,
+ * maturity and rate with Edit price / value). Privacy: dollar amounts are masked until the eye reveals them for 30 s
+ * after the last touch (FLAG_SECURE while shown; hidden again on leaving or backgrounding). Imports are parsed on the kiosk
  * (live only) and land on a review list; the reviewed rows and every other change go through the outbox.
  * Tablets (two panes): the landing on the left, the portfolio / holding / form on the right.
  */
@@ -103,6 +119,26 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val stale by OfflineCache.staleSince.collectAsState()
+    // Privacy: dollar amounts are masked until the eye is tapped; they hide again 30 s after the last touch on these
+    // screens (each touch or scroll restarts it), when you leave Stocks or the app goes to the background. Never saved;
+    // while revealed the window is FLAG_SECURE so the app switcher's snapshot can't show them.
+    var revealed by remember { mutableStateOf(false) }
+    var lastTouch by remember { mutableStateOf(0L) }
+    var newName by remember { mutableStateOf<String?>(null) } // a new portfolio's name while its import is read
+    var parkedName by remember { mutableStateOf("Imported") } // the review's new-portfolio name
+    LaunchedEffect(revealed, lastTouch) { if (revealed) { delay(REVEAL_MS); revealed = false } }
+    val activity = context as? android.app.Activity
+    DisposableEffect(revealed) {
+        if (revealed) activity?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { activity?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e -> if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) revealed = false }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
+    val reveal = RevealState(revealed) { revealed = !revealed; lastTouch = System.currentTimeMillis() }
 
     LaunchedEffect(reload) {
         while (true) {
@@ -139,6 +175,8 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
     fun startReview(target: String?, r: StReview) {
         if (r.error != null) { message = r.error; return }
         review = r; reviewTarget = target; form = "review"; message = null
+        if (newName == null) parkedName = "Imported"
+        newName = null
     }
 
     val pickCsv = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -166,7 +204,6 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
     var shotsTarget by remember { mutableStateOf<String?>(null) }
     var parked by remember { mutableStateOf<StReview?>(null) } // a review set aside to add more screenshots to
     var parkedDest by remember { mutableStateOf<String?>(null) }
-    var parkedName by remember { mutableStateOf("Imported") }
     var progress by remember { mutableStateOf<String?>(null) }
     fun clearShots() { shots.forEach { it.delete() }; shots.clear() }
 
@@ -226,7 +263,8 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
             }
             review = result.copy(warnings = warnings.distinct())
             reviewTarget = if (base != null) parkedDest else shotsTarget
-            if (base == null) parkedName = "Imported"
+            if (base == null) parkedName = newName ?: "Imported"
+            newName = null
             parked = null
             form = "review"
             message = stop
@@ -253,16 +291,25 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
     val landing: @Composable () -> Unit = {
         StocksLanding(info, loadError, stale != null, message, portfolioId, onBack = onBack, onRefresh = { reload++ },
             onOpen = { portfolioId = it; symbol = null; form = ""; message = null },
-            onAdd = { form = "newPortfolio"; message = null },
-            onImportCsv = { portfolioId = null; importCsv() }, onImportImage = { portfolioId = null; importImage() })
+            onAdd = { form = "newPortfolio"; message = null })
     }
     val right: @Composable () -> Unit = {
         val p = portfolio?.takeIf { it.id == portfolioId }
         when {
-            form == "newPortfolio" -> NameForm("New portfolio", "", "Create", busy, message, back) { name ->
-                val id = StockFormat.newPortfolioId()
-                write("/api/stocks/portfolios", buildJsonObject { put("name", name); put("id", id) }, "Created $name") { form = ""; portfolioId = id }
-            }
+            // Add a portfolio: its name and the ways to fill it, all on this one screen.
+            form == "newPortfolio" -> AddPortfolioForm(busy, message, back,
+                onEnter = { name, empty ->
+                    val id = StockFormat.newPortfolioId()
+                    write("/api/stocks/portfolios", buildJsonObject { put("name", name); put("id", id) }, "Created $name") {
+                        portfolioId = id; symbol = null; form = if (empty) "" else "addHolding"
+                    }
+                },
+                onImportCsv = { name -> newName = name; parkedName = name; portfolioId = null; form = ""; importCsv() },
+                onImportImage = { name -> newName = name; parkedName = name; portfolioId = null; form = ""; clearShots(); parked = null; shotsTarget = null; launchPicker() })
+            form == "addChoice" && portfolioId != null -> AddChoiceForm(p?.name ?: "the portfolio", busy, message, back,
+                onEnter = { form = "addHolding"; message = null },
+                onImportCsv = { newName = null; form = ""; importCsv() },
+                onImportImage = { newName = null; form = ""; importImage() })
             form == "rename" && p != null -> NameForm("Rename portfolio", p.name, "Rename", busy, message, back) { name ->
                 write("/api/stocks/portfolios/${p.id}/rename", buildJsonObject { put("name", name) }, "Renamed to $name") { form = "" }
             }
@@ -271,7 +318,10 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
             }
             form == "editHolding" && portfolioId != null && p?.holdings?.firstOrNull { it.symbol == symbol } != null ->
                 HoldingForm(vm, p.holdings.first { it.symbol == symbol }, busy, message, back) { body, sym ->
-                    write("/api/stocks/portfolios/$portfolioId/holdings/${enc(symbol!!)}/update", body, "Saved $sym") { form = "" }
+                    val manual = p.holdings.first { it.symbol == symbol }.manual
+                    write("/api/stocks/portfolios/$portfolioId/holdings/${enc(symbol!!)}/update", body, "Saved $sym") {
+                        form = ""; if (manual) symbol = null // a renamed manual holding can get a new key
+                    }
                 }
             form == "shots" -> ShotsScreen(shots, parked?.rows?.size, busy, progress, message, back,
                 onAdd = launchPicker, onRemove = { f -> if (!busy) { shots.remove(f); f.delete() } }, onRead = { readShots() })
@@ -279,10 +329,10 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
                 onAddMore = { rows, dest, name ->
                     parked = review!!.copy(rows = rows); parkedDest = dest; parkedName = name
                     clearShots(); message = null; form = "shots"; launchPicker()
-                }) { target, name, rows ->
+                }) { target, name, rows, replace ->
                 val id = target ?: StockFormat.newPortfolioId()
                 val body = buildJsonObject {
-                    if (target == null) put("name", name)
+                    if (target == null) put("name", name) else put("mode", if (replace) "replace" else "add")
                     put("rows", buildJsonArray { rows.forEach { add(it) } })
                 }
                 write("/api/stocks/portfolios/$id/holdings/bulk", body, "Saved ${rows.size} holding${if (rows.size == 1) "" else "s"}") {
@@ -294,7 +344,7 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
                 onRemove = { s -> write("/api/stocks/portfolios/$portfolioId/holdings/${enc(s)}/delete", buildJsonObject { }, "Removed $s") { symbol = null } })
             portfolioId != null -> PortfolioDetail(p, info?.portfolios?.firstOrNull { it.id == portfolioId }, message, busy, back,
                 onOpen = { symbol = it; message = null },
-                onAdd = { form = "addHolding"; message = null },
+                onAdd = { form = "addChoice"; message = null },
                 onImportCsv = importCsv, onImportImage = importImage,
                 onRename = { form = "rename"; message = null },
                 onDelete = { id, name -> write("/api/stocks/portfolios/$id/delete", buildJsonObject { }, "Deleted $name") { portfolioId = null } })
@@ -303,10 +353,60 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
         }
     }
 
-    if (twoPane) Row(Modifier.fillMaxSize()) {
-        Box(Modifier.weight(1f)) { landing() }
-        Box(Modifier.weight(1.2f).fillMaxHeight().background(SideCarColors.Panel)) { right() }
-    } else if (form.isNotEmpty() || portfolioId != null) right() else landing()
+    CompositionLocalProvider(LocalReveal provides reveal) {
+        // Every touch (or scroll) anywhere on Stocks restarts the 30 s while the amounts show; nothing is consumed.
+        Box(Modifier.fillMaxSize().pointerInput(Unit) {
+            awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); if (revealed) lastTouch = System.currentTimeMillis() } }
+        }) {
+            if (twoPane) Row(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f)) { landing() }
+                Box(Modifier.weight(1.2f).fillMaxHeight().background(SideCarColors.Panel)) { right() }
+            } else if (form.isNotEmpty() || portfolioId != null) right() else landing()
+        }
+    }
+}
+
+private const val REVEAL_MS = 30_000L
+
+/** Whether this screen shows dollar amounts right now, and the eye's toggle. */
+private class RevealState(val on: Boolean, val toggle: () -> Unit)
+
+private val LocalReveal = compositionLocalOf { RevealState(false) {} }
+
+/** An account dollar amount: masked until revealed. */
+@Composable
+private fun acct(v: Double?): String = if (v == null) "--" else if (LocalReveal.current.on) StockFormat.money(v) else StockFormat.MASKED
+
+/** An account change: arrow, masked dollars, percent (always shown). */
+@Composable
+private fun acctChange(v: Double?, pct: Double?): String {
+    if (v == null) return "--"
+    if (LocalReveal.current.on) return StockFormat.change(v, pct)
+    val d = pct ?: v
+    return (if (d > 0) "▲ " else if (d < 0) "▼ " else "") + StockFormat.MASKED + (if (pct != null) " (${StockFormat.pct(pct)})" else "")
+}
+
+/** The eye: tap to show the amounts for 30 seconds (48 dp, like every touch target here). */
+@Composable
+private fun EyeButton() {
+    val r = LocalReveal.current
+    IconButton(onClick = r.toggle, modifier = Modifier.size(48.dp)) {
+        Icon(if (r.on) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, if (r.on) "Hide amounts" else "Show amounts for 30 seconds",
+            tint = if (r.on) SideCarColors.Amber else Color.White)
+    }
+}
+
+/** The landing's header: Back, "Stocks", a compact + (Add portfolio), the eye, the tile switcher. */
+@Composable
+private fun StocksHeader(onBack: () -> Unit, onAdd: (() -> Unit)?) {
+    Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack, modifier = Modifier.size(56.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+        Text("Stocks", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (onAdd != null) IconButton(onClick = onAdd, modifier = Modifier.padding(start = 4.dp).size(48.dp)) { Icon(Icons.Filled.Add, "Add portfolio") }
+        Spacer(Modifier.weight(1f))
+        EyeButton()
+        TileSwitcherButton()
+    }
 }
 
 private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
@@ -318,11 +418,25 @@ private fun upDown(v: Double?): Color = when {
     else -> SideCarColors.Muted
 }
 
+/** A menu entry under "…": a label and what it does. */
+private class MenuAction(val label: String, val danger: Boolean = false, val onClick: () -> Unit)
+
 @Composable
-private fun SubHeader(title: String, onBack: () -> Unit) {
+private fun SubHeader(title: String, onBack: () -> Unit, menu: List<MenuAction> = emptyList()) {
+    var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack, modifier = Modifier.size(56.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
         Text(title, Modifier.weight(1f), fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        EyeButton()
+        if (menu.isNotEmpty()) Box {
+            IconButton(onClick = { open = true }, modifier = Modifier.size(48.dp)) { Icon(Icons.Filled.MoreVert, "Portfolio actions") }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                menu.forEach { a ->
+                    DropdownMenuItem(text = { Text(a.label, fontSize = 16.sp, color = if (a.danger) SideCarColors.Alert else Color.White) },
+                        onClick = { open = false; a.onClick() }, modifier = Modifier.heightIn(min = 48.dp))
+                }
+            }
+        }
         if (!isTwoPane()) TileSwitcherButton()
     }
 }
@@ -374,10 +488,9 @@ fun StockLine(values: List<Double>, color: Color, modifier: Modifier, baseline: 
 private fun StocksLanding(
     info: StocksInfo?, loadError: String?, savedCopy: Boolean, message: String?, selected: String?,
     onBack: () -> Unit, onRefresh: () -> Unit, onOpen: (String) -> Unit, onAdd: () -> Unit,
-    onImportCsv: () -> Unit, onImportImage: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
-        PageHeader("Stocks", onBack)
+        StocksHeader(onBack, onAdd.takeIf { info?.available == true })
         val why = when {
             info == null -> loadError ?: "Loading…"
             !info.available -> info.problem ?: "Stocks is turned off on the kiosk"
@@ -392,11 +505,8 @@ private fun StocksLanding(
             if (info != null && info.available) {
                 Insights(info)
                 info.portfolios.forEach { p -> PortfolioCard(p, p.id == selected) { onOpen(p.id) } }
-                if (info.portfolios.isEmpty()) Text("No portfolios yet. Add one, or import a CSV or screenshot from your broker.", color = SideCarColors.Muted)
+                if (info.portfolios.isEmpty()) Text("No portfolios yet. Tap + next to Stocks to add one: enter holdings, or import a CSV or screenshots from your broker.", color = SideCarColors.Muted)
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Chip("+ Add portfolio", color = SideCarColors.Cobalt, onClick = onAdd)
-                    Chip("Import CSV", onClick = onImportCsv)
-                    Chip("From screenshot", onClick = onImportImage)
                     Chip("Refresh", onClick = onRefresh)
                 }
             }
@@ -410,10 +520,20 @@ private fun Insights(info: StocksInfo) {
     val t = info.totals
     Column(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Insights", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
-        Text(if (t.priced > 0) StockFormat.money(t.value) else "--", fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
-        Text("Today " + StockFormat.change(t.dayChange.takeIf { t.priced > 0 }, t.dayChangePct), color = upDown(t.dayChange), fontSize = 16.sp)
-        if (t.gain != null) Text("Gain " + StockFormat.change(t.gain, t.gainPct) + if (t.costCovered < t.priced) " · ${t.costCovered} of ${t.priced} with cost" else "",
+        Text(if (t.priced > 0) acct(t.value) else "--", fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
+        Text("Today " + acctChange(t.dayChange.takeIf { t.priced > 0 }, t.dayChangePct), color = upDown(t.dayChange), fontSize = 16.sp)
+        if (t.gain != null) Text("Gain " + acctChange(t.gain, t.gainPct) + if (t.costCovered < t.priced) " · ${t.costCovered} of ${t.priced} with cost" else "",
             color = upDown(t.gain), fontSize = 15.sp)
+        if (!LocalReveal.current.on && t.priced > 0) Text("Amounts are hidden: tap the eye to show them for 30 seconds.", fontSize = 13.sp, color = SideCarColors.Muted)
+        info.insights.allocation?.let { a ->
+            if ((a.cashPct ?: 0.0) > 0 || (a.fixedPct ?: 0.0) > 0)
+                Text("Cash ${"%.1f".format(a.cashPct ?: 0.0)}% · Fixed income ${"%.1f".format(a.fixedPct ?: 0.0)}%", fontSize = 13.sp, color = SideCarColors.Muted)
+        }
+        info.insights.maturities.forEach { m ->
+            val matured = m.days < 0
+            Text("${if (matured) "⚠" else "⏳"} ${m.name ?: m.symbol}: ${m.note ?: ""} (${m.date})" + (m.value?.let { " · " + acct(it) } ?: ""),
+                fontSize = 13.sp, color = if (matured) SideCarColors.Amber else SideCarColors.Muted)
+        }
         val market = info.market?.let { m ->
             m.description.ifBlank { m.state } + (if (m.nextChange.isNotBlank() && m.nextState.isNotBlank()) " · ${m.nextState} at ${m.nextChange} ET" else "")
         }
@@ -445,12 +565,13 @@ private fun PortfolioCard(p: StPortfolioCard, selected: Boolean, onClick: () -> 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(p.name, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (p.priced > 0) StockFormat.money(p.value) else "--", fontSize = 22.sp)
-                Text(StockFormat.change(p.dayChange.takeIf { p.priced > 0 }, p.dayChangePct), color = if (selected) Color.White else upDown(p.dayChange), fontSize = 14.sp)
-                if (p.gain != null) Text("Gain " + StockFormat.change(p.gain, p.gainPct), color = if (selected) Color.White else upDown(p.gain), fontSize = 13.sp)
+                Text(if (p.priced > 0) acct(p.value) else "--", fontSize = 22.sp)
+                Text(acctChange(p.dayChange.takeIf { p.priced > 0 }, p.dayChangePct), color = if (selected) Color.White else upDown(p.dayChange), fontSize = 14.sp)
+                if (p.gain != null) Text("Gain " + acctChange(p.gain, p.gainPct), color = if (selected) Color.White else upDown(p.gain), fontSize = 13.sp)
             }
+            // The portfolio's value line is an account total: drawn only while revealed.
             val line = p.sparkline.filterNotNull()
-            if (line.size >= 2) StockLine(line, if (line.last() >= line.first()) SideCarColors.Ok else SideCarColors.Alert, Modifier.width(120.dp).height(56.dp))
+            if (line.size >= 2 && LocalReveal.current.on) StockLine(line, if (line.last() >= line.first()) SideCarColors.Ok else SideCarColors.Alert, Modifier.width(120.dp).height(56.dp))
         }
         Text("${p.holdingsCount} holding${if (p.holdingsCount == 1) "" else "s"}" +
             (if (p.topMovers.isNotEmpty()) " · " + p.topMovers.joinToString("  ") { "${it.symbol} ${StockFormat.pct(it.changePct)}" } else ""),
@@ -466,19 +587,31 @@ private fun PortfolioDetail(
 ) {
     var sort by rememberSaveable { mutableStateOf("value") }
     var confirmDelete by remember { mutableStateOf(false) }
+    // Every portfolio action is under "…" in the header (touch-sized items); Delete still asks first.
+    val menu = if (busy) emptyList() else listOf(
+        MenuAction("Add holding", onClick = onAdd),
+        MenuAction("Import CSV", onClick = onImportCsv),
+        MenuAction("From screenshots", onClick = onImportImage),
+        MenuAction("Rename", onClick = onRename),
+        MenuAction("Delete portfolio", danger = true) { confirmDelete = true },
+    )
     Column(Modifier.fillMaxSize()) {
-        SubHeader(p?.name ?: card?.name ?: "Portfolio", onBack)
+        SubHeader(p?.name ?: card?.name ?: "Portfolio", onBack, if (p != null) menu else emptyList())
         Note(message)
         if (busy) Note("Working…")
         if (p == null) { Text("Loading…", Modifier.padding(16.dp), color = SideCarColors.Muted); return@Column }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val priced = p.holdings.any { it.value != null }
-            Text(if (priced) StockFormat.money(p.value) else "--", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
-            Text("Today " + StockFormat.change(p.dayChange.takeIf { priced }, p.dayChangePct), color = upDown(p.dayChange), fontSize = 15.sp)
-            if (p.gain != null) Text("Gain " + StockFormat.change(p.gain, p.gainPct), color = upDown(p.gain), fontSize = 15.sp)
+            Text(if (priced) acct(p.value) else "--", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+            Text("Today " + acctChange(p.dayChange.takeIf { priced }, p.dayChangePct), color = upDown(p.dayChange), fontSize = 15.sp)
+            if (p.gain != null) Text("Gain " + acctChange(p.gain, p.gainPct), color = upDown(p.gain), fontSize = 15.sp)
+            p.allocation?.let { a ->
+                if ((a.cashPct ?: 0.0) > 0 || (a.fixedPct ?: 0.0) > 0)
+                    Text("Cash ${"%.1f".format(a.cashPct ?: 0.0)}% · Fixed income ${"%.1f".format(a.fixedPct ?: 0.0)}%", fontSize = 13.sp, color = SideCarColors.Muted)
+            }
             p.concentration.forEach { Text("⚠ ${it.symbol} is ${"%.0f".format(it.weight)}% of this portfolio", fontSize = 14.sp, color = SideCarColors.Amber) }
             val line = p.sparkline.filterNotNull()
-            if (line.size >= 2) StockLine(line, if (line.last() >= line.first()) SideCarColors.Ok else SideCarColors.Alert, Modifier.fillMaxWidth().height(80.dp))
+            if (line.size >= 2 && LocalReveal.current.on) StockLine(line, if (line.last() >= line.first()) SideCarColors.Ok else SideCarColors.Alert, Modifier.fillMaxWidth().height(80.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("value" to "Value", "day" to "Today", "gain" to "Gain", "weight" to "Weight", "symbol" to "A–Z").forEach { (k, label) ->
                     Chip(label, sort == k) { sort = k }
@@ -491,17 +624,11 @@ private fun PortfolioDetail(
                 "symbol" -> p.holdings.sortedBy { it.symbol }
                 else -> p.holdings.sortedByDescending { it.value ?: -1.0 }
             }
-            if (holdings.isEmpty()) Text("No holdings yet.", color = SideCarColors.Muted)
+            if (holdings.isEmpty()) {
+                Text("No holdings yet.", color = SideCarColors.Muted)
+                Chip("+ Add holdings", color = SideCarColors.Cobalt, enabled = !busy, onClick = onAdd)
+            }
             holdings.forEach { h -> HoldingRow(h) { onOpen(h.symbol) } }
-            Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Chip("+ Add holding", color = SideCarColors.Cobalt, enabled = !busy, onClick = onAdd)
-                Chip("Import CSV", enabled = !busy, onClick = onImportCsv)
-                Chip("From screenshot", enabled = !busy, onClick = onImportImage)
-            }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Chip("Rename", enabled = !busy, onClick = onRename)
-                Chip("Delete portfolio", color = SideCarColors.Crimson, enabled = !busy) { confirmDelete = true }
-            }
             Text(listOfNotNull(asOf(p.asOf), p.problem).joinToString(" · "), fontSize = 13.sp, color = SideCarColors.Muted)
             Spacer(Modifier.heightIn(min = 96.dp))
         }
@@ -521,13 +648,14 @@ private fun HoldingRow(h: StHolding, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(SideCarColors.Panel).clickable(onClick = onClick).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(Modifier.weight(1f)) {
-            Text(h.symbol, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Text(listOfNotNull(h.description, "${StockFormat.shares(h.shares)} sh", h.weight?.let { "%.1f%%".format(it) }).joinToString(" · "),
-                fontSize = 13.sp, color = SideCarColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(h.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val detail = if (h.manual) listOfNotNull(StockFormat.manualLine(h), h.weight?.let { "%.1f%%".format(it) })
+                else listOfNotNull(h.description, "${StockFormat.shares(h.shares)} sh", h.weight?.let { "%.1f%%".format(it) })
+            Text(detail.joinToString(" · "), fontSize = 13.sp, color = if (h.matured) SideCarColors.Amber else SideCarColors.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Column(horizontalAlignment = Alignment.End) {
-            Text(StockFormat.money(h.value), fontSize = 16.sp)
-            Text(StockFormat.pct(h.changePct).ifBlank { "--" }, fontSize = 13.sp, color = upDown(h.changePct))
+            Text(acct(h.value), fontSize = 16.sp)
+            if (!h.manual) Text(StockFormat.pct(h.changePct).ifBlank { "--" }, fontSize = 13.sp, color = upDown(h.changePct))
             if (h.gainPct != null) Text("Gain " + StockFormat.pct(h.gainPct), fontSize = 12.sp, color = upDown(h.gainPct))
         }
     }
@@ -538,6 +666,7 @@ private fun HoldingDetail(
     vm: AppViewModel, symbol: String, held: StHolding?, message: String?, onBack: () -> Unit,
     onEdit: () -> Unit, onRemove: (String) -> Unit,
 ) {
+    if (held != null && held.manual) { ManualHoldingDetail(held, message, onBack, onEdit, onRemove); return }
     var range by rememberSaveable { mutableStateOf("1m") }
     var quote by remember(symbol) { mutableStateOf<StQuoteInfo?>(null) }
     var chart by remember(symbol) { mutableStateOf<StChart?>(null) }
@@ -585,11 +714,11 @@ private fun HoldingDetail(
             if (held != null) {
                 Text("Your position", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
                 Stat("Shares", StockFormat.shares(held.shares))
-                Stat("Value", StockFormat.money(held.value))
-                Stat("Today", StockFormat.change(held.dayChange, held.changePct), upDown(held.dayChange))
+                Stat("Value", acct(held.value))
+                Stat("Today", acctChange(held.dayChange, held.changePct), upDown(held.dayChange))
                 Stat("Cost per share", held.costPerShare?.let { StockFormat.money(it) } ?: "Not known")
-                if (held.costBasis != null) Stat("Cost basis", StockFormat.money(held.costBasis))
-                if (held.gain != null) Stat("Gain", StockFormat.change(held.gain, held.gainPct), upDown(held.gain))
+                if (held.costBasis != null) Stat("Cost basis", acct(held.costBasis))
+                if (held.gain != null) Stat("Gain", acctChange(held.gain, held.gainPct), upDown(held.gain))
                 if (held.weight != null) Stat("Weight", "%.1f%%".format(held.weight))
                 if (held.acquired != null) Stat("Acquired", held.acquired)
                 if (!held.note.isNullOrBlank()) Stat("Note", held.note)
@@ -609,6 +738,100 @@ private fun HoldingDetail(
         dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
         containerColor = SideCarColors.Panel,
     )
+}
+
+/** Cash, a CD / bond or other: no quote or chart; the price you or the import set ("as of"), maturity and rate. */
+@Composable
+private fun ManualHoldingDetail(h: StHolding, message: String?, onBack: () -> Unit, onEdit: () -> Unit, onRemove: (String) -> Unit) {
+    var confirmRemove by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        SubHeader(h.title, onBack)
+        Note(message)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(StockFormat.manualLine(h), fontSize = 14.sp, color = SideCarColors.Muted)
+            if (h.matured) Text("⚠ ${h.maturityNote ?: "Matured — update or remove"}", fontSize = 16.sp, color = SideCarColors.Amber, fontWeight = FontWeight.SemiBold)
+            Text(acct(h.value), fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
+            when (h.kind) {
+                "cash" -> Stat("Amount", acct(h.value))
+                "fixed" -> {
+                    Stat("Face value", acct(h.faceValue ?: h.shares))
+                    Stat("Price", h.price?.let { "${StockFormat.shares(it)}% of par" } ?: "Not set")
+                    Stat("Rate", h.rate?.let { "${StockFormat.shares(it)}%" } ?: "--")
+                    Stat("Maturity", h.maturity ?: "--")
+                    if (!h.matured && h.maturityNote != null) Stat("", h.maturityNote)
+                    if (h.costBasis != null) Stat("Cost", acct(h.costBasis))
+                    if (h.gain != null) Stat("Gain", acctChange(h.gain, h.gainPct), upDown(h.gain))
+                    if (!h.symbol.startsWith("FI-")) Stat("CUSIP", h.symbol)
+                }
+                else -> {
+                    Stat("Shares", StockFormat.shares(h.shares))
+                    Stat("Price", h.price?.let { StockFormat.money(it) } ?: "Not set")
+                    Stat("Cost per share", h.costPerShare?.let { StockFormat.money(it) } ?: "Not known")
+                    if (h.gain != null) Stat("Gain", acctChange(h.gain, h.gainPct), upDown(h.gain))
+                }
+            }
+            if (h.weight != null) Stat("Weight", "%.1f%%".format(h.weight))
+            if (!h.note.isNullOrBlank()) Stat("Note", h.note)
+            Text("No day change: the price is what you or the import set. Update it when your statement changes.", fontSize = 13.sp, color = SideCarColors.Muted)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Chip(if (h.kind == "cash") "Edit amount" else "Edit price / value", color = SideCarColors.Cobalt, onClick = onEdit)
+                Chip("Remove", color = SideCarColors.Crimson) { confirmRemove = true }
+            }
+            Spacer(Modifier.heightIn(min = 96.dp))
+        }
+    }
+    if (confirmRemove) AlertDialog(
+        onDismissRequest = { confirmRemove = false },
+        title = { Text("Remove ${h.title}?") },
+        text = { Text("It's removed from this portfolio in SideCar (nothing changes at your broker).") },
+        confirmButton = { TextButton(onClick = { confirmRemove = false; onRemove(h.symbol) }) { Text("Remove") } },
+        dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
+        containerColor = SideCarColors.Panel,
+    )
+}
+
+/** Add a portfolio: its name and every way to fill it on this one screen. */
+@Composable
+private fun AddPortfolioForm(busy: Boolean, message: String?, onBack: () -> Unit,
+                             onEnter: (name: String, empty: Boolean) -> Unit, onImportCsv: (String) -> Unit, onImportImage: (String) -> Unit) {
+    var name by rememberSaveable { mutableStateOf("") }
+    val n = name.trim().ifEmpty { "Portfolio" }
+    Column(Modifier.fillMaxSize()) {
+        SubHeader("Add portfolio", onBack)
+        Note(message)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(name, { name = it.take(60) }, Modifier.fillMaxWidth(), label = { Text("Name (e.g. Brokerage, Roth IRA)") }, singleLine = true)
+            Text("Then", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
+            BigChoice("Enter holdings", "Stocks, ETFs, cash, CDs and bonds, or anything with a price", SideCarColors.Cobalt, !busy) { onEnter(n, false) }
+            BigChoice("Import CSV", "A positions file from Fidelity, Schwab, Vanguard or any broker", SideCarColors.Panel, !busy) { onImportCsv(n) }
+            BigChoice("From screenshots", "Pictures of your holdings list, several for a long one", SideCarColors.Panel, !busy) { onImportImage(n) }
+            BigChoice("Create it empty", null, SideCarColors.Panel, !busy) { onEnter(n, true) }
+        }
+    }
+}
+
+/** Add inside a portfolio: enter a holding, import a CSV, or read screenshots. */
+@Composable
+private fun AddChoiceForm(name: String, busy: Boolean, message: String?, onBack: () -> Unit,
+                          onEnter: () -> Unit, onImportCsv: () -> Unit, onImportImage: () -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        SubHeader("Add to $name", onBack)
+        Note(message)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            BigChoice("Enter a holding", "A stock or ETF, cash, a CD or bond, or anything with a price", SideCarColors.Cobalt, !busy, onEnter)
+            BigChoice("Import CSV", "A positions file from your broker", SideCarColors.Panel, !busy, onImportCsv)
+            BigChoice("From screenshots", "Pictures of your holdings list", SideCarColors.Panel, !busy, onImportImage)
+        }
+    }
+}
+
+@Composable
+private fun BigChoice(title: String, detail: String?, color: Color, enabled: Boolean, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().heightIn(min = 56.dp).background(if (enabled) color else SideCarColors.PanelBorder)
+        .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        if (detail != null) Text(detail, fontSize = 13.sp, color = if (color == SideCarColors.Cobalt) Color.White else SideCarColors.Muted)
+    }
 }
 
 @Composable
@@ -632,61 +855,147 @@ private fun NameForm(title: String, initial: String, action: String, busy: Boole
     }
 }
 
-/** Add (no [existing]) or edit a holding. Add searches symbols and company names as you type. */
+/**
+ * Add (no [existing]) or edit a holding of any kind: Stock / ETF (symbol search as you type; the kiosk refuses one that
+ * doesn't quote), Cash (name, amount), CD / Bond (name, CUSIP, face value, price % of par or value, rate, maturity,
+ * total cost) or Other (symbol or name, shares, price per share or value, cost). Manual prices are "as of" today.
+ */
 @Composable
 private fun HoldingForm(vm: AppViewModel, existing: StHolding?, busy: Boolean, message: String?, onBack: () -> Unit,
                         onSave: (kotlinx.serialization.json.JsonObject, String) -> Unit) {
-    var sym by rememberSaveable { mutableStateOf(existing?.symbol ?: "") }
-    var shares by rememberSaveable { mutableStateOf(existing?.shares?.let { StockFormat.shares(it) } ?: "") }
-    var cost by rememberSaveable { mutableStateOf(existing?.costPerShare?.let { StockFormat.shares(it) } ?: "") }
+    val madeUpKey = existing != null && existing.manual && (existing.symbol.startsWith("FI-") || existing.symbol.startsWith("OT-") || existing.symbol.startsWith("CASH"))
+    var kind by rememberSaveable { mutableStateOf(existing?.kind ?: "stock") }
+    var sym by rememberSaveable { mutableStateOf(if (madeUpKey) "" else existing?.symbol ?: "") }
+    var name by rememberSaveable { mutableStateOf(existing?.name ?: "") }
+    var shares by rememberSaveable { mutableStateOf(existing?.takeIf { it.kind == "stock" || it.kind == "other" }?.shares?.let { StockFormat.shares(it) } ?: "") }
+    var amount by rememberSaveable { mutableStateOf(existing?.takeIf { it.kind == "cash" }?.shares?.let { StockFormat.shares(it) } ?: "") }
+    var face by rememberSaveable { mutableStateOf(existing?.takeIf { it.kind == "fixed" }?.shares?.let { StockFormat.shares(it) } ?: "") }
+    var price by rememberSaveable { mutableStateOf(existing?.price?.let { StockFormat.shares(it) } ?: "") }
+    var value by rememberSaveable { mutableStateOf("") }
+    var cost by rememberSaveable { mutableStateOf(existing?.takeIf { it.kind != "fixed" }?.costPerShare?.let { StockFormat.shares(it) } ?: "") }
+    var total by rememberSaveable { mutableStateOf(existing?.takeIf { it.kind == "fixed" }?.costBasis?.let { StockFormat.shares(it) } ?: "") }
+    var rate by rememberSaveable { mutableStateOf(existing?.rate?.let { StockFormat.shares(it) } ?: "") }
+    var maturity by rememberSaveable { mutableStateOf(existing?.maturity ?: "") }
     var acquired by rememberSaveable { mutableStateOf(existing?.acquired ?: "") }
     var results by remember { mutableStateOf<List<StSecurity>>(emptyList()) }
     var lookupNote by remember { mutableStateOf<String?>(null) }
     var picked by remember { mutableStateOf(existing != null) }
-    if (existing == null) LaunchedEffect(sym) {
+    if (existing == null && kind == "stock") LaunchedEffect(sym) {
         if (picked || sym.isBlank()) { results = emptyList(); return@LaunchedEffect }
         delay(350)
         val r = vm.kiosk?.stocksLookup(sym.trim())
         results = r?.results.orEmpty(); lookupNote = r?.error
     }
-    val sharesNum = StockFormat.parse(shares)
-    val costNum = if (cost.isBlank()) null else StockFormat.parse(cost)
-    val dateOk = acquired.isBlank() || runCatching { java.time.LocalDate.parse(acquired.trim()) }.isSuccess
-    val valid = sym.isNotBlank() && sharesNum != null && sharesNum > 0 && (cost.isBlank() || (costNum != null && costNum >= 0)) && dateOk
+    fun num(s: String) = if (s.isBlank()) null else StockFormat.parse(s)
+    fun okNum(s: String) = s.isBlank() || (StockFormat.parse(s) ?: -1.0) >= 0
+    fun okDate(s: String) = s.isBlank() || runCatching { java.time.LocalDate.parse(s.trim()) }.isSuccess
+    val numbersOk = listOf(shares, amount, face, price, value, cost, total, rate).all(::okNum) && okDate(acquired) && okDate(maturity)
+    val valid = numbersOk && when (kind) {
+        "cash" -> (num(amount) ?: 0.0) > 0
+        "fixed" -> (num(face) ?: 0.0) > 0 && (sym.isNotBlank() || name.isNotBlank()) && (existing != null || num(price) != null || num(value) != null)
+        "other" -> (num(shares) ?: 0.0) > 0 && (sym.isNotBlank() || name.isNotBlank()) && (existing != null || num(price) != null || num(value) != null)
+        else -> sym.isNotBlank() && (num(shares) ?: 0.0) > 0
+    }
+    @Composable
+    fun Field(v: String, set: (String) -> Unit, label: String, number: Boolean = true, error: Boolean = false) =
+        OutlinedTextField(v, set, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true, isError = error,
+            keyboardOptions = if (number) KeyboardOptions(keyboardType = KeyboardType.Decimal) else KeyboardOptions.Default)
     Column(Modifier.fillMaxSize()) {
-        SubHeader(if (existing == null) "Add holding" else "Edit ${existing.symbol}", onBack)
+        SubHeader(if (existing == null) "Add holding" else "Edit ${existing.title}", onBack)
         Note(message)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(sym, { sym = it.uppercase().take(15); picked = false }, Modifier.fillMaxWidth(),
-                label = { Text(if (existing == null) "Symbol or company" else "Symbol") }, singleLine = true)
-            if (existing == null) {
-                Note(lookupNote)
-                results.forEach { s ->
-                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).background(SideCarColors.PanelBorder)
-                        .clickable { sym = s.symbol; picked = true; results = emptyList() }.padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(s.symbol, Modifier.width(80.dp), fontWeight = FontWeight.SemiBold)
-                        Text(listOf(s.description, s.type).filter { it.isNotBlank() }.joinToString(" · "), Modifier.weight(1f), fontSize = 13.sp,
-                            color = SideCarColors.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text("What is it?", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("stock" to "Stock / ETF", "cash" to "Cash", "fixed" to "CD / Bond", "other" to "Other").forEach { (k, label) -> Chip(label, kind == k) { kind = k } }
+            }
+            when (kind) {
+                "cash" -> {
+                    Field(name, { name = it.take(120) }, "Name (e.g. Cash, Sweep, SPAXX)", number = false)
+                    Field(amount, { amount = it }, "Amount")
+                    Text("Cash, core cash, sweep or a money market fund: just the amount, as of today.", fontSize = 13.sp, color = SideCarColors.Muted)
+                }
+                "fixed" -> {
+                    Field(name, { name = it.take(120) }, "Name (e.g. Bank of X CD 4.5% 03/15/2027)", number = false)
+                    Field(sym, { sym = it.uppercase().take(15) }, "CUSIP (optional)", number = false)
+                    Field(face, { face = it }, "Face value")
+                    Field(price, { price = it }, "Price (% of par, e.g. 99.85)")
+                    Field(value, { value = it }, "Or current value")
+                    Field(rate, { rate = it }, "Rate % (optional)")
+                    Field(maturity, { maturity = it }, "Maturity, YYYY-MM-DD", number = false, error = !okDate(maturity))
+                    Field(total, { total = it }, "Total cost (optional)")
+                    Text("Value = face × price / 100. Past its maturity it's flagged so you can update or remove it.", fontSize = 13.sp, color = SideCarColors.Muted)
+                }
+                "other" -> {
+                    Field(sym, { sym = it.uppercase().take(15) }, "Symbol (optional, e.g. VTSAX)", number = false)
+                    Field(name, { name = it.take(120) }, "Name", number = false)
+                    Field(shares, { shares = it }, "Shares")
+                    Field(price, { price = it }, "Price per share")
+                    Field(value, { value = it }, "Or current value")
+                    Field(cost, { cost = it }, "Cost per share (optional)")
+                    Field(acquired, { acquired = it }, "Acquired, YYYY-MM-DD (optional)", number = false, error = !okDate(acquired))
+                    Text("For anything that doesn't quote (mutual funds, say): shares × your price, as of today.", fontSize = 13.sp, color = SideCarColors.Muted)
+                }
+                else -> {
+                    OutlinedTextField(sym, { sym = it.uppercase().take(15); picked = false }, Modifier.fillMaxWidth(),
+                        label = { Text(if (existing == null) "Symbol or company" else "Symbol") }, singleLine = true)
+                    if (existing == null) {
+                        Note(lookupNote)
+                        results.forEach { s ->
+                            Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).background(SideCarColors.PanelBorder)
+                                .clickable { sym = s.symbol; picked = true; results = emptyList() }.padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(s.symbol, Modifier.width(80.dp), fontWeight = FontWeight.SemiBold)
+                                Text(listOf(s.description, s.type).filter { it.isNotBlank() }.joinToString(" · "), Modifier.weight(1f), fontSize = 13.sp,
+                                    color = SideCarColors.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    Field(shares, { shares = it }, "Shares")
+                    Field(cost, { cost = it }, "Cost per share (optional)")
+                    Field(acquired, { acquired = it }, "Acquired, YYYY-MM-DD (optional)", number = false, error = !okDate(acquired))
+                    Text("A new symbol is checked on the kiosk: one that doesn't quote is refused (pick Other for mutual funds).", fontSize = 13.sp, color = SideCarColors.Muted)
+                }
+            }
+            Chip("Save", color = SideCarColors.Cobalt, enabled = valid && !busy) {
+                val keepKey = if (existing != null && madeUpKey && sym.isBlank()) existing.symbol else null
+                val body = buildJsonObject {
+                    put("kind", kind)
+                    when (kind) {
+                        "cash" -> {
+                            put("amount", num(amount)!!)
+                            put("name", name.trim().ifEmpty { "Cash" })
+                            existing?.let { put("symbol", it.symbol) }
+                        }
+                        "fixed" -> {
+                            put("faceValue", num(face)!!)
+                            num(price)?.let { put("price", it) }
+                            num(value)?.let { put("value", it) }
+                            if (name.isNotBlank()) put("name", name.trim()) else put("name", JsonNull)
+                            put("rate", num(rate))
+                            if (maturity.isNotBlank()) put("maturity", maturity.trim()) else put("maturity", JsonNull)
+                            num(total)?.let { put("totalCost", it) }
+                            (sym.trim().ifEmpty { keepKey })?.let { put("symbol", it) }
+                        }
+                        "other" -> {
+                            put("shares", num(shares)!!)
+                            num(price)?.let { put("price", it) }
+                            num(value)?.let { put("value", it) }
+                            if (name.isNotBlank()) put("name", name.trim()) else put("name", JsonNull)
+                            put("costPerShare", num(cost))
+                            if (acquired.isNotBlank()) put("acquired", acquired.trim()) else put("acquired", JsonNull)
+                            (sym.trim().ifEmpty { keepKey })?.let { put("symbol", it) }
+                        }
+                        else -> {
+                            put("symbol", sym.trim())
+                            put("shares", num(shares)!!)
+                            put("costPerShare", num(cost))
+                            if (acquired.isNotBlank()) put("acquired", acquired.trim()) else put("acquired", JsonNull)
+                        }
                     }
                 }
+                val label = when (kind) { "cash" -> name.trim().ifEmpty { "Cash" }; "stock" -> sym.trim(); else -> sym.trim().ifEmpty { name.trim() } }
+                onSave(body, label)
             }
-            OutlinedTextField(shares, { shares = it }, Modifier.fillMaxWidth(), label = { Text("Shares") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-            OutlinedTextField(cost, { cost = it }, Modifier.fillMaxWidth(), label = { Text("Cost per share (optional)") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-            OutlinedTextField(acquired, { acquired = it }, Modifier.fillMaxWidth(), label = { Text("Acquired, YYYY-MM-DD (optional)") }, singleLine = true,
-                isError = !dateOk)
-            Chip("Save", color = SideCarColors.Cobalt, enabled = valid && !busy) {
-                val body = buildJsonObject {
-                    put("symbol", sym.trim())
-                    put("shares", sharesNum!!)
-                    if (costNum != null) put("costPerShare", costNum) else put("costPerShare", JsonNull)
-                    if (acquired.isNotBlank()) put("acquired", acquired.trim()) else put("acquired", JsonNull)
-                }
-                onSave(body, sym.trim().uppercase())
-            }
-            Text("A new symbol is checked on the kiosk: one that doesn't quote is refused.", fontSize = 13.sp, color = SideCarColors.Muted)
         }
     }
 }
@@ -695,12 +1004,22 @@ private const val MAX_SHOTS = 10
 
 private class EditRow(val original: app.sidecarmonitor.data.StReviewRow) {
     var include by mutableStateOf(original.include)
+    var kind by mutableStateOf(original.kind.ifBlank { if (original.isCash) "cash" else "stock" })
     var symbol by mutableStateOf(original.symbol)
     var shares by mutableStateOf(original.shares?.let { StockFormat.shares(it) } ?: "")
     var cost by mutableStateOf(original.costPerShare?.let { StockFormat.shares(it) } ?: "")
+    var price by mutableStateOf(original.price?.takeIf { original.kind == "fixed" || original.kind == "other" }?.let { StockFormat.shares(it) } ?: "")
     val description = original.description
     val flag = original.flag
     val account = original.account
+
+    /** Tap the kind to change it: Stock → Cash → CD/Bond → Other. */
+    fun nextKind() {
+        val kinds = listOf("stock", "cash", "fixed", "other")
+        kind = kinds[(kinds.indexOf(kind) + 1) % kinds.size]
+        if (kind == "other" && price.isBlank()) original.price?.let { price = StockFormat.shares(it) }
+        if (kind == "cash" && shares.isBlank()) original.value?.let { shares = StockFormat.shares(it) }
+    }
 
     /** The row as edited, to send back to the kiosk when more screenshots are merged in. */
     fun edited(): app.sidecarmonitor.data.StReviewRow {
@@ -708,7 +1027,8 @@ private class EditRow(val original: app.sidecarmonitor.data.StReviewRow) {
         val c = StockFormat.parse(cost)
         val changed = sh != original.shares || c != original.costPerShare
         return original.copy(include = include, symbol = symbol.trim().uppercase(), shares = sh, costPerShare = c,
-            totalCost = if (changed) null else original.totalCost)
+            totalCost = if (changed) null else original.totalCost, kind = kind, isCash = kind == "cash",
+            price = StockFormat.parse(price) ?: original.price)
     }
 }
 
@@ -746,18 +1066,21 @@ private fun ShotsScreen(
 }
 
 /**
- * The import review: tick the rows to keep, fix symbol / shares / cost, pick the portfolio, then save (outbox).
- * For screenshots, Add more sets this review aside (rows as edited) and picks more pictures to merge in.
+ * The import review: tick the rows to keep, fix kind / symbol / shares (amount, face value) / cost / price, pick the
+ * portfolio, then save (outbox). Cash, CDs and anything that doesn't quote are kept with the file's price ("as of"
+ * today). Saving into an existing portfolio updates holdings it already has (a re-import doesn't double them) unless
+ * you switch that off. For screenshots, Add more sets this review aside (rows as edited) and picks more pictures.
  */
 @Composable
 private fun ReviewScreen(
     review: StReview, target: String?, initialName: String, portfolios: List<StPortfolioCard>, busy: Boolean, message: String?, onBack: () -> Unit,
     onAddMore: (rows: List<app.sidecarmonitor.data.StReviewRow>, dest: String?, name: String) -> Unit,
-    onSave: (target: String?, name: String, rows: List<kotlinx.serialization.json.JsonObject>) -> Unit,
+    onSave: (target: String?, name: String, rows: List<kotlinx.serialization.json.JsonObject>, replace: Boolean) -> Unit,
 ) {
     val rows = remember(review) { mutableStateListOf<EditRow>().apply { addAll(review.rows.map(::EditRow)) } }
     var dest by remember(review) { mutableStateOf(target) }
     var name by remember(review) { mutableStateOf(initialName) }
+    var replace by remember(review) { mutableStateOf(true) }
     val isImage = review.format.startsWith("Screenshot")
     val manyPictures = review.rows.map { it.picture }.filter { it > 0 }.distinct().size > 1
     Column(Modifier.fillMaxSize()) {
@@ -773,33 +1096,62 @@ private fun ReviewScreen(
                 portfolios.forEach { p -> Chip(p.name, dest == p.id) { dest = p.id } }
             }
             if (dest == null) OutlinedTextField(name, { name = it.take(60) }, Modifier.fillMaxWidth(), label = { Text("New portfolio's name") }, singleLine = true)
+            else Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Update holdings already in it to these amounts (don't add to them)", Modifier.weight(1f), fontSize = 14.sp)
+                Switch(replace, { replace = it })
+            }
             rows.forEach { r ->
                 Column(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Checkbox(r.include, { r.include = it }, colors = CheckboxDefaults.colors(checkedColor = SideCarColors.Cobalt))
-                        OutlinedTextField(r.symbol, { r.symbol = it.uppercase().take(15) }, Modifier.weight(1f), label = { Text("Symbol") }, singleLine = true)
-                        OutlinedTextField(r.shares, { r.shares = it }, Modifier.weight(1f), label = { Text("Shares") }, singleLine = true,
+                        Chip(StockFormat.kindLabel(r.kind), r.kind != "stock") { r.nextKind() }
+                        OutlinedTextField(r.symbol, { r.symbol = it.uppercase().take(15) }, Modifier.weight(1f), label = { Text(if (r.kind == "fixed") "CUSIP" else "Symbol") }, singleLine = true)
+                    }
+                    Row(Modifier.padding(start = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(r.shares, { r.shares = it }, Modifier.weight(1f),
+                            label = { Text(when (r.kind) { "cash" -> "Amount"; "fixed" -> "Face"; else -> "Shares" }) }, singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-                        OutlinedTextField(r.cost, { r.cost = it }, Modifier.weight(1f), label = { Text("Cost/sh") }, singleLine = true,
+                        if (r.kind != "cash") OutlinedTextField(r.cost, { r.cost = it }, Modifier.weight(1f), label = { Text(if (r.kind == "fixed") "Cost/$1" else "Cost/sh") }, singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+                        if (r.kind == "fixed" || r.kind == "other") OutlinedTextField(r.price, { r.price = it }, Modifier.weight(1f),
+                            label = { Text(if (r.kind == "fixed") "% of par" else "Price") }, singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                     }
-                    val sub = listOfNotNull(r.description, r.account, if (manyPictures && r.original.picture > 0) "Picture ${r.original.picture}" else null, r.flag).joinToString(" · ")
+                    val terms = if (r.kind == "fixed") listOfNotNull(r.original.rate?.let { "${StockFormat.shares(it)}%" }, r.original.maturity?.let { "matures $it" }).joinToString(" · ").ifEmpty { null } else null
+                    val worth = if (r.kind == "cash" || r.kind == "fixed") r.original.value?.let { "Value " + acct(it) } else null
+                    val sub = listOfNotNull(r.description, terms, worth, r.account, if (manyPictures && r.original.picture > 0) "Picture ${r.original.picture}" else null, r.flag).joinToString(" · ")
                     if (sub.isNotBlank()) Text(sub, Modifier.padding(start = 48.dp), fontSize = 13.sp,
-                        color = if (r.flag != null && r.flag != "No cost basis") SideCarColors.Amber else SideCarColors.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        color = if (r.flag != null && r.flag != "No cost basis") SideCarColors.Amber else SideCarColors.Muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
+            Text("Cash is saved as its amount, CDs and bonds as face value × price (% of par), Other at the price shown, as of today. Tap a kind to change it.",
+                fontSize = 13.sp, color = SideCarColors.Muted)
             if (isImage) Chip("Add more screenshots", enabled = !busy) { onAddMore(rows.map { it.edited() }, dest, name) }
-            val ticked = rows.filter { it.include && it.symbol.isNotBlank() && (StockFormat.parse(it.shares) ?: 0.0) > 0 }
+            fun saveable(r: EditRow): Boolean {
+                if (!r.include || (StockFormat.parse(r.shares) ?: 0.0) <= 0) return false
+                if (r.kind == "stock" && (r.symbol.isBlank() || r.symbol.contains(' '))) return false
+                if ((r.kind == "fixed" || r.kind == "other") && StockFormat.parse(r.price) == null) return false
+                return true
+            }
+            val ticked = rows.filter(::saveable)
             Chip("Save ${ticked.size} holding${if (ticked.size == 1) "" else "s"}", color = SideCarColors.Emerald,
                 enabled = ticked.isNotEmpty() && !busy && (dest != null || name.isNotBlank())) {
                 onSave(dest, name.trim(), ticked.map { r ->
                     buildJsonObject {
-                        put("symbol", r.symbol.trim())
+                        val s = r.symbol.trim()
+                        if (s.isNotEmpty() && !s.contains(' ')) put("symbol", s)
                         put("shares", StockFormat.parse(r.shares)!!)
-                        StockFormat.parse(r.cost)?.takeIf { it >= 0 }?.let { put("costPerShare", it) }
+                        put("kind", r.kind)
+                        if (r.kind != "cash") StockFormat.parse(r.cost)?.takeIf { it >= 0 }?.let { put("costPerShare", it) }
+                        if (r.kind == "fixed" || r.kind == "other") put("price", StockFormat.parse(r.price)!!)
+                        if (r.kind != "stock") {
+                            val d = r.description?.takeIf { it.isNotBlank() && it != "--" } ?: if (r.kind == "cash") "Cash" else null
+                            d?.let { put("name", it) }
+                            if (r.kind == "fixed") { r.original.maturity?.let { put("maturity", it) }; r.original.rate?.let { put("rate", it) } }
+                        }
                         r.account?.let { put("note", "Imported from $it") }
                     }
-                })
+                }, replace)
             }
             Spacer(Modifier.heightIn(min = 96.dp))
         }

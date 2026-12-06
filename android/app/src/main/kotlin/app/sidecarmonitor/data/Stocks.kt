@@ -24,8 +24,17 @@ data class StMover(
 @Serializable
 data class StConcentration(val portfolio: String? = null, val symbol: String = "", val weight: Double = 0.0)
 
+/** How much of the value is cash and fixed income (percent, null when nothing is priced). */
 @Serializable
-data class StInsights(val up: List<StMover> = emptyList(), val down: List<StMover> = emptyList(), val concentration: List<StConcentration> = emptyList())
+data class StAllocation(val cashPct: Double? = null, val fixedPct: Double? = null, val cash: Double? = null, val fixed: Double? = null)
+
+/** A CD / bond maturing within 60 days (or already matured: days < 0). */
+@Serializable
+data class StMaturity(val symbol: String = "", val name: String? = null, val date: String = "", val days: Int = 0, val value: Double? = null, val note: String? = null)
+
+@Serializable
+data class StInsights(val up: List<StMover> = emptyList(), val down: List<StMover> = emptyList(), val concentration: List<StConcentration> = emptyList(),
+                      val allocation: StAllocation? = null, val maturities: List<StMaturity> = emptyList())
 
 @Serializable
 data class StPortfolioCard(
@@ -47,14 +56,27 @@ data class StHolding(
     val last: Double? = null, val prevClose: Double? = null, val change: Double? = null, val changePct: Double? = null,
     val dayChange: Double? = null, val value: Double? = null, val gain: Double? = null, val gainPct: Double? = null, val weight: Double? = null,
     val shares: Double = 0.0, val costPerShare: Double? = null, val costBasis: Double? = null, val acquired: String? = null, val note: String? = null,
-)
+    // Kinds: "stock" (quoted) or the manual ones "cash" (shares = amount), "fixed" (shares = face value, price = % of par)
+    // and "other" (price per share); manual prices are "as of" a date and don't move during the day.
+    val kind: String = "stock", val manual: Boolean = false, val name: String? = null, val price: Double? = null, val asOf: String? = null,
+    val faceValue: Double? = null, val maturity: String? = null, val rate: Double? = null, val daysToMaturity: Int? = null, val maturityNote: String? = null,
+) {
+    /** What to call it: a manual holding's name (or CUSIP / symbol when its key isn't made up). */
+    val title: String get() = when {
+        !manual -> symbol
+        kind == "cash" -> name?.takeIf { it.isNotBlank() && it != "--" } ?: "Cash"
+        symbol.startsWith("FI-") || symbol.startsWith("OT-") -> name ?: symbol
+        else -> symbol
+    }
+    val matured: Boolean get() = (daysToMaturity ?: 0) < 0
+}
 
 @Serializable
 data class StPortfolio(
     val id: String = "", val name: String = "", val asOf: String? = null, val connected: Boolean = false, val problem: String? = null,
     val market: StMarket? = null, val value: Double = 0.0, val dayChange: Double = 0.0, val dayChangePct: Double? = null,
     val cost: Double? = null, val gain: Double? = null, val gainPct: Double? = null, val sparkline: List<Double?> = emptyList(),
-    val concentration: List<StConcentration> = emptyList(), val holdings: List<StHolding> = emptyList(),
+    val concentration: List<StConcentration> = emptyList(), val holdings: List<StHolding> = emptyList(), val allocation: StAllocation? = null,
 )
 
 @Serializable
@@ -87,6 +109,7 @@ data class StReviewRow(
     val symbol: String = "", val description: String? = null, val shares: Double? = null, val costPerShare: Double? = null,
     val totalCost: Double? = null, val isCash: Boolean = false, val account: String? = null, val known: Boolean? = null,
     val include: Boolean = false, val flag: String? = null, val picture: Int = 0,
+    val kind: String = "stock", val price: Double? = null, val value: Double? = null, val maturity: String? = null, val rate: Double? = null,
 )
 
 /** One screenshot's result in a multi-picture import (`error` when it couldn't be read; the rest still count). */
@@ -102,15 +125,49 @@ data class StReview(val ok: Boolean = false, val error: String? = null, val form
                     val checked: Boolean = false, val rows: List<StReviewRow> = emptyList(), val pictures: List<StPicture>? = null,
                     @kotlinx.serialization.Transient val offline: Boolean = false)
 
-/** The home tile's numbers, from /api/summary. */
+@Serializable
+data class StTopMover(val symbol: String = "", val changePct: Double? = null)
+
+/** The home tile's numbers, from /api/summary. Privacy: percent only, no dollar amounts. */
 @Serializable
 data class StocksSummary(
-    val value: Double? = null, val dayChange: Double? = null, val dayChangePct: Double? = null, val connected: Boolean = false,
+    val dayChangePct: Double? = null, val connected: Boolean = false,
     val problem: String? = null, val portfolios: Int = 0, val priced: Int = 0, val asOf: String? = null,
+    val market: String? = null, val topMover: StTopMover? = null,
 )
 
 object StockFormat {
     private val us = java.util.Locale.US
+
+    /** How an account dollar amount shows until the eye reveals it. */
+    const val MASKED = "$•••••"
+
+    private fun arrow(v: Double): String = if (v > 0) "▲" else if (v < 0) "▼" else "–"
+
+    /** The home tile's value: "▲ 0.45%". */
+    fun tilePct(p: Double?): String = if (p == null) "--" else arrow(p) + " " + String.format(us, "%.2f%%", kotlin.math.abs(p))
+
+    /** The home tile's detail: the top mover's % and the market state. */
+    fun tileDetail(s: StocksSummary): String {
+        val mover = s.topMover?.changePct?.let { "${s.topMover.symbol} ${arrow(it)}${String.format(us, "%.1f%%", kotlin.math.abs(it))}" }
+        val market = when (s.market) { null -> null; "open" -> "Open"; "premarket" -> "Pre-market"; "postmarket" -> "After hours"; else -> "Closed" }
+        return listOfNotNull(mover, market).joinToString(" · ").ifEmpty { "Today" }
+    }
+
+    /** A kind's label. */
+    fun kindLabel(kind: String): String = when (kind) { "cash" -> "Cash"; "fixed" -> "CD/Bond"; "other" -> "Other"; else -> "Stock" }
+
+    /** "CD/Bond · 4.15% · Matures in 99 days · manual price · as of Dec 6". */
+    fun manualLine(h: StHolding): String {
+        val parts = mutableListOf(kindLabel(h.kind))
+        if (h.kind == "fixed") {
+            h.rate?.let { parts += String.format(us, "%s%%", java.math.BigDecimal(it).stripTrailingZeros().toPlainString()) }
+            h.maturityNote?.let { parts += it }
+        }
+        val asOf = h.asOf?.let { runCatching { java.time.LocalDate.parse(it).format(java.time.format.DateTimeFormatter.ofPattern("MMM d", us)) }.getOrNull() }
+        parts += "manual price" + (asOf?.let { " · as of $it" } ?: "")
+        return parts.joinToString(" · ")
+    }
 
     fun money(v: Double?): String = if (v == null) "--" else "$" + String.format(us, "%,.2f", v)
 
