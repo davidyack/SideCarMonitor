@@ -118,17 +118,35 @@
                     </Grid>
                 </Button>
 
-                <Button Grid.Column="3" Style="{StaticResource MetroTile}" Background="{StaticResource TileSky}"
-                        Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="LinkedIn" AutomationProperties.Name="LinkedIn">
-                    <Grid>
-                        <FontIcon Glyph="&#xE716;" FontSize="{StaticResource TileIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
-                        <TextBlock x:Name="LinkedInValue" Text="--" FontSize="{StaticResource TileValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
-                        <StackPanel VerticalAlignment="Bottom">
-                            <TextBlock x:Name="LinkedInDetail" Text="Not read yet" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="LinkedIn" FontSize="{StaticResource TileLabel}" />
-                        </StackPanel>
-                    </Grid>
-                </Button>
+                <!-- LinkedIn above a short Stocks tile, like the kiosk -->
+                <Grid Grid.Column="3" RowSpacing="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="2*" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Button Style="{StaticResource MetroTile}" Background="{StaticResource TileSky}"
+                            Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="LinkedIn" AutomationProperties.Name="LinkedIn">
+                        <Grid>
+                            <FontIcon Glyph="&#xE716;" FontSize="{StaticResource TileIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                            <TextBlock x:Name="LinkedInValue" Text="--" FontSize="{StaticResource TileValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                            <StackPanel VerticalAlignment="Bottom">
+                                <TextBlock x:Name="LinkedInDetail" Text="Not read yet" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="LinkedIn" FontSize="{StaticResource TileLabel}" />
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                    <Button x:Name="StocksTile" Grid.Row="1" Style="{StaticResource MetroTile}" Background="{StaticResource TileSteel}"
+                            Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="Stocks" AutomationProperties.Name="Stocks">
+                        <Grid>
+                            <FontIcon Glyph="&#xE9D2;" FontSize="{StaticResource TileSmallIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                            <TextBlock x:Name="StocksValue" Text="--" FontSize="{StaticResource TileSmallValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                            <StackPanel VerticalAlignment="Bottom" Orientation="Horizontal" Spacing="10">
+                                <TextBlock Text="Stocks" FontSize="{StaticResource TileLabel}" />
+                                <TextBlock x:Name="StocksDetail" Text="Not set up" FontSize="{StaticResource TileCaption}" Opacity="0.9" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                </Grid>
 
                 <!-- Workstream (CoWorkStream on the kiosk PC) above a shorter X tile, like the kiosk -->
                 <Grid Grid.Column="4" RowSpacing="12">

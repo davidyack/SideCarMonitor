@@ -196,7 +196,7 @@ public sealed partial class MainWindow : Window
             }
         });
         _pages.Clear();
-        _desk = new Desk(_client, _player, DispatcherQueue, () => Content.XamlRoot, Say, Show);
+        _desk = new Desk(_client, _player, DispatcherQueue, () => Content.XamlRoot, Say, Show) { WindowId = AppWindow.Id };
         _desk.TileShortcut = n => { if (n >= 0 && n <= 9 && n < RailTiles.Length) Show(RailTiles[n].Page); };
         _notes?.Dispose();
         try { _notes = new NoteSync(_client); _desk.Notes = _notes; }
@@ -256,6 +256,7 @@ public sealed partial class MainWindow : Window
             "X" => new XPage(_desk),
             "Ideas" => new IdeasPage(_desk),
             "Workstream" => new WorkStreamPage(_desk),
+            "Stocks" => new StocksPage(_desk),
             "Notes" => new NotesPage(_desk),
             "Calendar" => new CalendarPage(_desk),
             "House" => new HousePage(_desk),
@@ -474,6 +475,7 @@ public sealed partial class MainWindow : Window
         if (_summary?["linkedin"] is { } li) { LinkedInValue.Text = Int(li, "signal").ToString(); LinkedInDetail.Text = Author(Str(li, "newest")) ?? "Signal"; }
         if (_summary?["x"] is { } x) { XValue.Text = Int(x, "signal").ToString(); XDetail.Text = Author(Str(x, "newest")) ?? "Signal"; }
         DrawWorkStreamTile();
+        DrawStocksTile();
 
         if (_status is not null)
         {

@@ -34,6 +34,7 @@ public sealed partial class MainWindow
         new("Mail", "Mail", "", "TileCobalt"),
         // Last, so the Ctrl+1..9 shortcuts people already use don't move.
         new("Workstream", "Workstream", "", "TileCrimson"),
+        new("Stocks", "Stocks", "\uE9D2", "TileEmerald"),
     ];
 
     private readonly List<(RailTile Tile, Border Frame)> _railButtons = [];

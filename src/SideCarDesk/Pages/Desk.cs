@@ -22,6 +22,9 @@ public sealed class Desk(KioskClient client, AudioPlayer player, DispatcherQueue
     /// <summary>Opens another page by its tile name ("To-do", "Mail", ...), or "" for home, "Chat" for the chat.</summary>
     public void Open(string page) => open(page);
 
+    /// <summary>The window, for file pickers.</summary>
+    public Microsoft.UI.WindowId WindowId { get; init; }
+
     /// <summary>The window's Ctrl+0..9 tile shortcut (0 = Home), for pages whose WebView2 keeps those keys from the window.</summary>
     public Action<int>? TileShortcut { get; set; }
 
