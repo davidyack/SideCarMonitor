@@ -36,6 +36,33 @@ public partial class App : Application
             return;
         }
 
+        // One-time Notion import: "--import-notion <zip> [--dry-run] [--out <report.txt>] [--target <notesFolder>]" puts a
+        // Notion "Markdown & CSV" export under the private folder Notion in the notes folder (default notes.folder),
+        // writes a report (to --out, else stdout and %TEMP%\notion-import-report.txt) and exits.
+        var argv = Environment.GetCommandLineArgs();
+        if (argv.Contains("--import-notion", StringComparer.OrdinalIgnoreCase))
+        {
+            string? Arg(string name) => argv.SkipWhile(a => !a.Equals(name, StringComparison.OrdinalIgnoreCase)).Skip(1).FirstOrDefault();
+            _ = Task.Run(() =>
+            {
+                var outPath = Arg("--out");
+                string report;
+                var ok = false;
+                try
+                {
+                    var zip = Arg("--import-notion") ?? throw new ArgumentException("Usage: --import-notion <zip> [--dry-run] [--out <report.txt>] [--target <notesFolder>]");
+                    if (!File.Exists(zip)) throw new FileNotFoundException($"No such file: {zip}");
+                    var target = Arg("--target") ?? AppSettings.Load().Settings.Notes.Folder;
+                    (report, ok) = Services.NotionImporter.Run(zip, target, argv.Contains("--dry-run", StringComparer.OrdinalIgnoreCase));
+                }
+                catch (Exception ex) { report = $"Notion import failed: {ex.GetType().Name}: {ex.Message}"; }
+                try { Console.Out.Write(report); Console.Out.Flush(); } catch { }
+                File.WriteAllText(outPath ?? Path.Combine(Path.GetTempPath(), "notion-import-report.txt"), report);
+                Environment.Exit(ok ? 0 : 1);
+            });
+            return;
+        }
+
         // LinkedIn setup: "--linkedin-login" opens the dedicated Chrome profile for you to sign in once;
         // "--linkedin-test <out.json>" reads the feed once and writes what it found (for checking the reader).
         // "--linkedin-post-test <url> <out.json>" reads one post and its comments (page summary in linkedin-post-diag.*).

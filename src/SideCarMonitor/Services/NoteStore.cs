@@ -378,6 +378,7 @@ public sealed class NoteStore
             var f = System.IO.Path.Combine(Abs(folder, mustExist: true, notRoot: true), FolderMeta);
             if (value)
             {
+                if (File.Exists(f)) File.SetAttributes(f, FileAttributes.Normal); // a hidden file can't be overwritten
                 File.WriteAllText(f, "{ \"private\": true }\n");
                 File.SetAttributes(f, File.GetAttributes(f) | FileAttributes.Hidden);
             }
