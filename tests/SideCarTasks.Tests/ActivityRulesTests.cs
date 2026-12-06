@@ -58,6 +58,8 @@ public class ActivityRulesTests
         Assert.False(ActivityRules.Worth(new F("sidecar", "SideCar: turn on porch light", false, Day)));
         Assert.False(ActivityRules.Worth(new F("house", "Good night", false, Night)));
         Assert.True(ActivityRules.Worth(new F("weather", "Strong gusts", true, Day)));
+        Assert.True(ActivityRules.Worth(new F("workstream", "Decision: renew Contoso", true, Day)));
+        Assert.False(ActivityRules.Worth(new F("workstream", "Prepared: QBR context", false, Day)));
     }
 }
 

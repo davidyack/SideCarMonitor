@@ -8,6 +8,16 @@
     "uiScale": 2.5
   },
   "motionPollSeconds": 1.0,
+  "coWorkStream": {
+    // CoWorkStream Personal on this PC (run `coworkstream`, finish its first-run wizard in a browser once).
+    "enabled": true,
+    "url": "http://127.0.0.1:7100/",
+    "tokenPath": null,             // null = %USERPROFILE%\.coworkstream\token
+    "popup": true,
+    "speak": true,
+    "quietFrom": 22,
+    "quietUntil": 7
+  },
   "maxEvents": 200,
   "assistant": {
     // Voice assistant (mic button, lower right). Uses your Entra sign-in (Azure CLI login).
