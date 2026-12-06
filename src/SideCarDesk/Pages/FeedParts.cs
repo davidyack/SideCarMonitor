@@ -99,6 +99,8 @@ internal static class FeedParts
     /// </summary>
     public sealed class Hero
     {
+        /// <summary>Draws a post the same way as the page's list (for View's post details).</summary>
+        public Func<JsonNode?, Border>? Card { get; set; }
         private bool _wasUpdating;
         private DateTime _doneUntil;
 
@@ -111,6 +113,7 @@ internal static class FeedParts
             var result = LastResultText(lastResult);
             var status = Str(p, "status") ?? "";
             var ready = status == "ready" && !Flag(p, "cleared");
+            var readable = Flag(p, "text") && !Flag(p, "cleared");
             var preparing = status == "preparing";
             var candidates = Int(p, "candidates");
             var hasNews = Flag(p, "hasNews");
@@ -167,6 +170,7 @@ internal static class FeedParts
                         if (r.Ok && r.Error is null) desk.Say(Str(r.Body, "reply") is { Length: > 0 } reply ? reply : "Tagged: saved as a to-do.");
                     }));
             }
+            Task View() => ReadBriefingAsync(desk, feed, name, p, Card, reload);
             async Task Make()
             {
                 if ((await desk.Send(api, null, "Make my briefing", "Making your briefing; it takes a minute or two.")).Accepted) await reload();
@@ -185,7 +189,8 @@ internal static class FeedParts
                 }
                 else if (ready)
                 {
-                    right.Children.Add(Stretch(Fluent.Primary(desk.Player.Key == key ? "Play / pause" : "Play briefing", Play, "", 52)));
+                    right.Children.Add(Stretch(Fluent.Primary(desk.Player.Key == key ? "Play / pause" : "Play", Play, "\uE768", 52)));
+                    right.Children.Add(Stretch(Fluent.Secondary("View", View, "\uE8A5")));
                     var saved = desk.Player.SavedPosition(key);
                     right.Children.Add(Centered(Fluent.Small($"{Clock(Dbl(p, "seconds"))} · covers {Int(p, "posts")} posts" + (saved > 0 ? $" · left off at {Clock(saved)}" : ""), Fluent.Text2)));
                     var more = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
@@ -201,8 +206,9 @@ internal static class FeedParts
                 }
                 else if (candidates > 0)
                 {
-                    right.Children.Add(Stretch(Fluent.Primary("Make my briefing", Make, "", 52)));
-                    right.Children.Add(Centered(Fluent.Small($"{candidates} new posts · about a minute to make", Fluent.Text2)));
+                    right.Children.Add(Stretch(Fluent.Primary("Make my briefing", Make, "\uE768", 52)));
+                    right.Children.Add(Stretch(Fluent.Secondary("View", View, "\uE8A5")));
+                    right.Children.Add(Centered(Fluent.Small($"{candidates} new posts · about a minute to make" + (readable ? " · View reads it now" : ""), Fluent.Text2)));
                 }
                 else
                 {
@@ -257,6 +263,103 @@ internal static class FeedParts
     }
 
     /// <summary>LinkedIn's digest lines ("- Name (Org): what they said") as topics, best first.</summary>
+    /// <summary>
+    /// View: the briefing to read instead of hear. Writes the text first when there's no current one (no audio, about
+    /// a minute). Paragraphs with numbered post buttons where they refer to posts; a click shows that post's card and
+    /// Tag on the right. Done marks the briefing's posts read, like Mark as heard.
+    /// </summary>
+    public static async Task ReadBriefingAsync(Desk desk, string feed, string name, JsonNode? podcast, Func<JsonNode?, Border>? card, Func<Task> reload)
+    {
+        var api = $"/api/{feed}/podcast";
+        var grid = new Grid { ColumnSpacing = 24, MinHeight = 480, MinWidth = 900 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+        var text = new StackPanel { Spacing = 16 };
+        var side = new StackPanel { Spacing = 12 };
+        side.Children.Add(Fluent.Small("Click a numbered post in the text to see it here.", Fluent.Text2));
+        grid.Children.Add(new ScrollViewer { Content = text, MaxHeight = 900, Padding = new Thickness(0, 0, 12, 0) });
+        var sideScroll = new ScrollViewer { Content = side, MaxHeight = 900 };
+        Grid.SetColumn(sideScroll, 1);
+        grid.Children.Add(sideScroll);
+
+        async Task FillAsync()
+        {
+            var current = Flag(podcast, "text") && !Flag(podcast, "cleared") && !Flag(podcast, "hasNews");
+            JsonNode? t = null;
+            try
+            {
+                if (!current)
+                {
+                    text.Children.Add(Stack(10, new ProgressRing { IsActive = true, Width = 32, Height = 32, Foreground = Fluent.Accent, HorizontalAlignment = HorizontalAlignment.Left },
+                        Fluent.Small("Writing your briefing… (about a minute, no audio)", Fluent.Text2)));
+                    await desk.Client.SendLiveAsync(HttpMethod.Post, $"{api}/text", () => new StringContent("{}", System.Text.Encoding.UTF8, "application/json"));
+                    for (var n = 0; n < 90 && t is null; n++)
+                    {
+                        await Task.Delay(2000);
+                        var got = await desk.Client.SendLiveAsync(HttpMethod.Get, $"{api}/text");
+                        if (got.Status < 400 && Flag(got.Body, "available") && !Flag(got.Body, "cleared") && !Flag(got.Body, "hasNews")) t = got.Body;
+                    }
+                }
+                else t = (await desk.Client.SendLiveAsync(HttpMethod.Get, $"{api}/text")).Body;
+            }
+            catch (Services.KioskOfflineException) { }
+            text.Children.Clear();
+            if (t is null || !Flag(t, "available")) { text.Children.Add(Fluent.Small("The briefing isn't ready (or the kiosk is out of reach). Try View again in a minute.", Fluent.Text2)); return; }
+            var posts = t["posts"] as JsonObject;
+            var numbers = new Dictionary<string, int>();
+            foreach (var para in Arr(t, "paragraphs"))
+            {
+                var rich = new RichTextBlock { FontSize = 17, LineHeight = 27, TextWrapping = TextWrapping.Wrap, Foreground = Fluent.Text };
+                var block = new Microsoft.UI.Xaml.Documents.Paragraph();
+                foreach (var part in para?.AsArray() ?? [])
+                {
+                    if (Str(part, "t") is { } run) block.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = run });
+                    else if (Str(part, "p") is { } id)
+                    {
+                        if (!numbers.ContainsKey(id)) numbers[id] = numbers.Count + 1;
+                        var number = numbers[id];
+                        var b = new Button
+                        {
+                            Content = new TextBlock { Text = "\U0001F4C4" + number, FontSize = 13 }, Padding = new Thickness(6, 0, 6, 0), Margin = new Thickness(3, 0, 3, -5),
+                            MinHeight = 0, Height = 24, CornerRadius = new CornerRadius(6), Background = Fluent.AccentSoft,
+                        };
+                        ToolTipService.SetToolTip(b, $"Post {number}");
+                        b.Click += (_, _) =>
+                        {
+                            side.Children.Clear();
+                            side.Children.Add(Fluent.Eyebrow($"Post {number}"));
+                            var post = posts?[id];
+                            side.Children.Add(post is not null && card is not null ? card(post) : Fluent.Small("That post isn't here any more.", Fluent.Text2));
+                            var result = Fluent.Small("", Fluent.Text2);
+                            Button? tag = null;
+                            tag = Fluent.Secondary("Tag", async () =>
+                            {
+                                tag!.IsEnabled = false;
+                                result.Text = "Saving a follow-up to-do…";
+                                var r = await desk.Send($"{api}/tag-post", new JsonObject { ["id"] = id, ["text"] = "" }, "Tag");
+                                result.Text = r.Ok && r.Error is null ? Str(r.Body, "reply") ?? "Saved a follow-up to-do." : r.Error ?? "Saved; it'll be sent when the kiosk is back.";
+                            }, "");
+                            side.Children.Add(tag);
+                            side.Children.Add(result);
+                        };
+                        block.Inlines.Add(new Microsoft.UI.Xaml.Documents.InlineUIContainer { Child = b });
+                    }
+                }
+                rich.Blocks.Add(block);
+                text.Children.Add(rich);
+            }
+        }
+
+        _ = FillAsync();
+        if (await desk.DialogAsync($"{name} briefing", grid, "Done · I've read it"))
+        {
+            if (desk.Player.Key == PodcastKey(feed, podcast)) desk.Player.Stop();
+            var r = await desk.Send($"{api}/clear", null, "Mark as heard");
+            if (r.Ok && r.Error is null) desk.Say($"Cleared {Int(r.Body, "cleared")} posts from the feed.");
+        }
+        await reload();
+    }
+
     public static List<(string Title, string Who)> DigestTopics(string? digest, int max = 3) =>
         (digest ?? "").Split('\n').Select(l => l.Trim().TrimStart('-', '•').Trim()).Where(l => l.Length > 0).Take(max).Select(l =>
         {

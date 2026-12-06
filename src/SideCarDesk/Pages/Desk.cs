@@ -45,6 +45,19 @@ public sealed class Desk(KioskClient client, AudioPlayer player, DispatcherQueue
         return await d.ShowAsync() == ContentDialogResult.Primary;
     }
 
+    /// <summary>A large dialog with any content, a main button (true when it's pressed) and Close.</summary>
+    public async Task<bool> DialogAsync(string title, UIElement content, string primary, double width = 1200)
+    {
+        var d = new ContentDialog
+        {
+            Title = title, Content = content, PrimaryButtonText = primary, CloseButtonText = "Close",
+            DefaultButton = ContentDialogButton.Close, XamlRoot = root(),
+        };
+        d.Resources["ContentDialogMaxWidth"] = width;
+        d.Resources["ContentDialogMaxHeight"] = 1400.0;
+        return await d.ShowAsync() == ContentDialogResult.Primary;
+    }
+
     /// <summary>Asks for a line (or several) of text. Null when cancelled.</summary>
     public async Task<string?> AskTextAsync(string title, string placeholder, string initial = "", bool multiline = false, string ok = "OK")
     {

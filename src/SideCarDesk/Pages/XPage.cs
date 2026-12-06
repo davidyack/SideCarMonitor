@@ -31,6 +31,7 @@ public sealed class XPage : DeskPage
         _ideas = new IdeasList(desk, "x");
         _poll = new FeedParts.Poller(desk, LoadAsync);
         _now = new FeedParts.NowDiscussing(desk, "x", PostCard, () => _scroll.ChangeView(null, 0, null));
+        _top.Card = PostCard; // View shows posts the same way
     }
 
     public override string Title => "X";

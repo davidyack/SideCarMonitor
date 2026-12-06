@@ -31,6 +31,7 @@ public sealed class LinkedInPage : DeskPage
         _ideas = new IdeasList(desk, "linkedin");
         _poll = new FeedParts.Poller(desk, LoadAsync);
         _now = new FeedParts.NowDiscussing(desk, "linkedin", PostCard, () => _scroll.ChangeView(null, 0, null));
+        _top.Card = PostCard; // View shows posts the same way
     }
 
     public override string Title => "LinkedIn";
