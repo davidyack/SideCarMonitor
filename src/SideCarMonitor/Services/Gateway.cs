@@ -22,7 +22,7 @@ namespace SideCarMonitor.Services;
 /// - The agent stays sandboxed: the phone talks to the kiosk, and the kiosk talks to the agent.
 /// - Azure credentials stay on the kiosk: speech-to-text and text-to-speech happen here.
 /// </summary>
-public sealed class Gateway : IAsyncDisposable
+public sealed partial class Gateway : IAsyncDisposable
 {
     private const string CertSubject = "CN=SideCar Kiosk Gateway";
 
@@ -841,6 +841,7 @@ public sealed class Gateway : IAsyncDisposable
         MapNotes(app);
         MapShare(app);
         MapChats(app);
+        MapWorkStream(app);
         // What the phone's home tiles show: unread signal and the newest one per feed, and the house at a glance.
         app.MapGet("/api/summary", async () =>
         {
@@ -867,6 +868,7 @@ public sealed class Gateway : IAsyncDisposable
                 linkedin = LinkedIn is { } li ? new { signal = li.Signal.Count(), newest = li.Signal.FirstOrDefault() is { } q ? Snip(q.Author, q.Text) : null } : null,
                 house,
                 weatherNext = WeatherNext?.Invoke(),
+                workstream = WorkStreamSummary(),
             });
         });
         // A chat message the phone queued while it couldn't reach the kiosk: one user turn, the reply returned.
