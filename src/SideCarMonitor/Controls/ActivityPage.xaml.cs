@@ -102,6 +102,8 @@ public sealed partial class ActivityPage : UserControl
     {
         if (_watched.Add(ev)) ev.PropertyChanged += (_, e) =>
         {
+            // The labels and the written description arrive after the picture: refresh the open detail.
+            if (e.PropertyName is nameof(MotionEvent.Description) or nameof(MotionEvent.VerdictText) && _selected == ev) ShowDetailText(ev);
             if (e.PropertyName != nameof(MotionEvent.Worth) || _all?.Contains(ev) != true) return;
             if (Matches(ev) != _shown.Contains(ev)) Rebuild(); else UpdateSubtitle();
         };
@@ -159,6 +161,13 @@ public sealed partial class ActivityPage : UserControl
         if (_selected is { IsCamera: true, CameraIndex: >= 0 } ev) WatchLiveRequested?.Invoke(ev.CameraIndex);
     }
 
+    private void ShowDetailText(MotionEvent ev)
+    {
+        DetailAi.Text = ev.IsCamera ? (ev.VerdictText.Length > 0 ? $"AI: {ev.VerdictText}" : "") : (ev.Alert ? "Worth a look" : "");
+        DetailDescription.Text = ev.Description;
+        DetailDescription.Visibility = ev.HasDescription ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void FeedList_ItemClick(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is not MotionEvent ev) return;
@@ -169,7 +178,7 @@ public sealed partial class ActivityPage : UserControl
         DetailWhen.Text = ev.IsCamera
             ? $"{ev.Start:dddd h:mm:ss tt} \u00B7 lasted {ev.DurationText}"
             : $"{ev.Start:dddd h:mm:ss tt}" + (ev.Detail.Length > 0 ? $" \u00B7 {ev.Detail}" : "");
-        DetailAi.Text = ev.IsCamera ? (ev.VerdictText.Length > 0 ? $"AI: {ev.VerdictText}" : "") : (ev.Alert ? "Worth a look" : "");
+        ShowDetailText(ev);
         WatchLiveButton.Visibility = ev.IsCamera && ev.CameraIndex >= 0 ? Visibility.Visible : Visibility.Collapsed;
 
         DetailPictures.Children.Clear();

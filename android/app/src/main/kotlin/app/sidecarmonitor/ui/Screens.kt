@@ -339,8 +339,10 @@ fun ActivityScreen(state: UiState, snapshot: suspend (Int) -> ByteArray?, eventS
     var filter by remember { mutableStateOf("all") }
     // Tapping an event opens its details; Back returns to the list.
     var selected by remember { mutableStateOf<app.sidecarmonitor.data.ActivityItem?>(null) }
+    // The opened event as the kiosk last sent it (its label and description can arrive after it was tapped).
+    val fresh = selected?.let { s -> state.status?.activity?.firstOrNull { s.id.isNotBlank() && it.id == s.id } ?: s }
     val twoPane = isTwoPane()
-    if (!twoPane) selected?.let { a ->
+    if (!twoPane) fresh?.let { a ->
         androidx.activity.compose.BackHandler { selected = null }
         ActivityDetail(state, a, snapshot, eventSnapshot) { selected = null }
         return
@@ -351,7 +353,7 @@ fun ActivityScreen(state: UiState, snapshot: suspend (Int) -> ByteArray?, eventS
             ActivityList(state, eventSnapshot, onClear, onBack, history, { history = it }, filter, { filter = it }, selected?.id) { selected = it }
         }
         Box(Modifier.weight(1f).fillMaxHeight().background(SideCarColors.Panel)) {
-            val a = selected
+            val a = fresh
             if (a != null) ActivityDetail(state, a, snapshot, eventSnapshot) { selected = null }
             else Text("Tap an event to see it here.", Modifier.padding(24.dp), color = SideCarColors.Muted)
         }
@@ -402,6 +404,7 @@ private fun ActivityList(state: UiState, eventSnapshot: suspend (String, Int) ->
                         Text("${a.kind} \u00B7 ${a.camera}", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                         Text("${eventTime(a.start)} \u00B7 ${a.duration}", color = Color.White.copy(alpha = 0.75f), fontSize = 14.sp)
                         if (a.ai.isNotBlank()) Text(a.ai, color = Color(0xFF6CB4FF), fontSize = 14.sp)
+                        if (!a.description.isNullOrBlank()) Text(a.description, color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     }
                     a.snapshots.lastOrNull()?.let { n ->
                         EventPicture(a.id, n, eventSnapshot, Modifier.width(96.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(4.dp)), ContentScale.Crop)
@@ -454,6 +457,7 @@ private fun ActivityDetail(state: UiState, a: app.sidecarmonitor.data.ActivityIt
             if (a.source == "camera" && a.snapshots.isEmpty()) item { Text("No picture was saved for this event", color = SideCarColors.Muted, fontSize = 13.sp) }
             if (a.source == "weather") { if (a.detail.isNotBlank()) item { DetailRow("Details", a.detail) } }
             else if (a.ai.isNotBlank()) item { DetailRow("AI says", a.ai) }
+            if (a.source == "camera" && !a.description.isNullOrBlank()) item { DetailRow("In the picture", a.description) }
             item { DetailRow(if (a.source == "camera") "Camera saw" else "What", a.kind) }
             item { DetailRow(if (a.source == "camera") "Camera" else "Where", a.camera) }
             item { DetailRow("Started", eventTime(a.start)) }

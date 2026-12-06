@@ -86,10 +86,12 @@ public sealed class Alerts
             if (!Flag(a, "alert") || Flag(a, "cleared") || When(a, "start") is not { } at) continue;
             var weather = Str(a, "source") == "weather";
             if (now - at > (weather ? TimeSpan.FromHours(3) : TimeSpan.FromMinutes(10))) continue;
-            Show($"act:{Str(a, "id")}", new AppNotificationBuilder()
+            var note = new AppNotificationBuilder()
                 .AddArgument("page", weather ? "Weather" : "Activity")
                 .AddText(weather ? $"Weather: {Str(a, "kind")}" : $"{Str(a, "attention") ?? "Look now"}: {Str(a, "kind")} at {Str(a, "camera")}")
-                .AddText(Str(a, "detail") is { Length: > 0 } d ? d : Str(a, "ai") ?? $"{at:h:mm tt}"));
+                .AddText(Str(a, "detail") is { Length: > 0 } d ? d : Str(a, "ai") ?? $"{at:h:mm tt}");
+            if (Str(a, "description") is { Length: > 0 } seen) note.AddText(seen); // in words, when it's already written
+            Show($"act:{Str(a, "id")}", note);
         }
 
         // Forget what's old.

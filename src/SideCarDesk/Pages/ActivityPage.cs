@@ -144,6 +144,8 @@ public sealed class ActivityPage(Desk desk) : DeskPage(desk)
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.Children.Add(new Border { Background = Res(Flag(e, "alert") ? "AlertBrush" : SourceColor(Str(e, "source"))) });
         var line = Line(TitleOf(e), detail, Flag(e, "alert") ? "AlertBrush" : null);
+        if (Str(e, "description") is { Length: > 0 } seen) // what's in the picture, in words
+            line.Children.Add(new TextBlock { Text = seen, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 13, Foreground = Res("MutedText") });
         Grid.SetColumn(line, 1);
         grid.Children.Add(line);
         var b = new Button
@@ -188,6 +190,7 @@ public sealed class ActivityPage(Desk desk) : DeskPage(desk)
         if (Str(e, "attention") is { Length: > 0 } attention)
             _detail.Children.Add(new TextBlock { Text = attention, FontWeight = FontWeights.SemiBold, Foreground = Res(Flag(e, "alert") ? "AlertBrush" : "WarnBrush"), FontSize = 16 });
         if (Str(e, "ai") is { Length: > 0 } ai) _detail.Children.Add(new TextBlock { Text = ai, Foreground = Res("AccentText"), TextWrapping = TextWrapping.Wrap, FontSize = 15, IsTextSelectionEnabled = true });
+        if (Str(e, "description") is { Length: > 0 } seen) _detail.Children.Add(Body(seen));
         if (Str(e, "detail") is { Length: > 0 } more && more != Str(e, "ai")) _detail.Children.Add(Body(more));
 
         var shots = Arr(e, "snapshots").Select(n => n is JsonValue v && v.TryGetValue<int>(out var i) ? i : -1).Where(i => i >= 0).ToList();

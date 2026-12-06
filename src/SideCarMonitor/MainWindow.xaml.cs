@@ -308,12 +308,31 @@ public sealed partial class MainWindow : Window
                 SaveEvents();
                 if (_popupEvent == ev) FillEventPopup(ev);
             }
+            await DescribeEventPictureAsync(ev, n, jpeg);
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[events] picture failed for {ev.Id}: {ex.Message}");
             try { File.AppendAllText(Path.Combine(EventStore.Directory, "judge.log"), $"{DateTime.Now:s} {ev.Id}: {ex.Message}\n"); } catch { }
         }
+    }
+
+    private EventDescriber? _describer;
+
+    /// <summary>
+    /// Adds a written description of picture n (after the labels, so they show first). Skipped when the decision model
+    /// found nothing and the hub saw no person, vehicle or animal, or when a later picture of the event is already in.
+    /// </summary>
+    private async Task DescribeEventPictureAsync(MotionEvent ev, int n, byte[] jpeg)
+    {
+        if (_describer is null || !_settings.Assistant.DescribeMotion) return;
+        if (ev.Snapshots.Count > 0 && ev.Snapshots[^1] > n) return; // the newer picture gets described instead
+        if (!EventDescriber.ShouldDescribe(ev.Verdict, ev.Kinds)) return;
+        var watches = CameraWatches(ev);
+        var text = await _describer.DescribeAsync(jpeg, ev.CameraName, watches, EventDescriber.BriefOnly(ev.Verdict, ev.Kinds, watches));
+        if (!ev.SetDescription(text, n)) return; // back on the UI thread
+        SaveEvents();
+        if (_popupEvent == ev) FillEventPopup(ev);
     }
 
     private DateTime _lastPrune = DateTime.Now;
@@ -442,7 +461,7 @@ public sealed partial class MainWindow : Window
     {
         EventPopupTitle.Text = $"{ev.Label} \u00B7 {ev.CameraName}";
         EventPopupWhen.Text = ev.Start.ToString("dddd h:mm:ss tt");
-        EventPopupAi.Text = ev.Verdict is { } v ? $"AI: {v.Summary}" : "Analyzing\u2026";
+        EventPopupAi.Text = (ev.Verdict is { } v ? $"AI: {v.Summary}" : "Analyzing…") + (ev.HasDescription ? $"\n{ev.Description}" : "");
         if (ev.Snapshots.Count > 0 && EventStore.SnapshotPath(ev.Id, ev.Snapshots[^1]) is { } path)
             EventPopupImage.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(path)) { DecodePixelWidth = 1400 };
     }
@@ -985,7 +1004,7 @@ public sealed partial class MainWindow : Window
         var activity = new
         {
             cameraEvents = feed.Count(e => e.IsCamera),
-            worthALook = feed.Where(e => e.Alert).Take(10).Select(e => $"{e.Start:h:mm tt} {e.Label} at {e.CameraName}: {e.VerdictText}"),
+            worthALook = feed.Where(e => e.Alert).Take(10).Select(e => $"{e.Start:h:mm tt} {e.Label} at {e.CameraName}: {e.VerdictText}" + (e.HasDescription ? $" ({e.Description})" : "")),
             doorsAndLocks = feed.Where(e => e.Source == "door").Take(10).Select(e => $"{e.Start:h:mm tt} {e.Label}: {e.CameraName} {e.Detail}"),
             weatherAlerts = feed.Where(e => e.Source == "weather").Take(8).Select(e => $"{e.Start:h:mm tt} {e.Label}: {e.Detail}"),
             sidecarSafeguards = feed.Where(e => e.Source is "system" or "sidecar" && (e.Alert || e.Label.StartsWith("Stopped") || e.Label.Contains("blocked"))).Take(8).Select(e => $"{e.Start:h:mm tt} {e.Label} {e.Detail}"),
@@ -1424,6 +1443,7 @@ public sealed partial class MainWindow : Window
         _judge = EventJudge.Create(a, credential);
         _webSearch = WebSearch.Create(a, credential);
         _vision = Vision.Create(a, credential);
+        _describer = _vision is null ? null : new EventDescriber(_vision);
         _contextDev = ContextDevMcp.Create(a.ContextDevMcp);
         if (_contextDev is not null) _contextDev.Enabled = a.ContextDev;
         if (_judge is not null) _judge.Interests = a.Interests;
@@ -2097,6 +2117,7 @@ public sealed partial class MainWindow : Window
             id = e.Id, camera = e.CameraName, kind = e.Label, start = e.Start, active = e.IsActive, duration = e.DurationText,
             ai = e.VerdictText, attention = e.Verdict?.AttentionLabel ?? (e.Alert ? (e.Source == "weather" ? "Weather alert" : "Look now") : ""),
             alert = e.Alert, worth = e.Worth, source = e.Source, cleared = e.Cleared, detail = e.Detail,
+            description = e.HasDescription ? e.Description : null,
             snapshots = e.Snapshots.ToArray(),
         }),
     };

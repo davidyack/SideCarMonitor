@@ -28,14 +28,20 @@ public sealed class Vision(Uri projectEndpoint, string model, TokenCredential cr
     /// <summary>Describes a JPEG/PNG and answers <paramref name="question"/> (or gives a general description).</summary>
     public async Task<string> LookAsync(byte[] image, string mime, string? question, CancellationToken ct = default)
     {
-        if (_token.ExpiresOn < DateTimeOffset.UtcNow.AddMinutes(5))
-            _token = await credential.GetTokenAsync(new TokenRequestContext(Scopes), ct);
         var ask = string.IsNullOrWhiteSpace(question)
             ? "Describe this image for someone who can't see it: what it is, the important details, and any readable text " +
               "(quote it). If it's a document, receipt, ticket, invite or screenshot, pull out the key facts (names, dates, " +
               "times, amounts, places, codes). Be concise."
             : $"Answer this about the image, concisely and only from what you can see (say if you can't tell): {question}\n" +
               "Then add one line listing any readable text that matters.";
+        return await PromptAsync(image, mime, ask, ct);
+    }
+
+    /// <summary>Sends the picture with exactly <paramref name="ask"/> (e.g. the camera event describer's prompt) and returns the reply.</summary>
+    public async Task<string> PromptAsync(byte[] image, string mime, string ask, CancellationToken ct = default)
+    {
+        if (_token.ExpiresOn < DateTimeOffset.UtcNow.AddMinutes(5))
+            _token = await credential.GetTokenAsync(new TokenRequestContext(Scopes), ct);
         var body = new JsonObject
         {
             ["model"] = model,

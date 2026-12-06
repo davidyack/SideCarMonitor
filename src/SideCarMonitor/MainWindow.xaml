@@ -134,6 +134,8 @@
                                             </TextBlock>
                                             <TextBlock Text="{x:Bind VerdictText, Mode=OneWay}" FontSize="{StaticResource FontCaption}"
                                                        Foreground="{StaticResource AccentText}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{x:Bind Description, Mode=OneWay}" Visibility="{x:Bind HasDescription, Mode=OneWay}"
+                                                       FontSize="{StaticResource FontCaption}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
                                     </Grid>
                                 </DataTemplate>

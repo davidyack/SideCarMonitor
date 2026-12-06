@@ -89,6 +89,8 @@
                                         </TextBlock>
                                         <TextBlock Text="{x:Bind VerdictText, Mode=OneWay}" FontSize="{StaticResource FontCaption}"
                                                    Foreground="{StaticResource AccentText}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{x:Bind Description, Mode=OneWay}" Visibility="{x:Bind HasDescription, Mode=OneWay}"
+                                                   FontSize="{StaticResource FontCaption}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                     <Image Grid.Column="2" Source="{x:Bind Thumbnail, Mode=OneWay}" Visibility="{x:Bind HasThumbnail, Mode=OneWay}"
                                            Stretch="UniformToFill" Height="{StaticResource ActivityThumbHeight}" Width="{StaticResource ActivityThumbWidth}" />
@@ -111,6 +113,7 @@
                             <TextBlock x:Name="DetailTitle" FontSize="{StaticResource FontTitle}" FontWeight="SemiBold" TextWrapping="Wrap" />
                             <TextBlock x:Name="DetailWhen" FontSize="{StaticResource FontBody}" Foreground="{StaticResource MutedText}" TextWrapping="Wrap" />
                             <TextBlock x:Name="DetailAi" FontSize="{StaticResource FontBody}" Foreground="{StaticResource AccentText}" TextWrapping="Wrap" />
+                            <TextBlock x:Name="DetailDescription" FontSize="{StaticResource FontBody}" TextWrapping="Wrap" Visibility="Collapsed" />
                             <StackPanel x:Name="DetailPictures" Spacing="{StaticResource SmallGap}" />
                             <Button x:Name="WatchLiveButton" Click="WatchLive_Click" HorizontalAlignment="Left" FontSize="{StaticResource FontBody}"
                                     Height="{StaticResource TouchTarget}" Padding="{StaticResource PanelPadding}"

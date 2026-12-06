@@ -83,6 +83,9 @@ public sealed class AssistantSettings
     /// <summary>Whether the idea radar's maturing pass may use research tools (web_search, later Context.dev) to check ideas.</summary>
     public bool IdeaResearch { get; set; } = true;
 
+    /// <summary>Whether camera event pictures get a written description (Vision, one sentence per person, animal or vehicle).</summary>
+    public bool DescribeMotion { get; set; } = true;
+
     /// <summary>Seconds of silence after you stop talking before listening ends (pauses shorter than this are kept).</summary>
     public double EndSilenceSeconds { get; set; } = 2.5;
 
