@@ -517,6 +517,7 @@ class SideCarClient(private val pairing: Pairing) {
         path.startsWith("/api/linkedin") -> "LinkedIn action"
         path.startsWith("/api/x") -> "X action"
         path.startsWith("/api/ideas") -> "Idea action"
+        path.startsWith("/api/mail/todo") -> "To-do from mail"
         path.startsWith("/api/mail") -> "Mail action"
         path.startsWith("/api/calendar") -> "Calendar change"
         path.startsWith("/api/brief") -> "Brief"
@@ -587,6 +588,18 @@ class SideCarClient(private val pairing: Pairing) {
     suspend fun mailStop() = postJson("/api/mail/stop", buildJsonObject { })
     suspend fun mailRun() = postJson("/api/mail/run", buildJsonObject { })
     suspend fun mailCombine() = postJson("/api/mail/combine", buildJsonObject { })
+    /**
+     * A digest line's To-do: a to-do (on today) for the messages the line covers. Through the outbox, so offline it's
+     * kept and sent later: Sent carries {"ok", "id", "title"}, Refused the kiosk's reason.
+     */
+    suspend fun mailTodo(digest: String, items: List<String>, text: String): Outbox.Result {
+        val body = buildJsonObject {
+            put("digest", digest)
+            put("items", kotlinx.serialization.json.JsonArray(items.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+            put("text", text)
+        }
+        return Outbox.send(this, "/api/mail/todo", body.toString(), labelFor("/api/mail/todo"))
+    }
 
     suspend fun linkedInPerson(url: String): LiPerson = withContext(Dispatchers.IO) {
         val u = "$base/api/linkedin/person?url=" + java.net.URLEncoder.encode(url, "UTF-8")

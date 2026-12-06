@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.filled.AddTask
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -69,6 +72,8 @@ fun MailScreen(vm: AppViewModel, onBack: () -> Unit) {
         saveView()
     }
     val archived = remember { mutableStateListOf<String>() }
+    // Lines made into a to-do in this visit ("digest|line text"): their To-do button shows a check.
+    val todoAdded = remember { mutableStateListOf<String>() }
     var player by remember { mutableStateOf<app.sidecarmonitor.data.BriefingPlayer?>(null) }
     var playingId by remember { mutableStateOf<String?>(null) }
     var playing by remember { mutableStateOf(false) }
@@ -189,7 +194,25 @@ fun MailScreen(vm: AppViewModel, onBack: () -> Unit) {
                         }
                     }
                     if (!isOpen) Text(d.counts, fontSize = 13.sp, color = SideCarColors.Muted)
-                    if (isOpen) DigestSections(d) { link -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) } }
+                    if (isOpen) DigestSections(d, added = todoAdded, onTodo = { items, text ->
+                        val key = d.id + "|" + text
+                        todoAdded.add(key)
+                        scope.launch {
+                            val c = vm.kiosk ?: run { todoAdded.remove(key); note = "Not connected"; return@launch }
+                            note = when (val r = c.mailTodo(d.id, items.map { it.id }, text)) {
+                                is app.sidecarmonitor.data.Outbox.Result.Sent -> {
+                                    val title = runCatching {
+                                        kotlinx.serialization.json.Json.parseToJsonElement(r.body).let { it as kotlinx.serialization.json.JsonObject }["title"]
+                                            ?.let { (it as kotlinx.serialization.json.JsonPrimitive).content }
+                                    }.getOrNull()
+                                    if (title.isNullOrBlank()) "Added to today's to-dos." else "Added to today's to-dos: $title"
+                                }
+                                is app.sidecarmonitor.data.Outbox.Result.Offline -> "Saved. The to-do goes to the kiosk as soon as it's back in reach."
+                                is app.sidecarmonitor.data.Outbox.Result.Refused -> { todoAdded.remove(key); "Couldn't add the to-do: ${r.reason}" }
+                            }
+                            undoId = null; undoAll = null
+                        }
+                    }) { link -> runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) } }
                 }
             }
             item { androidx.compose.foundation.layout.Spacer(Modifier.padding(40.dp)) }
@@ -215,7 +238,7 @@ private val lineTag = Regex("^\\[([^\\]]*)\\]\\s*")
 
 /** The digest as section cards: colored stripe and heading per folder, one tappable point per line (opens its message). */
 @Composable
-private fun DigestSections(d: MailDigest, open: (String) -> Unit) {
+private fun DigestSections(d: MailDigest, added: List<String>, onTodo: (List<MailItem>, String) -> Unit, open: (String) -> Unit) {
     var heading = "Kept for you"
     val byId = d.items.associateBy { it.id }
     d.text.split("\n\n").map { it.trim() }.filter { it.isNotEmpty() }.forEach { block ->
@@ -244,8 +267,19 @@ private fun DigestSections(d: MailDigest, open: (String) -> Unit) {
                         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
                             .clickable(enabled = links.isNotEmpty()) { if (links.size == 1) open(links[0].link) else pick = true }
                             .padding(horizontal = 4.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("\u2022", fontSize = 14.sp, color = color)
-                            Text(text + if (links.size > 1) "  (${links.size})" else "", fontSize = 14.sp, lineHeight = 21.sp, color = Color(0xFFE6E9ED))
+                            Text("\u2022", fontSize = 14.sp, color = color, modifier = Modifier.padding(top = if (items.isNotEmpty()) 12.dp else 0.dp))
+                            Text(text + if (links.size > 1) "  (${links.size})" else "", fontSize = 14.sp, lineHeight = 21.sp, color = Color(0xFFE6E9ED),
+                                modifier = Modifier.weight(1f).padding(vertical = if (items.isNotEmpty()) 12.dp else 0.dp))
+                            // To-do for the messages this line covers: a quiet 48dp button, only on tagged lines.
+                            if (items.isNotEmpty()) {
+                                val done = (d.id + "|" + text) in added
+                                androidx.compose.material3.IconButton(onClick = { if (!done) onTodo(items, text) }, modifier = Modifier.size(48.dp)) {
+                                    androidx.compose.material3.Icon(
+                                        if (done) androidx.compose.material.icons.Icons.Filled.Check else androidx.compose.material.icons.Icons.Filled.AddTask,
+                                        if (done) "Added to to-dos" else "Make a to-do", Modifier.size(20.dp),
+                                        tint = if (done) SideCarColors.Ok else SideCarColors.Muted)
+                                }
+                            }
                         }
                         androidx.compose.material3.DropdownMenu(expanded = pick, onDismissRequest = { pick = false }) {
                             links.forEach { item ->
