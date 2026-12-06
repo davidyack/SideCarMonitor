@@ -36,7 +36,7 @@ public sealed partial class StocksPage : UserControl
     // without a touch on the page (each touch or scroll restarts the count, so it doesn't vanish mid-read), when the page
     // is left, and so also when the kiosk goes idle. Never saved.
     private const string Masked = "$•••••";
-    private const int RevealSeconds = 30;
+    private const int RevealSeconds = 300;
     private bool _revealed;
     private readonly DispatcherTimer _revealTimer = new() { Interval = TimeSpan.FromSeconds(RevealSeconds) };
     private readonly Button _eye;
@@ -199,7 +199,7 @@ public sealed partial class StocksPage : UserControl
     private void UpdateEye()
     {
         if (_eye.Content is StackPanel sp && sp.Children.OfType<FontIcon>().FirstOrDefault() is { } icon) icon.Glyph = _revealed ? "" : "";
-        var label = _revealed ? "Hide account totals" : "Show account totals for 30 seconds";
+        var label = _revealed ? "Hide account totals" : "Show account totals for 5 minutes";
         AutomationProperties.SetName(_eye, label);
         ToolTipService.SetToolTip(_eye, label);
         _eye.Background = Res<Brush>(_revealed ? "TileAmber" : "PanelBorder");
@@ -367,7 +367,7 @@ public sealed partial class StocksPage : UserControl
         top.Children.Add(Figure("Today", t.Priced > 0 ? AcctChange(t.DayChange, t.DayChangePercent) : "--", t.DayChange));
         top.Children.Add(Figure("Total gain", t.Gain is { } g ? AcctChange(g, t.GainPercent) : "--", t.Gain));
         stack.Children.Add(top);
-        if (!_revealed && t.Priced > 0) stack.Children.Add(Caption("Account totals are hidden: tap the eye at the top to show them for 30 seconds.", "MutedText"));
+        if (!_revealed && t.Priced > 0) stack.Children.Add(Caption("Account totals are hidden: tap the eye at the top to show them for 5 minutes.", "MutedText"));
         if (t.Gain is not null && t.CostCovered < t.Priced) stack.Children.Add(Caption($"Gain covers {t.CostCovered} of {t.Priced} holdings (the rest have no cost basis).", "MutedText"));
         if (t.Unpriced > 0) stack.Children.Add(Caption($"{t.Unpriced} holding{(t.Unpriced == 1 ? "" : "s")} without a price yet.", "MutedText"));
         if (s.Allocation.CashPercent is { } cp && s.Allocation.FixedPercent is { } fp && (cp > 0 || fp > 0))

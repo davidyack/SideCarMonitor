@@ -98,7 +98,7 @@ import kotlinx.serialization.json.put
  * pictures for a long list: thumbnails, then read one request each and merged on the kiosk; Add more on the review),
  * Rename, Delete). Holdings have kinds: stocks quote; cash, CDs / bonds and other carry a manual price "as of" a date.
  * A holding: price, ranges, volume, a 1D/1M/1Y/5Y chart and your position with Edit / Remove (a manual one: its price,
- * maturity and rate with Edit price / value). Privacy: the account totals (total and portfolio values, value lines) are masked until the eye reveals them for 30 s
+ * maturity and rate with Edit price / value). Privacy: the account totals (total and portfolio values, value lines) are masked until the eye reveals them for 5 min
  * after the last touch (FLAG_SECURE while shown; hidden again on leaving or backgrounding). Imports are parsed on the kiosk
  * (live only) and land on a review list; the reviewed rows and every other change go through the outbox.
  * Tablets (two panes): the landing on the left, the portfolio / holding / form on the right.
@@ -120,7 +120,7 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val stale by OfflineCache.staleSince.collectAsState()
-    // Privacy: the account totals (total and portfolio values, value lines) are masked until the eye is tapped (today, gains and per-holding values always show); they hide again 30 s after the last touch on these
+    // Privacy: the account totals (total and portfolio values, value lines) are masked until the eye is tapped (today, gains and per-holding values always show); they hide again 5 min after the last touch on these
     // screens (each touch or scroll restarts it), when you leave Stocks or the app goes to the background. Never saved;
     // while revealed the window is FLAG_SECURE so the app switcher's snapshot can't show them.
     var revealed by remember { mutableStateOf(false) }
@@ -362,7 +362,7 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
     }
 
     CompositionLocalProvider(LocalReveal provides reveal) {
-        // Every touch (or scroll) anywhere on Stocks restarts the 30 s while the amounts show; nothing is consumed.
+        // Every touch (or scroll) anywhere on Stocks restarts the 5 min while the amounts show; nothing is consumed.
         Box(Modifier.fillMaxSize().pointerInput(Unit) {
             awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); if (revealed) lastTouch = System.currentTimeMillis() } }
         }) {
@@ -374,7 +374,7 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
     }
 }
 
-private const val REVEAL_MS = 30_000L
+private const val REVEAL_MS = 300_000L
 
 /** Whether this screen shows dollar amounts right now, and the eye's toggle. */
 private class RevealState(val on: Boolean, val toggle: () -> Unit)
@@ -391,12 +391,12 @@ private fun acct(v: Double?): String = StockFormat.money(v)
 /** A change or gain / loss: arrow, dollars and percent (always shown). */
 private fun acctChange(v: Double?, pct: Double?): String = if (v == null) "--" else StockFormat.change(v, pct)
 
-/** The eye: tap to show the amounts for 30 seconds (48 dp, like every touch target here). */
+/** The eye: tap to show the amounts for 5 minutes (48 dp, like every touch target here). */
 @Composable
 private fun EyeButton() {
     val r = LocalReveal.current
     IconButton(onClick = r.toggle, modifier = Modifier.size(48.dp)) {
-        Icon(if (r.on) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, if (r.on) "Hide account totals" else "Show account totals for 30 seconds",
+        Icon(if (r.on) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, if (r.on) "Hide account totals" else "Show account totals for 5 minutes",
             tint = if (r.on) SideCarColors.Amber else Color.White)
     }
 }
@@ -529,7 +529,7 @@ private fun Insights(info: StocksInfo) {
         Text("Today " + acctChange(t.dayChange.takeIf { t.priced > 0 }, t.dayChangePct), color = upDown(t.dayChange), fontSize = 16.sp)
         if (t.gain != null) Text("Gain " + acctChange(t.gain, t.gainPct) + if (t.costCovered < t.priced) " · ${t.costCovered} of ${t.priced} with cost" else "",
             color = upDown(t.gain), fontSize = 15.sp)
-        if (!LocalReveal.current.on && t.priced > 0) Text("Account totals are hidden: tap the eye to show them for 30 seconds.", fontSize = 13.sp, color = SideCarColors.Muted)
+        if (!LocalReveal.current.on && t.priced > 0) Text("Account totals are hidden: tap the eye to show them for 5 minutes.", fontSize = 13.sp, color = SideCarColors.Muted)
         info.insights.allocation?.let { a ->
             if ((a.cashPct ?: 0.0) > 0 || (a.fixedPct ?: 0.0) > 0)
                 Text("Cash ${"%.1f".format(a.cashPct ?: 0.0)}% · Fixed income ${"%.1f".format(a.fixedPct ?: 0.0)}%", fontSize = 13.sp, color = SideCarColors.Muted)

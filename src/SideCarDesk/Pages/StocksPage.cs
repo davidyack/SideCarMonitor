@@ -20,7 +20,7 @@ namespace SideCarDesk.Pages;
 /// Right: the selected portfolio's holdings (sort; every action under "…": Add holding, Import CSV, screenshots, Rename,
 /// Delete) or a holding's price, ranges, volume, 1D/1M/1Y/5Y chart and your position (Edit, Remove); cash, CDs / bonds
 /// and other holdings show their manual price "as of", maturity and rate instead. The header has + (Add portfolio,
-/// with its ways to fill it) and the eye: dollar amounts are masked until revealed, for 30 s after the last input. Imports are
+/// with its ways to fill it) and the eye: dollar amounts are masked until revealed, for 5 min after the last input. Imports are
 /// parsed on the kiosk, live only (a file picker or a dropped .csv; screenshots, several for a long list, picked, pasted
 /// with Ctrl+V or dropped onto a list with thumbnails, then read one by one), and open a review dialog (Add more
 /// screenshots merges more in); the reviewed rows and every other change go through the outbox (Desk.Send).
@@ -42,10 +42,10 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
 
     // Privacy: the account totals (the total across portfolios, each portfolio's value and its value line) show as Masked
     // until the eye is clicked; today's change, gains / losses and per-holding values always show. Revealed totals hide
-    // again 30 s after the last click, key or scroll on the page, and when the page is left. Never saved.
+    // again 5 min after the last click, key or scroll on the page, and when the page is left. Never saved.
     private const string Masked = "$•••••";
     private bool _revealed;
-    private readonly DispatcherTimer _revealTimer = new() { Interval = TimeSpan.FromSeconds(30) };
+    private readonly DispatcherTimer _revealTimer = new() { Interval = TimeSpan.FromMinutes(5) };
     private readonly Button _eye = new() { Padding = new Thickness(10, 6, 10, 6) };
 
     public override string Title => "Stocks";
@@ -66,7 +66,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         _revealed = on;
         if (on) _revealTimer.Start();
         _eye.Content = new FontIcon { Glyph = on ? "" : "", FontSize = 16 };
-        var label = on ? "Hide account totals" : "Show account totals for 30 seconds";
+        var label = on ? "Hide account totals" : "Show account totals for 5 minutes";
         AutomationProperties.SetName(_eye, label);
         ToolTipService.SetToolTip(_eye, label);
         if (changed) Draw();
@@ -185,7 +185,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
             args.Handled = await PasteAsync(fromButton: false);
         };
         root.KeyboardAccelerators.Add(paste);
-        // Any click, key or scroll on the page restarts the 30 seconds while the amounts show.
+        // Any click, key or scroll on the page restarts the 5 minutes while the amounts show.
         root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => KeepRevealed()), handledEventsToo: true);
         root.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, _) => KeepRevealed()), handledEventsToo: true);
         root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => KeepRevealed()), handledEventsToo: true);
@@ -239,7 +239,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         ins.Children.Add(Colored("Today " + AChange(priced ? D(t, "dayChange") : null, D(t, "dayChangePct")), UpDown(D(t, "dayChange"))));
         if (D(t, "gain") is { } gain)
             ins.Children.Add(Colored("Gain " + AChange(gain, D(t, "gainPct")) + (Int(t, "costCovered") < Int(t, "priced") ? $" · {Int(t, "costCovered")} of {Int(t, "priced")} with cost" : ""), UpDown(gain), 14));
-        if (!_revealed && priced) ins.Children.Add(Muted("Account totals are hidden: click the eye to show them for 30 seconds.", 12));
+        if (!_revealed && priced) ins.Children.Add(Muted("Account totals are hidden: click the eye to show them for 5 minutes.", 12));
         var alloc = _data["insights"]?["allocation"];
         if (D(alloc, "cashPct") is { } cp && D(alloc, "fixedPct") is { } fp && (cp > 0 || fp > 0))
             ins.Children.Add(Muted($"Cash {cp.ToString("0.#", Us)}% · Fixed income {fp.ToString("0.#", Us)}%", 13));
