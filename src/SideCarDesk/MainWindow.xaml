@@ -130,17 +130,35 @@
                     </Grid>
                 </Button>
 
-                <Button Grid.Column="4" Style="{StaticResource MetroTile}" Background="{StaticResource TileInk}"
-                        Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="X" AutomationProperties.Name="X">
-                    <Grid>
-                        <TextBlock Text="&#x1D54F;" FontSize="{StaticResource TileIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
-                        <TextBlock x:Name="XValue" Text="--" FontSize="{StaticResource TileValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
-                        <StackPanel VerticalAlignment="Bottom">
-                            <TextBlock x:Name="XDetail" Text="Not signed in" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="X" FontSize="{StaticResource TileLabel}" />
-                        </StackPanel>
-                    </Grid>
-                </Button>
+                <!-- Workstream (CoWorkStream on the kiosk PC) above a shorter X tile, like the kiosk -->
+                <Grid Grid.Column="4" RowSpacing="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Button x:Name="WorkStreamTile" Style="{StaticResource MetroTile}" Background="{StaticResource TileCrimson}"
+                            Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="Workstream" AutomationProperties.Name="Workstream">
+                        <Grid>
+                            <FontIcon Glyph="&#xE8FD;" FontSize="{StaticResource TileSmallIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                            <TextBlock x:Name="WorkStreamValue" Text="--" FontSize="{StaticResource TileSmallValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                            <StackPanel VerticalAlignment="Bottom">
+                                <TextBlock x:Name="WorkStreamDetail" Text="Not set up" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="Workstream" FontSize="{StaticResource TileLabel}" />
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                    <Button Grid.Row="1" Style="{StaticResource MetroTile}" Background="{StaticResource TileInk}"
+                            Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="X" AutomationProperties.Name="X">
+                        <Grid>
+                            <TextBlock Text="&#x1D54F;" FontSize="{StaticResource TileSmallIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                            <TextBlock x:Name="XValue" Text="--" FontSize="{StaticResource TileSmallValue}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                            <StackPanel VerticalAlignment="Bottom">
+                                <TextBlock x:Name="XDetail" Text="Not signed in" FontSize="{StaticResource TileCaption}" Opacity="0.85" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="X" FontSize="{StaticResource TileLabel}" />
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                </Grid>
 
                 <Button Grid.Row="1" Style="{StaticResource MetroTile}" Background="{StaticResource TileCrimson}"
                         Padding="{StaticResource TilePadding}" Click="Tile_Click" Tag="Activity" AutomationProperties.Name="Activity">

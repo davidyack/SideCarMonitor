@@ -255,6 +255,7 @@ public sealed partial class MainWindow : Window
             "LinkedIn" => new LinkedInPage(_desk),
             "X" => new XPage(_desk),
             "Ideas" => new IdeasPage(_desk),
+            "Workstream" => new WorkStreamPage(_desk),
             "Notes" => new NotesPage(_desk),
             "Calendar" => new CalendarPage(_desk),
             "House" => new HousePage(_desk),
@@ -472,6 +473,7 @@ public sealed partial class MainWindow : Window
 
         if (_summary?["linkedin"] is { } li) { LinkedInValue.Text = Int(li, "signal").ToString(); LinkedInDetail.Text = Author(Str(li, "newest")) ?? "Signal"; }
         if (_summary?["x"] is { } x) { XValue.Text = Int(x, "signal").ToString(); XDetail.Text = Author(Str(x, "newest")) ?? "Signal"; }
+        DrawWorkStreamTile();
 
         if (_status is not null)
         {
