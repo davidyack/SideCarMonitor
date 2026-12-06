@@ -9,7 +9,8 @@ namespace SideCarMonitor.Services;
 /// Writes a short description of a camera event picture, one sentence per person, animal and vehicle
 /// ("Man in a grey hoodie carrying a package toward the front door. White SUV parked at the curb."), using
 /// <see cref="Vision"/> (model-router). The decision model's labels (<see cref="EventJudge"/>) still decide what's
-/// worth a look; this only adds words. One call at a time, 30 s timeout; a failure just leaves no description.
+/// worth a look; this only adds words. Every camera event picture is described; when nobody is in it the line is a short
+/// "Nothing visible — branches moving in the wind." style note. One call at a time, 30 s timeout; a failure just leaves no description.
 /// Turned off with assistant.describeMotion.
 /// </summary>
 public sealed class EventDescriber(Vision vision)
@@ -21,16 +22,6 @@ public sealed class EventDescriber(Vision vision)
     private readonly SemaphoreSlim _gate = new(1, 1);
     private DateTime _lastFailureReport = DateTime.MinValue;
 
-    /// <summary>
-    /// Whether the picture is worth a vision call: skipped when the decision model found nothing on the property and
-    /// the hub saw no person, vehicle or animal (and, before judging, for plain motion).
-    /// </summary>
-    public static bool ShouldDescribe(EventVerdict? verdict, DetectionKind kinds)
-    {
-        var detected = (kinds & (DetectionKind.Person | DetectionKind.Vehicle | DetectionKind.Animal)) != 0;
-        return verdict is null ? detected : verdict.Reasons.Count > 0 || detected;
-    }
-
     /// <summary>Only animals, on a camera that watches pets (the dogs in the dog yard): one short sentence is enough.</summary>
     public static bool BriefOnly(EventVerdict? verdict, DetectionKind kinds, string? watches)
     {
@@ -39,17 +30,24 @@ public sealed class EventDescriber(Vision vision)
         return verdict is null || verdict.Reasons.All(r => r == SideCarTasks.ActivityRules.AnimalReason);
     }
 
+    /// <summary>Most motion events show nobody (wind, shadows, light): a short "Nothing visible — ..." line then.</summary>
+    private const string NothingVisible =
+        "If no person, animal or vehicle is visible, answer with one short sentence starting \"Nothing visible\": " +
+        "if something in the scene seems to have moved or changed, add a brief note of what " +
+        "(e.g. \"Nothing visible — branches moving in the wind.\", \"Nothing visible — shadows shifting across the patio.\", " +
+        "\"Nothing visible — headlights sweeping the wall.\"), otherwise just \"Nothing visible.\" Keep it under 12 words.";
+
     public static string Prompt(string cameraName, string? watches, bool brief) =>
         $"This is a still from the home security camera \"{cameraName}\"" +
         (string.IsNullOrWhiteSpace(watches) ? "" : $", which watches {watches}") +
         ", taken when it detected activity. " +
         (brief
             ? "In one short sentence, say what animals are visible and what they're doing (type and colour). " +
-              "If a person or vehicle is also visible, mention it in the same sentence. If nothing is visible, say \"Nothing visible.\""
+              "If a person or vehicle is also visible, mention it in the same sentence. " + NothingVisible
             : "Describe each person, animal and vehicle you can see, one sentence per subject, at most 3 sentences, most important first. " +
               "Give distinguishing details: for people, clothing and colours, what they're carrying, and what they're doing or which way " +
               "they're heading (e.g. toward the front door, along the driveway); for vehicles, colour and type and whether parked, " +
-              "arriving or leaving; for animals, type and colour. If no person, animal or vehicle is visible, say \"Nothing visible.\"") +
+              "arriving or leaving; for animals, type and colour. " + NothingVisible) +
         " Don't guess who anyone is, don't speculate about intent, no preamble, no lists or markdown: just the sentences.";
 
     /// <summary>The description, or null when it failed or timed out (reported as a System event at most every 30 min).</summary>

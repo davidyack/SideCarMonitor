@@ -319,17 +319,27 @@ public sealed partial class MainWindow : Window
 
     private EventDescriber? _describer;
 
+    private readonly HashSet<string> _describing = [];
+
     /// <summary>
-    /// Adds a written description of picture n (after the labels, so they show first). Skipped when the decision model
-    /// found nothing and the hub saw no person, vehicle or animal, or when a later picture of the event is already in.
+    /// Adds a written description of picture n (after the labels, so they show first). Every picture is described
+    /// (plain motion gets a short "Nothing visible — ..." line); skipped when a later picture of the event is already in,
+    /// or this picture is already described or being described.
     /// </summary>
     private async Task DescribeEventPictureAsync(MotionEvent ev, int n, byte[] jpeg)
     {
         if (_describer is null || !_settings.Assistant.DescribeMotion) return;
         if (ev.Snapshots.Count > 0 && ev.Snapshots[^1] > n) return; // the newer picture gets described instead
-        if (!EventDescriber.ShouldDescribe(ev.Verdict, ev.Kinds)) return;
-        var watches = CameraWatches(ev);
-        var text = await _describer.DescribeAsync(jpeg, ev.CameraName, watches, EventDescriber.BriefOnly(ev.Verdict, ev.Kinds, watches));
+        if (ev.HasDescription && ev.DescriptionPicture >= n) return;
+        var key = $"{ev.Id}-{n}";
+        if (!_describing.Add(key)) return; // one call per picture
+        string? text;
+        try
+        {
+            var watches = CameraWatches(ev);
+            text = await _describer.DescribeAsync(jpeg, ev.CameraName, watches, EventDescriber.BriefOnly(ev.Verdict, ev.Kinds, watches));
+        }
+        finally { _describing.Remove(key); }
         if (!ev.SetDescription(text, n)) return; // back on the UI thread
         SaveEvents();
         if (_popupEvent == ev) FillEventPopup(ev);
