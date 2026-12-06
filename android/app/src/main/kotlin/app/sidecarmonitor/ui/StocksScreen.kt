@@ -80,7 +80,8 @@ import kotlinx.serialization.json.put
 /**
  * Stocks: your portfolios with market data from the kiosk (the Tradier token never leaves it). Landing: Insights
  * (total, today, gain, market, movers, concentration) and a card per portfolio with a month sparkline. A portfolio:
- * holdings with sort chips, Add holding (search as you type), Import CSV, From screenshot, Rename, Delete. A holding:
+ * holdings with sort chips, Add holding (search as you type), Import CSV, From screenshot (several pictures for a long
+ * list: thumbnails, then read one request each and merged on the kiosk; Add more on the review), Rename, Delete. A holding:
  * price, ranges, volume, a 1D/1M/1Y/5Y chart and your position with Edit / Remove. Imports are parsed on the kiosk
  * (live only) and land on a review list; the reviewed rows and every other change go through the outbox.
  * Tablets (two panes): the landing on the left, the portfolio / holding / form on the right.
@@ -159,24 +160,88 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
             startReview(target, r)
         }
     }
-    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        val target = portfolioId
+    // Screenshots: a long holdings list takes several. They wait on the "shots" screen (thumbnails, remove) until Read,
+    // then go one request each (real progress); the kiosk merges each into the review so far.
+    val shots = remember { mutableStateListOf<java.io.File>() }
+    var shotsTarget by remember { mutableStateOf<String?>(null) }
+    var parked by remember { mutableStateOf<StReview?>(null) } // a review set aside to add more screenshots to
+    var parkedDest by remember { mutableStateOf<String?>(null) }
+    var parkedName by remember { mutableStateOf("Imported") }
+    var progress by remember { mutableStateOf<String?>(null) }
+    fun clearShots() { shots.forEach { it.delete() }; shots.clear() }
+
+    val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_SHOTS)) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
-            busy = true; message = "Reading the screenshot on the kiosk…"
-            val file = app.sidecarmonitor.data.Attachments.prepare(context, uri)
-            if (file == null) { busy = false; message = "Couldn't open that picture"; return@launch }
-            val r = vm.kiosk?.stocksImportImage(file) ?: StReview(error = "Not paired")
-            busy = false
-            startReview(target, r)
+            busy = true; progress = "Getting the pictures ready…"
+            var failed = 0
+            var dropped = 0
+            for (uri in uris) {
+                if (shots.size >= MAX_SHOTS) { dropped++; continue }
+                val file = app.sidecarmonitor.data.Attachments.prepare(context, uri)
+                if (file == null) failed++ else shots.add(file)
+            }
+            busy = false; progress = null
+            message = listOfNotNull(
+                if (failed > 0) "Couldn't open $failed picture${if (failed == 1) "" else "s"}" else null,
+                if (dropped > 0) "That's the most at once ($MAX_SHOTS): read these, then Add more on the review" else null,
+            ).joinToString(" · ").ifEmpty { null }
+            if (shots.isNotEmpty() || parked != null) form = "shots"
         }
     }
+    val launchPicker = { runCatching { pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }; Unit }
     val importCsv = { pickCsv.launch(arrayOf("text/*", "text/csv", "text/comma-separated-values", "application/csv", "application/vnd.ms-excel", "application/octet-stream")) }
-    val importImage = { runCatching { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }; Unit }
+    val importImage = { clearShots(); parked = null; shotsTarget = portfolioId; launchPicker() }
+
+    /** Reads the waiting screenshots one at a time, each merged by the kiosk into the review so far. */
+    fun readShots() {
+        val k = vm.kiosk ?: run { message = "Not paired"; return }
+        scope.launch {
+            busy = true; message = null
+            val base = parked
+            var current: StReview? = base
+            var existing = base?.rows.orEmpty()
+            var picture = (existing.maxOfOrNull { it.picture } ?: 0) + 1
+            val warnings = mutableListOf<String>()
+            var stop: String? = null
+            val list = shots.toList()
+            for ((i, f) in list.withIndex()) {
+                progress = if (list.size == 1) "Reading the screenshot on the kiosk…" else "Reading picture ${i + 1} of ${list.size} on the kiosk…"
+                val r = k.stocksImportImage(f, existing, picture)
+                when {
+                    r.offline -> { stop = "${r.error}. The pictures not read yet are still here."; break }
+                    r.error == app.sidecarmonitor.data.NOT_ON_KIOSK -> { stop = r.error; break }
+                    r.error != null -> warnings += "Picture $picture couldn't be read: ${r.error}"
+                    r.pictures == null && existing.isNotEmpty() -> { stop = "The kiosk needs an update to read several screenshots into one import"; break }
+                    else -> { current = r; existing = r.rows; warnings += r.warnings }
+                }
+                shots.remove(f); f.delete()
+                picture++
+            }
+            busy = false; progress = null
+            val result = current
+            if (result == null || (result === base && shots.isNotEmpty())) {
+                message = stop ?: warnings.joinToString(" ").ifEmpty { null }
+                return@launch
+            }
+            review = result.copy(warnings = warnings.distinct())
+            reviewTarget = if (base != null) parkedDest else shotsTarget
+            if (base == null) parkedName = "Imported"
+            parked = null
+            form = "review"
+            message = stop
+        }
+    }
 
     val twoPane = isTwoPane()
     val back: () -> Unit = {
         when {
+            form == "shots" -> {
+                if (!busy) {
+                    clearShots()
+                    if (parked != null) { review = parked; reviewTarget = parkedDest; parked = null; form = "review" } else form = ""
+                }
+            }
             form.isNotEmpty() -> { form = ""; review = null }
             symbol != null -> symbol = null
             portfolioId != null -> portfolioId = null
@@ -208,7 +273,13 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit) {
                 HoldingForm(vm, p.holdings.first { it.symbol == symbol }, busy, message, back) { body, sym ->
                     write("/api/stocks/portfolios/$portfolioId/holdings/${enc(symbol!!)}/update", body, "Saved $sym") { form = "" }
                 }
-            form == "review" && review != null -> ReviewScreen(review!!, reviewTarget, info?.portfolios.orEmpty(), busy, message, back) { target, name, rows ->
+            form == "shots" -> ShotsScreen(shots, parked?.rows?.size, busy, progress, message, back,
+                onAdd = launchPicker, onRemove = { f -> if (!busy) { shots.remove(f); f.delete() } }, onRead = { readShots() })
+            form == "review" && review != null -> ReviewScreen(review!!, reviewTarget, parkedName, info?.portfolios.orEmpty(), busy, message, back,
+                onAddMore = { rows, dest, name ->
+                    parked = review!!.copy(rows = rows); parkedDest = dest; parkedName = name
+                    clearShots(); message = null; form = "shots"; launchPicker()
+                }) { target, name, rows ->
                 val id = target ?: StockFormat.newPortfolioId()
                 val body = buildJsonObject {
                     if (target == null) put("name", name)
@@ -620,25 +691,75 @@ private fun HoldingForm(vm: AppViewModel, existing: StHolding?, busy: Boolean, m
     }
 }
 
-private class EditRow(r: app.sidecarmonitor.data.StReviewRow) {
-    var include by mutableStateOf(r.include)
-    var symbol by mutableStateOf(r.symbol)
-    var shares by mutableStateOf(r.shares?.let { StockFormat.shares(it) } ?: "")
-    var cost by mutableStateOf(r.costPerShare?.let { StockFormat.shares(it) } ?: "")
-    val description = r.description
-    val flag = r.flag
-    val account = r.account
+private const val MAX_SHOTS = 10
+
+private class EditRow(val original: app.sidecarmonitor.data.StReviewRow) {
+    var include by mutableStateOf(original.include)
+    var symbol by mutableStateOf(original.symbol)
+    var shares by mutableStateOf(original.shares?.let { StockFormat.shares(it) } ?: "")
+    var cost by mutableStateOf(original.costPerShare?.let { StockFormat.shares(it) } ?: "")
+    val description = original.description
+    val flag = original.flag
+    val account = original.account
+
+    /** The row as edited, to send back to the kiosk when more screenshots are merged in. */
+    fun edited(): app.sidecarmonitor.data.StReviewRow {
+        val sh = StockFormat.parse(shares)
+        val c = StockFormat.parse(cost)
+        val changed = sh != original.shares || c != original.costPerShare
+        return original.copy(include = include, symbol = symbol.trim().uppercase(), shares = sh, costPerShare = c,
+            totalCost = if (changed) null else original.totalCost)
+    }
 }
 
-/** The import review: tick the rows to keep, fix symbol / shares / cost, pick the portfolio, then save (outbox). */
+/** Screenshots waiting to be read: thumbnails with remove, Add more (the photo picker, several at once), Read. */
+@Composable
+private fun ShotsScreen(
+    shots: List<java.io.File>, addingTo: Int?, busy: Boolean, progress: String?, message: String?, onBack: () -> Unit,
+    onAdd: () -> Unit, onRemove: (java.io.File) -> Unit, onRead: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        SubHeader(if (addingTo != null) "Add screenshots" else "Screenshots to read", onBack)
+        Note(message)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (addingTo != null) Text("Adding to the review of $addingTo row${if (addingTo == 1) "" else "s"}.", fontSize = 14.sp, color = SideCarColors.Muted)
+            Text("One screenshot per screen of your holdings list. Overlaps are fine: repeated rows are dropped.", fontSize = 14.sp, color = SideCarColors.Muted)
+            if (progress != null) Text(progress, fontSize = 15.sp, color = SideCarColors.Amber)
+            if (shots.isEmpty()) Text("No pictures yet.", color = SideCarColors.Muted)
+            else Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                shots.forEachIndexed { i, f ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        RemovableThumb(f.absolutePath, 96.dp) { onRemove(f) }
+                        Text("${i + 1}", fontSize = 13.sp, color = SideCarColors.Muted)
+                    }
+                }
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip(if (shots.size == 1) "Read 1 picture" else "Read ${shots.size} pictures", color = SideCarColors.Emerald,
+                    enabled = shots.isNotEmpty() && !busy, onClick = onRead)
+                Chip(if (shots.isEmpty()) "Pick screenshots" else "Add more", enabled = !busy && shots.size < MAX_SHOTS, onClick = onAdd)
+                Chip(if (addingTo != null) "Back to review" else "Cancel", enabled = !busy, onClick = onBack)
+            }
+            Spacer(Modifier.heightIn(min = 96.dp))
+        }
+    }
+}
+
+/**
+ * The import review: tick the rows to keep, fix symbol / shares / cost, pick the portfolio, then save (outbox).
+ * For screenshots, Add more sets this review aside (rows as edited) and picks more pictures to merge in.
+ */
 @Composable
 private fun ReviewScreen(
-    review: StReview, target: String?, portfolios: List<StPortfolioCard>, busy: Boolean, message: String?, onBack: () -> Unit,
+    review: StReview, target: String?, initialName: String, portfolios: List<StPortfolioCard>, busy: Boolean, message: String?, onBack: () -> Unit,
+    onAddMore: (rows: List<app.sidecarmonitor.data.StReviewRow>, dest: String?, name: String) -> Unit,
     onSave: (target: String?, name: String, rows: List<kotlinx.serialization.json.JsonObject>) -> Unit,
 ) {
     val rows = remember(review) { mutableStateListOf<EditRow>().apply { addAll(review.rows.map(::EditRow)) } }
     var dest by remember(review) { mutableStateOf(target) }
-    var name by remember(review) { mutableStateOf("Imported") }
+    var name by remember(review) { mutableStateOf(initialName) }
+    val isImage = review.format.startsWith("Screenshot")
+    val manyPictures = review.rows.map { it.picture }.filter { it > 0 }.distinct().size > 1
     Column(Modifier.fillMaxSize()) {
         SubHeader("Review import", onBack)
         Note(message)
@@ -662,11 +783,12 @@ private fun ReviewScreen(
                         OutlinedTextField(r.cost, { r.cost = it }, Modifier.weight(1f), label = { Text("Cost/sh") }, singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                     }
-                    val sub = listOfNotNull(r.description, r.account, r.flag).joinToString(" · ")
+                    val sub = listOfNotNull(r.description, r.account, if (manyPictures && r.original.picture > 0) "Picture ${r.original.picture}" else null, r.flag).joinToString(" · ")
                     if (sub.isNotBlank()) Text(sub, Modifier.padding(start = 48.dp), fontSize = 13.sp,
                         color = if (r.flag != null && r.flag != "No cost basis") SideCarColors.Amber else SideCarColors.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
+            if (isImage) Chip("Add more screenshots", enabled = !busy) { onAddMore(rows.map { it.edited() }, dest, name) }
             val ticked = rows.filter { it.include && it.symbol.isNotBlank() && (StockFormat.parse(it.shares) ?: 0.0) > 0 }
             Chip("Save ${ticked.size} holding${if (ticked.size == 1) "" else "s"}", color = SideCarColors.Emerald,
                 enabled = ticked.isNotEmpty() && !busy && (dest != null || name.isNotBlank())) {

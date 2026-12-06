@@ -86,12 +86,21 @@ data class StLookup(val ok: Boolean = false, val error: String? = null, val resu
 data class StReviewRow(
     val symbol: String = "", val description: String? = null, val shares: Double? = null, val costPerShare: Double? = null,
     val totalCost: Double? = null, val isCash: Boolean = false, val account: String? = null, val known: Boolean? = null,
-    val include: Boolean = false, val flag: String? = null,
+    val include: Boolean = false, val flag: String? = null, val picture: Int = 0,
 )
 
+/** One screenshot's result in a multi-picture import (`error` when it couldn't be read; the rest still count). */
+@Serializable
+data class StPicture(val attachment: String = "", val picture: Int = 0, val read: Int = 0, val added: Int = 0, val duplicates: Int = 0, val error: String? = null)
+
+/**
+ * The kiosk's parsed import for review. `pictures` is only there from a kiosk that merges several screenshots;
+ * `offline` (never sent) marks "the kiosk was out of reach" so a multi-picture read can stop and keep the rest.
+ */
 @Serializable
 data class StReview(val ok: Boolean = false, val error: String? = null, val format: String = "", val warnings: List<String> = emptyList(),
-                    val checked: Boolean = false, val rows: List<StReviewRow> = emptyList())
+                    val checked: Boolean = false, val rows: List<StReviewRow> = emptyList(), val pictures: List<StPicture>? = null,
+                    @kotlinx.serialization.Transient val offline: Boolean = false)
 
 /** The home tile's numbers, from /api/summary. */
 @Serializable

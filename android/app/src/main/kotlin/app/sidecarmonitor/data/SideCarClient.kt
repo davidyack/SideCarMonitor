@@ -753,15 +753,26 @@ class SideCarClient(private val pairing: Pairing) {
         } catch (e: java.io.IOException) { StReview(error = "Importing needs the kiosk: it's out of reach, try again") }
     }
 
-    /** Uploads a screenshot (already downscaled by [Attachments.prepare]) and has the kiosk read the holdings (live only). */
-    suspend fun stocksImportImage(file: java.io.File): StReview = withContext(Dispatchers.IO) {
+    /**
+     * Uploads one screenshot (already downscaled by [Attachments.prepare]) and has the kiosk read the holdings (live only).
+     * [existing] is the review so far (rows as edited) and [firstPicture] this picture's number: the kiosk merges the
+     * picture into it (repeats from overlapping screenshots dropped, the same symbol with different shares flagged) and
+     * returns the whole review, so a long list sent one picture at a time shows real progress.
+     */
+    suspend fun stocksImportImage(file: java.io.File, existing: List<StReviewRow> = emptyList(), firstPicture: Int = 0): StReview = withContext(Dispatchers.IO) {
+        val offline = StReview(error = "Importing needs the kiosk: it's out of reach, try again", offline = true)
         val id = try { Attachments.upload(this@SideCarClient, file) }
-            catch (e: java.io.IOException) { return@withContext StReview(error = "Importing needs the kiosk: it's out of reach, try again") }
+            catch (e: java.io.IOException) { return@withContext offline }
             catch (e: IllegalStateException) { return@withContext StReview(error = e.message ?: "The kiosk refused the picture") }
         try {
-            val body = buildJsonObject { put("attachment", id) }.toString().toRequestBody("application/json".toMediaType())
+            val body = buildJsonObject {
+                put("attachment", id) // an older kiosk reads just this one
+                put("attachments", kotlinx.serialization.json.buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(id)) })
+                put("existing", json.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(StReviewRow.serializer()), existing))
+                if (firstPicture > 0) put("firstPicture", firstPicture)
+            }.toString().toRequestBody("application/json".toMediaType())
             analyzeClient.newCall(Request.Builder().url("$base/api/stocks/import/image").post(body).build()).execute().use { r -> review(r.code, r.body.string()) }
-        } catch (e: java.io.IOException) { StReview(error = "Importing needs the kiosk: it's out of reach, try again") }
+        } catch (e: java.io.IOException) { offline }
     }
 
     private fun review(code: Int, text: String): StReview {
