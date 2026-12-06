@@ -75,6 +75,19 @@ internal static class FeedParts
                 card.BorderBrush = Fluent.Accent;
                 card.BorderThickness = new Thickness(2);
                 View.Children.Add(card);
+                // Tag this post: a follow-up to-do for it (with an optional note), while the briefing keeps playing.
+                var postId = id;
+                var result = Fluent.Small("", Fluent.Text2);
+                var tag = Fluent.Secondary("Tag · follow-up to-do", async () =>
+                {
+                    var note = await _desk.AskTextAsync("Follow up on this post", "Add a note (optional)", ok: "Tag");
+                    if (note is null) return;
+                    result.Text = "Saving a follow-up to-do…";
+                    var r = await _desk.Send($"/api/{_feed}/podcast/tag-post", new JsonObject { ["id"] = postId, ["text"] = note }, "Tag");
+                    result.Text = r.Ok && r.Error is null ? Str(r.Body, "reply") ?? "Saved a follow-up to-do." : r.Error ?? "Saved; it'll be sent when the kiosk is back.";
+                    if (r.Ok && r.Error is null) _desk.Say(result.Text);
+                }, "");
+                View.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { tag, result } });
             }
             if (moved && !redraw) _moved();
         }

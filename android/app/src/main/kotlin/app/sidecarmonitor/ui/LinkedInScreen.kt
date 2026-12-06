@@ -60,9 +60,21 @@ fun LinkedInScreen(vm: AppViewModel, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var nowIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    // While a briefing is under way the top card gives way to the post it's discussing (with Tag).
+    var briefingActive by remember { mutableStateOf(false) }
+    val dock = remember { DockControl() }
+    var tagging by remember { mutableStateOf<TagTarget?>(null) }
+    var briefingPosts by remember { mutableStateOf<Map<String, LiPost>>(emptyMap()) }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     suspend fun reload() { info = vm.linkedIn(); loaded = true }
+    // A discussed post that isn't in Signal/Noise (e.g. marked read elsewhere): look it up in the written briefing once.
+    LaunchedEffect(nowIds) {
+        val known = info?.let { it.signal + it.noise }.orEmpty().map { it.id }.toSet() + briefingPosts.keys
+        if (nowIds.any { it !in known }) vm.kiosk?.let { k ->
+            k.briefingText("linkedin")?.posts?.forEach { (id, e) -> k.liPostFrom(e)?.let { briefingPosts = briefingPosts + (id to it) } }
+        }
+    }
     LaunchedEffect(Unit) { while (true) { reload(); delay(if (info?.running == true || info?.podcast?.status == "preparing") 5_000 else 60_000) } }
 
     // View: the briefing as text, posts one tap away.
@@ -104,7 +116,16 @@ fun LinkedInScreen(vm: AppViewModel, onBack: () -> Unit) {
                 return@Column
             }
             LazyColumn(body, state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (tab != "sources") item {
+                if (briefingActive) {
+                    // The post(s) the briefing is talking about right now, pinned at the top with Tag.
+                    val all = i?.signal.orEmpty() + i?.noise.orEmpty()
+                    val now = nowIds.mapNotNull { id -> all.firstOrNull { it.id == id } ?: briefingPosts[id] }
+                    if (now.isEmpty()) item(key = "now-none") { NowDiscussingPlaceholder() }
+                    items(now, key = { "now-" + it.id }) { p ->
+                        LiNowCard(vm, p) { tagging = TagTarget(p.id, p.author, p.text) }
+                    }
+                }
+                if (tab != "sources" && !briefingActive) item {
                     FeedHero(
                         problem = when {
                             i == null -> if (loaded) "Can't reach the kiosk" else null
@@ -138,14 +159,11 @@ fun LinkedInScreen(vm: AppViewModel, onBack: () -> Unit) {
                     }
                     if (i?.sources.isNullOrEmpty()) item { Text("No noisy people yet.", color = Fluent.Text2) }
                 } else {
-                    // While a briefing plays: the post(s) it's talking about right now, pinned at the top.
-                    val all = i?.signal.orEmpty() + i?.noise.orEmpty()
-                    val now = nowIds.mapNotNull { id -> all.firstOrNull { it.id == id } }
-                    items(now, key = { "now-" + it.id }) { p -> LiCard(p, nowDiscussing = true, onLabel = null, onProfile = null) }
                     val posts = if (tab == "signal") i?.signal.orEmpty() else i?.noise.orEmpty()
                     items(posts, key = { it.id }) { p ->
                         LiCard(p, nowDiscussing = false,
                             onLabel = { scope.launch { vm.linkedInLabel(p.id, !p.signal); reload() } },
+                            onTag = { tagging = TagTarget(p.id, p.author, p.text) },
                             onProfile = if (p.authorUrl.isNotBlank()) ({ person = p.authorUrl }) else null,
                             onMute = if (!p.promoted && p.author.isNotBlank() && i?.sources?.any { it.author == p.author && it.suppressed } != true)
                                 ({ scope.launch { vm.kiosk?.linkedInSuppress(p.author, true); reload() } }) else null,
@@ -165,8 +183,37 @@ fun LinkedInScreen(vm: AppViewModel, onBack: () -> Unit) {
                 onView = { reading = true },
                 modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 820.dp).padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
                 onNow = { ids -> if (ids != nowIds) { nowIds = ids; if (ids.isNotEmpty()) scope.launch { listState.animateScrollToItem(0) } } },
+                onActive = { on -> if (on != briefingActive) { briefingActive = on; scope.launch { listState.animateScrollToItem(0) } } },
+                control = dock,
                 onChanged = { scope.launch { reload() } },
             )
+        }
+    }
+    tagging?.let { t -> PostTagDialog(vm, "linkedin", t, dock) { tagging = null } }
+}
+
+/** The post the briefing is on: Tag (follow-up to-do), Open post, Analyze comments (posts with their own link). */
+@Composable
+private fun LiNowCard(vm: AppViewModel, p: LiPost, onTag: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var analysis by remember(p.id) { mutableStateOf(p.analysis) }
+    var analyzing by remember(p.id) { mutableStateOf(false) }
+    var analyzeError by remember(p.id) { mutableStateOf<String?>(null) }
+    NowDiscussingCard(p.author, listOf(p.headline, p.age).filter { it.isNotBlank() }.joinToString(" · "), p.text, extra = {
+        if (analysis.isNotBlank()) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Eyebrow("Post and comments"); Markdown(analysis) }
+        analyzeError?.let { Text(it, color = Fluent.Critical, fontSize = 13.sp, lineHeight = 18.sp) }
+    }) {
+        PrimaryButton("Tag · follow-up to-do", onClick = onTag)
+        if (p.link.isNotBlank()) SecondaryButton("Open post") { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.link))) } }
+        val k = vm.kiosk
+        if (analysis.isBlank() && p.postLink && k != null) SecondaryButton(if (analyzing) "Reading the comments…" else "Analyze comments", enabled = !analyzing) {
+            analyzing = true; analyzeError = null
+            scope.launch {
+                val (a, e) = k.linkedInAnalyzePost(p.link, p.id)
+                analyzing = false
+                if (a != null) analysis = a else analyzeError = e
+            }
         }
     }
 }
@@ -196,7 +243,7 @@ fun FeedHealth(health: String, noisy: Int, onReview: () -> Unit) {
 /** A post: what was said first, who and when quietly under it, actions behind ⋯. */
 @Composable
 private fun LiCard(p: LiPost, nowDiscussing: Boolean, onLabel: (() -> Unit)?, onProfile: (() -> Unit)?, onMute: (() -> Unit)? = null,
-                   analyze: (suspend () -> Pair<String?, String?>)? = null) {
+                   analyze: (suspend () -> Pair<String?, String?>)? = null, onTag: (() -> Unit)? = null) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     // Analyze comments (posts with their own link): the kiosk reads the comments and sums them up; kept on the post.
@@ -232,10 +279,11 @@ private fun LiCard(p: LiPost, nowDiscussing: Boolean, onLabel: (() -> Unit)?, on
                 Text(p.author, color = Color(0xFFE0E0E0), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (p.age.isNotBlank()) Text("· ${p.age}", color = Fluent.Caption, fontSize = 13.sp, maxLines = 1)
                 Box(Modifier.weight(1f))
-                if (onLabel != null || p.link.isNotBlank()) Box {
+                if (onLabel != null || onTag != null || p.link.isNotBlank()) Box {
                     FIconButton(Icons.Filled.MoreHoriz, "Actions", tint = Color(0xFFD6D6D6)) { menu = true }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         @Composable fun Item(text: String, action: () -> Unit) = DropdownMenuItem(text = { Text(text, fontSize = 16.sp) }, onClick = { menu = false; action() })
+                        onTag?.let { Item("Tag · follow-up to-do", it) }
                         onLabel?.let { Item(if (p.signal) "Not useful" else "Useful · move to Signal", it) }
                         onProfile?.let { Item("See their profile", it) }
                         onMute?.let { Item("Mute ${p.author.substringBefore(' ')}", it) }

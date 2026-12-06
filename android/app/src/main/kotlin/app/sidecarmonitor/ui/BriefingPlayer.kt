@@ -65,6 +65,10 @@ fun BriefingDock(
     /** View: read the briefing instead (the dock shows a View button beside Play). */
     onView: (() -> Unit)? = null,
     onNow: (List<String>) -> Unit = {},
+    /** True while an episode is under way (playing, or paused partway); false at rest, after it ends and after Done. */
+    onActive: (Boolean) -> Unit = {},
+    /** Lets the page pause the briefing (e.g. while you speak a note for a post's Tag) and resume it after. */
+    control: DockControl? = null,
     onChanged: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -77,15 +81,23 @@ fun BriefingDock(
     var note by remember { mutableStateOf("") }
     var listening by remember { mutableStateOf(false) }
     var waiting by remember { mutableStateOf(false) }
-    DisposableEffect(Unit) { onDispose { player?.release(); player = null; onNow(emptyList()) } }
+    var finished by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) { onDispose { player?.release(); player = null; onNow(emptyList()); onActive(false) } }
     val memoryKey = "$memoryKeyPrefix:${podcast.at}"
     LaunchedEffect(playing) {
+        if (playing) finished = false
         var n = 0
         while (playing) { position = player?.currentPosition ?: 0; if (++n % 6 == 0) PlaybackMemory.save(context, memoryKey, position); delay(500) }
     }
-    // Follow the briefing: which post(s) it's talking about now (also when paused or after a seek).
-    LaunchedEffect(position, player) { onNow(if (player != null) podcast.postsAt(position / 1000.0) else emptyList()) }
     val ready = podcast.status == "ready" && !podcast.cleared
+    val underWay = player != null && loadedFor == podcast.at && ready && !finished
+    LaunchedEffect(underWay) { onActive(underWay) }
+    // Follow the briefing: which post(s) it's talking about now (also when paused or after a seek).
+    LaunchedEffect(position, underWay) { onNow(if (underWay) podcast.postsAt(position / 1000.0) else emptyList()) }
+    control?.let { c ->
+        c.pause = { val mp = player; if (mp != null && playing) { mp.pause(); playing = false; PlaybackMemory.save(context, memoryKey, mp.currentPosition); true } else false }
+        c.resume = { val mp = player; if (mp != null && !playing && !finished) { mp.start(); playing = true } }
+    }
 
     suspend fun load(): BriefingPlayer? {
         if (player != null && loadedFor == podcast.at) return player
@@ -94,7 +106,7 @@ fun BriefingDock(
         val file = java.io.File(context.cacheDir, "briefing-$memoryKeyPrefix.wav").apply { writeBytes(bytes) }
         player?.release(); player = null
         val mp = runCatching { BriefingPlayer.open(context, file) }.getOrElse { note = "Couldn't play the briefing"; return null }
-        mp.setOnCompletionListener { playing = false; PlaybackMemory.forget(context, memoryKey) }
+        mp.setOnCompletionListener { playing = false; finished = true; PlaybackMemory.forget(context, memoryKey) }
         player = mp; loadedFor = podcast.at; duration = mp.duration; note = ""
         val from = PlaybackMemory.resume(context, memoryKey, mp)
         if (from > 0) { position = from; note = "Picking up at ${PlaybackMemory.format(from)}" }
