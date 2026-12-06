@@ -103,7 +103,7 @@ public sealed class LocalLlm : IDisposable
     {
         var exe = ServerExe()!;
         var model = ModelFile()!;
-        var args = $"-m \"{model}\" --host 127.0.0.1 --port {_settings.Port} -c {_settings.ContextTokens} --jinja -ngl 99 " +
+        var args = $"-m \"{model}\" --host 127.0.0.1 --port {_settings.Port} -c {_settings.ContextTokens} --jinja " +
                    $"--no-webui --parallel 1 {_settings.ExtraArgs}";
         var psi = new ProcessStartInfo(exe, args)
         {
@@ -169,7 +169,19 @@ public sealed class LocalLlm : IDisposable
             .FirstOrDefault();
     }
 
+    private string? _modelCache;
+    private DateTime _modelCheckedAt = DateTime.MinValue;
+
+    // Checked at most every 30 s (it scans the folder and checks no part is still downloading).
     private string? ModelFile()
+    {
+        if (DateTime.Now - _modelCheckedAt < TimeSpan.FromSeconds(30)) return _modelCache;
+        _modelCache = FindModelFile();
+        _modelCheckedAt = DateTime.Now;
+        return _modelCache;
+    }
+
+    private string? FindModelFile()
     {
         if (!string.IsNullOrWhiteSpace(_settings.ModelPath)) return File.Exists(_settings.ModelPath) ? _settings.ModelPath : null;
         var models = Path.Combine(Root, "models");
