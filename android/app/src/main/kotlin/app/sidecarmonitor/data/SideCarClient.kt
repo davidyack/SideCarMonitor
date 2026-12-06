@@ -171,14 +171,19 @@ data class IdeaInfo(
     val deferred: Boolean = false, val deferredAt: String? = null, val deferScore: Int = 0,
     /** "Matured since you deferred it: ..." when it came back on its own (shown for two weeks). */
     val matured: String? = null,
+    /** Sent to PMCollab (off the main list, in filter=sent), when, and the questions asked about it (Ask), oldest first. */
+    val sent: Boolean = false, val sentAt: String? = null, val qa: List<IdeaQa> = emptyList(),
 )
+
+@Serializable
+data class IdeaQa(val at: String = "", val question: String = "", val answer: String = "")
 
 @Serializable
 data class IdeaScore(val at: String = "", val score: Int = 0, val reason: String = "")
 
 @Serializable
 data class IdeasInfo(val available: Boolean = false, val busy: Boolean = false, val lastResult: String = "", val ideas: List<IdeaInfo> = emptyList(),
-                     val pmcollab: Boolean = false, val deferredCount: Int = 0)
+                     val pmcollab: Boolean = false, val deferredCount: Int = 0, val sentCount: Int = 0)
 
 @Serializable
 data class MailItem(val id: String = "", val from: String = "", val subject: String = "", val received: String = "", val folder: String = "",
@@ -576,6 +581,30 @@ class SideCarClient(private val pairing: Pairing) {
         call(Request.Builder().url("$base/api/ideas?filter=$filter").build()).use { json.decodeFromString(it.body.string()) }
     }
     suspend fun ideaAction(id: String, action: String) = postJson("/api/ideas/$id/action", buildJsonObject { put("action", action) })
+
+    private val askClient: OkHttpClient by lazy {
+        client.newBuilder().apply { interceptors().remove(OfflineCache.interceptor) }.readTimeout(7, TimeUnit.MINUTES).build()
+    }
+
+    /**
+     * Ask about one idea (POST /api/ideas/{id}/ask, a user agent turn that may research: up to a few minutes). Sent once,
+     * never queued: the answer is the point. Returns (reply, null) or (null, what to show).
+     */
+    suspend fun ideaAsk(id: String, question: String): Pair<String?, String?> = withContext(Dispatchers.IO) {
+        val body = buildJsonObject { put("question", question) }.toString().toRequestBody("application/json".toMediaType())
+        try {
+            askClient.newCall(Request.Builder().url("$base/api/ideas/$id/ask").post(body).build()).execute().use { r ->
+                val o = runCatching { json.parseToJsonElement(r.body.string()).jsonObject }.getOrNull()
+                val reply = o?.get("reply")?.jsonPrimitive?.content
+                if (r.isSuccessful && !reply.isNullOrBlank()) reply to null
+                else null to (o?.get("error")?.jsonPrimitive?.content ?: if (r.code == 404) NOT_ON_KIOSK else "The kiosk returned HTTP ${r.code}")
+            }
+        } catch (e: java.net.SocketTimeoutException) {
+            null to "No answer yet; it may still arrive. Reopen Ask in a minute."
+        } catch (e: java.io.IOException) {
+            null to "Can't reach the kiosk right now."
+        }
+    }
 
     // ---- Meetings, forecast, LinkedIn suppress ----
     suspend fun meetings(): MeetingsInfo = withContext(Dispatchers.IO) { call(Request.Builder().url("$base/api/meetings").build()).use { json.decodeFromString(it.body.string()) } }

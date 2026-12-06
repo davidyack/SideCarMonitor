@@ -320,6 +320,40 @@ public sealed class KioskClient : IDisposable
         try { return JsonNode.Parse(text)?["error"]?.GetValue<string>(); } catch (Exception) { return null; }
     }
 
+    /// <summary>
+    /// One POST whose answer an agent turn writes and may take minutes (idea Ask with research): sent once, never
+    /// retried (a retry would ask the agent twice), and waits up to <paramref name="timeout"/>. Returns the status and
+    /// JSON body; throws <see cref="KioskOfflineException"/> when the kiosk can't be reached and TimeoutException when
+    /// it took too long.
+    /// </summary>
+    public async Task<(int Status, JsonNode? Body)> PostOnceAsync(string path, JsonNode body, TimeSpan timeout, CancellationToken ct = default)
+    {
+        if (_base is null && !await ConnectAsync(ct)) throw new KioskOfflineException();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(timeout);
+        using var req = new HttpRequestMessage(HttpMethod.Post, _base + path)
+        {
+            Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
+        };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _pairing.Key);
+        HttpResponseMessage r;
+        try { r = await LongClient.SendAsync(req, cts.Token); }
+        catch (HttpRequestException) { SetLink(null); throw new KioskOfflineException(); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new TimeoutException("The kiosk didn't answer in time."); }
+        using (r)
+        {
+            if (r.StatusCode == HttpStatusCode.Unauthorized) throw new UnauthorizedAccessException("The kiosk no longer accepts this pairing (it was reset).");
+            var text = await r.Content.ReadAsStringAsync(ct);
+            JsonNode? node = null;
+            try { node = text.Length > 0 ? JsonNode.Parse(text) : null; } catch (JsonException) { }
+            return ((int)r.StatusCode, node);
+        }
+    }
+
+    /// <summary>The same connection with no client timeout (callers set their own), for <see cref="PostOnceAsync"/>.</summary>
+    private HttpClient LongClient => _longClient ??= new HttpClient(_handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
+    private HttpClient? _longClient;
+
     /// <summary>Opens the chat WebSocket (/api/chat) on the address that last answered.</summary>
     public async Task<ChatConnection> OpenChatAsync(CancellationToken ct = default)
     {
@@ -336,6 +370,7 @@ public sealed class KioskClient : IDisposable
     {
         _http.Dispose();
         _slow.Dispose();
+        _longClient?.Dispose();
         _handler.Dispose();
     }
 }

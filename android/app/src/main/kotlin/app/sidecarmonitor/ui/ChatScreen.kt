@@ -304,7 +304,7 @@ private fun VoicePanel(state: UiState, onDone: () -> Unit, onExit: () -> Unit) {
 
 /** Light markdown for replies: paragraphs, "- " bullets, numbered lines, **bold**, `code`, and [links](https://...). */
 @Composable
-private fun Markdown(text: String) {
+internal fun Markdown(text: String) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (raw in text.trim().split('\n')) {
             val line = raw.trimEnd()
