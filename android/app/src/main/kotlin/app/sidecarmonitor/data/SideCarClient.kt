@@ -259,6 +259,22 @@ data class ShareAnalysis(val kind: String = "other", val title: String = "", val
 /** What a 404 means on a write: the kiosk is older than the phone app. */
 const val NOT_ON_KIOSK = "The kiosk doesn't know this yet (it needs an update)"
 
+/** Saved chats on the kiosk (GET /api/chats); [savedAt] is set when this is the read cache's copy (kiosk out of reach). */
+@Serializable
+data class ChatSummary(val id: String, val title: String = "", val created: String? = null, val updated: String? = null,
+                       val count: Int = 0, val local: Boolean = false, val preview: String = "")
+@Serializable
+data class LocalModelInfo(val available: Boolean = false, val name: String = "", val running: Boolean = false)
+@Serializable
+data class ChatsInfo(val chats: List<ChatSummary> = emptyList(), val local: LocalModelInfo = LocalModelInfo(),
+                     @kotlinx.serialization.Transient val savedAt: Long? = null)
+@Serializable
+data class SavedChatLine(val role: String = "", val text: String = "", val at: String? = null, val model: String? = null,
+                         val attachments: List<String>? = null)
+/** One saved chat (GET /api/chats/{id}). */
+@Serializable
+data class SavedChat(val id: String, val title: String = "", val local: Boolean = false, val lines: List<SavedChatLine> = emptyList())
+
 /** One message from the agent over the chat WebSocket. */
 data class ChatEvent(val type: String, val id: String?, val text: String?, val name: String?, val message: String?)
 
@@ -447,10 +463,44 @@ class SideCarClient(private val pairing: Pairing) {
         }
     }
 
+    // ---- Saved chats ----
+
+    /** The saved chats and what Local is. Null when the kiosk doesn't have chats yet (404). Throws when out of reach and nothing is saved. */
+    suspend fun chats(): ChatsInfo? = withContext(Dispatchers.IO) {
+        client.newCall(Request.Builder().url("$base/api/chats").build()).execute().use { r ->
+            if (r.code == 404) return@withContext null
+            if (!r.isSuccessful) throw IllegalStateException("Kiosk returned HTTP ${r.code}")
+            json.decodeFromString<ChatsInfo>(r.body.string()).copy(savedAt = r.header("X-SideCar-Saved-At")?.toLongOrNull())
+        }
+    }
+
+    /** One saved chat's lines (the read cache's copy when out of reach). Null when it's gone. */
+    suspend fun chat(id: String): SavedChat? = withContext(Dispatchers.IO) {
+        client.newCall(Request.Builder().url("$base/api/chats/$id").build()).execute().use { r ->
+            if (r.code == 404) return@withContext null
+            if (!r.isSuccessful) throw IllegalStateException("Kiosk returned HTTP ${r.code}")
+            json.decodeFromString<SavedChat>(r.body.string())
+        }
+    }
+
+    /** Deletes a saved chat for good (live, never queued). Null when done, else why not. */
+    suspend fun deleteChat(id: String): String? = withContext(Dispatchers.IO) {
+        try {
+            val (code, text) = live("POST", "/api/chats/$id/delete", "{}".toRequestBody("application/json".toMediaType()))
+            when {
+                code < 400 -> null
+                code == 404 -> NOT_ON_KIOSK
+                else -> runCatching { json.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
+                    ?: "The kiosk couldn't delete it (HTTP $code)"
+            }
+        } catch (e: java.io.IOException) { "The kiosk is out of reach, so the chat can't be deleted right now." }
+    }
+
     /** A queued chat message, answered as one turn (no live connection needed). Throws IOException to retry later. */
-    suspend fun ask(text: String, key: String, attachments: List<String> = emptyList()): String = withContext(Dispatchers.IO) {
+    suspend fun ask(text: String, key: String, attachments: List<String> = emptyList(), conversation: String? = null): String = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             put("text", text)
+            if (conversation != null) put("conversation", conversation)
             if (attachments.isNotEmpty()) put("attachments", kotlinx.serialization.json.JsonArray(attachments.map { kotlinx.serialization.json.JsonPrimitive(it) }))
         }.toString()
         when (val r = postRaw("/api/ask", body, key)) {
@@ -753,19 +803,24 @@ class SideCarClient(private val pairing: Pairing) {
             awaitClose { ws.close(1000, "bye") }
         }
 
-        fun send(text: String, attachments: List<String> = emptyList()) =
+        /** A chat message; [conversation] is the saved chat it belongs to and [local] picks the kiosk's local model. */
+        fun send(text: String, attachments: List<String> = emptyList(), conversation: String? = null, local: Boolean = false) =
             socket?.send(buildJsonObject {
                 put("type", "chat"); put("text", text)
                 if (attachments.isNotEmpty()) put("attachments", kotlinx.serialization.json.JsonArray(attachments.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+                if (conversation != null) { put("conversation", conversation); put("model", if (local) "local" else "cloud") }
             }.toString()) ?: false
 
         /** Sends once the connection is open (a typed message can otherwise go out before it is). */
-        suspend fun sendWhenOpen(text: String, attachments: List<String> = emptyList()): Boolean {
+        suspend fun sendWhenOpen(text: String, attachments: List<String> = emptyList(), conversation: String? = null, local: Boolean = false): Boolean {
             val ok = kotlinx.coroutines.withTimeoutOrNull(15_000) { opened.await() } ?: false
-            return ok && send(text, attachments)
+            return ok && send(text, attachments, conversation, local)
         }
 
-        fun endConversation() = socket?.send("""{"type":"end_conversation"}""") ?: false
+        /** Ends a saved chat on the kiosk (its memory pass). */
+        fun endConversation(conversation: String? = null) = socket?.send(buildJsonObject {
+            put("type", "end_conversation"); if (conversation != null) put("conversation", conversation)
+        }.toString()) ?: false
     }
 
     private fun call(req: Request): Response {

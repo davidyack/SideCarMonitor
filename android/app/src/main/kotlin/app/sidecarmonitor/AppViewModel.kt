@@ -42,7 +42,16 @@ data class ChatLine(val fromUser: Boolean, val text: String, val tools: List<Str
                     /** Set while the message waits in the outbox (the kiosk was out of reach). */
                     val outboxId: String? = null,
                     /** Pictures sent with the message (downscaled files in app storage). */
-                    val images: List<String> = emptyList())
+                    val images: List<String> = emptyList(),
+                    /** A reply written by the kiosk's local model (shown as a small "Local" label). */
+                    val local: Boolean = false)
+
+/** What files/chat-history.json keeps: the current chat (its kiosk id, Cloud or Local, and its lines). */
+@kotlinx.serialization.Serializable
+data class ChatHistory(val conversation: String = "", val local: Boolean = false, val lines: List<ChatLine> = emptyList())
+
+/** A new saved-chat id, made on the phone: "chat_" + 12 lowercase hex. */
+fun newConversationId(): String = "chat_" + java.util.UUID.randomUUID().toString().replace("-", "").take(12)
 
 data class UiState(
     val paired: Boolean = false,
@@ -63,6 +72,12 @@ data class UiState(
     val pendingImages: List<String> = emptyList(),
     /** Text to put in the chat's message box (from the share sheet's Ask SideCar); the chat takes it once. */
     val chatDraft: String? = null,
+    /** The saved chat on the kiosk that messages go to (New chat makes a new one; History opens an old one). */
+    val conversation: String = newConversationId(),
+    /** This chat answers with the kiosk's local model instead of the cloud. */
+    val chatLocal: Boolean = false,
+    /** What Local is on the kiosk (from /api/chats); null until known. */
+    val localModel: app.sidecarmonitor.data.LocalModelInfo? = null,
     val tasks: TasksPayload? = null,
     val openTask: TaskDetail? = null,
     val taskMessage: String? = null,
@@ -102,13 +117,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         Outbox.init(app)
         // The chat keeps its history (across closing it and app restarts) until you start a New chat.
         val historyFile = java.io.File(app.filesDir, "chat-history.json")
+        val historyJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
         runCatching {
-            val saved = kotlinx.serialization.json.Json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(ChatLine.serializer()), historyFile.readText())
-            _state.update { it.copy(lines = saved) }
+            val text = historyFile.readText()
+            // Older app versions kept just the list of lines.
+            val saved = if (text.trimStart().startsWith("[")) ChatHistory(lines = historyJson.decodeFromString(kotlinx.serialization.builtins.ListSerializer(ChatLine.serializer()), text))
+                else historyJson.decodeFromString(ChatHistory.serializer(), text)
+            _state.update { it.copy(lines = saved.lines, chatLocal = saved.local,
+                conversation = saved.conversation.takeIf { id -> Regex("^chat_[0-9a-f]{12}$").matches(id) } ?: it.conversation) }
         }
         viewModelScope.launch {
-            _state.map { it.lines }.distinctUntilChanged().collect { lines ->
-                runCatching { historyFile.writeText(kotlinx.serialization.json.Json.encodeToString(kotlinx.serialization.builtins.ListSerializer(ChatLine.serializer()), lines)) }
+            _state.map { ChatHistory(it.conversation, it.chatLocal, it.lines) }.distinctUntilChanged().collect { h ->
+                runCatching { historyFile.writeText(historyJson.encodeToString(ChatHistory.serializer(), h)) }
             }
         }
         OfflineCache.init(app)
@@ -142,6 +162,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun onAnswer(a: Outbox.Answer) = _state.update { s ->
+        // A reply for another saved chat stays there (it's in History on the kiosk).
+        if (a.conversation != null && a.conversation != s.conversation) return@update s
         val lines = s.lines.map { if (it.outboxId == a.id) it.copy(text = if (it.text.startsWith("\uD83C\uDFA4")) a.question else it.text, outboxId = null) else it }.toMutableList()
         if (lines.none { it.fromUser && it.text == a.question }) lines += ChatLine(true, a.question)
         lines += ChatLine(false, a.reply)
@@ -391,6 +413,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun openAssistant(startListening: Boolean) {
         _state.update { it.copy(assistantOpen = true) }
+        refreshLocalModel()
         if (startListening) talk()
     }
 
@@ -403,9 +426,73 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** New chat: the agent wraps up the old one (summary and facts) and the screen starts empty. */
     fun newChat() {
         stopTurn()
-        if (_state.value.lines.isNotEmpty()) chat?.endConversation()
-        _state.update { it.copy(lines = emptyList(), voiceMode = false) }
+        endCurrentChat()
+        // Keeps the last Cloud / Local choice.
+        _state.update { it.copy(lines = emptyList(), voiceMode = false, conversation = newConversationId()) }
     }
+
+    /** Leaving the current chat (New chat, or opening another from History): the kiosk does its memory pass. */
+    private fun endCurrentChat() {
+        val s = _state.value
+        if (s.lines.isNotEmpty()) chat?.endConversation(s.conversation)
+    }
+
+    // ---- Saved chats (History) and Cloud / Local -------------------------------------------------
+
+    /** Asks the kiosk what Local is (for the Cloud | Local switch). */
+    fun refreshLocalModel() {
+        viewModelScope.launch {
+            val info = runCatching { client?.chats() }.getOrNull() ?: return@launch
+            _state.update { it.copy(localModel = info.local) }
+        }
+    }
+
+    /** The saved chats for History (the read cache's copy when the kiosk is out of reach; see [ChatsInfo.savedAt]). */
+    suspend fun chats(): Result<app.sidecarmonitor.data.ChatsInfo?> {
+        val c = client ?: return Result.failure(IllegalStateException("Not paired"))
+        return runCatching { c.chats() }.onSuccess { info ->
+            if (info != null && info.savedAt == null) _state.update { it.copy(localModel = info.local) }
+        }
+    }
+
+    /** Cloud or Local for this chat (saved with it on the kiosk on the next message). */
+    fun setChatLocal(local: Boolean) {
+        if (local && _state.value.localModel?.available != true) return
+        _state.update { it.copy(chatLocal = local) }
+    }
+
+    /** Opens a saved chat from History: its lines on screen, and the next messages continue it. Null when done, else why not. */
+    suspend fun openSavedChat(id: String): String? {
+        val c = client ?: return "Not paired"
+        if (id == _state.value.conversation && _state.value.lines.isNotEmpty()) return null
+        val saved = try { c.chat(id) } catch (e: Exception) { return "Couldn't open that chat: ${e.message ?: "the kiosk is out of reach"}" }
+            ?: return "That chat is gone."
+        stopTurn()
+        endCurrentChat()
+        val lines = saved.lines.mapNotNull { l ->
+            val pictures = l.attachments.orEmpty().size
+            val note = if (pictures == 0) "" else if (pictures == 1) "\uD83D\uDCF7 A picture" else "\uD83D\uDCF7 $pictures pictures"
+            val text = listOf(note, l.text).filter { it.isNotBlank() }.joinToString("\n")
+            if (text.isBlank()) null
+            else ChatLine(fromUser = l.role == "user", text = text, local = l.role != "user" && isLocalModel(l.model))
+        }
+        _state.update { it.copy(lines = lines.takeLast(200), conversation = saved.id, voiceMode = false,
+            chatLocal = saved.local && it.localModel?.available != false) }
+        return null
+    }
+
+    /** Deletes a saved chat for good (live). If it's the one on screen, a new empty chat starts. Null when done, else why not. */
+    suspend fun deleteSavedChat(id: String): String? {
+        val c = client ?: return "Not paired"
+        val error = c.deleteChat(id)
+        if (error == null && id == _state.value.conversation) {
+            stopTurn()
+            _state.update { it.copy(lines = emptyList(), voiceMode = false, conversation = newConversationId()) }
+        }
+        return error
+    }
+
+    private fun isLocalModel(model: String?) = model != null && (model.startsWith("local", ignoreCase = true) || model.contains("qwen", ignoreCase = true))
 
     // ---- Chat pictures -------------------------------------------------------------------------
 
@@ -481,7 +568,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 setAssistant(AssistantState.Thinking, "Thinking…")
                 val heard = try { c.listen(wav) } catch (e: java.io.IOException) {
                     // Out of reach: keep the recording; it's transcribed and answered when the kiosk is back.
-                    val item = Outbox.queueAsk("", Outbox.saveAudio(wav))
+                    val item = Outbox.queueAsk("", Outbox.saveAudio(wav), conversation = _state.value.conversation)
                     addLine(ChatLine(true, "\uD83C\uDFA4 Voice message", outboxId = item.id))
                     voiceConversation = false
                     _state.update { it.copy(voiceMode = false) }
@@ -554,12 +641,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun respond(text: String, images: List<String> = emptyList()) {
         val c = client ?: return
         addLine(ChatLine(true, text, images = images))
+        // The chat this message belongs to, and Cloud / Local, as they were when it was sent.
+        val conversation = _state.value.conversation
+        val local = _state.value.chatLocal && _state.value.localModel?.available != false
+        replyLocal = local
         // If you're looking at a task, "it" means that task.
         val context = _state.value.openTask?.row?.let { "[Context: the user is looking at task ${it.id} \"${it.title}\"]\n" } ?: ""
         fun queueForLater() {
             // Out of reach: the message (and its pictures) waits in the outbox and is answered when the kiosk is back.
             chatJob?.cancel(); chat = null
-            val item = Outbox.queueAsk(context + text, images = images)
+            val item = Outbox.queueAsk(context + text, images = images, conversation = conversation) // answered with Cloud
             _state.update { s ->
                 val lines = s.lines.toMutableList()
                 val i = lines.indexOfLast { it.fromUser && it.text == text && it.images == images }
@@ -582,7 +673,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         replyId = null
         acceptedId = CompletableDeferred()
         replyDone = CompletableDeferred()
-        if (!connection.sendWhenOpen(context + text, attachmentIds)) { queueForLater(); return }
+        if (!connection.sendWhenOpen(context + text, attachmentIds, conversation, local)) { queueForLater(); return }
 
         coroutineScope {
             // Speak while the reply is still streaming: each finished sentence is synthesized by the kiosk
@@ -678,7 +769,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { s ->
                     val lines = s.lines.toMutableList()
                     if (lines.isNotEmpty() && !lines.last().fromUser) lines[lines.size - 1] = lines.last().copy(tools = lines.last().tools + label)
-                    else lines += ChatLine(false, "", listOf(label))
+                    else lines += ChatLine(false, "", listOf(label), local = replyLocal)
                     s.copy(lines = lines)
                 }
             }
@@ -694,6 +785,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** What a tool call looks like in the chat ("Searching the web"). */
     private fun toolLabel(name: String) = when {
+        name == "starting_local_model" -> "Starting the local model"
         name == "web_search" -> "Searching the web"
         name.startsWith("calendar") -> "Checking your calendars"
         name.startsWith("task") -> "Looking at your to-dos"
@@ -708,9 +800,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun upsertReply(text: String) = _state.update { s ->
         val lines = s.lines.toMutableList()
         if (lines.isNotEmpty() && !lines.last().fromUser) lines[lines.size - 1] = lines.last().copy(text = text)
-        else lines += ChatLine(false, text)
+        else lines += ChatLine(false, text, local = replyLocal)
         s.copy(lines = lines)
     }
+
+    /** Whether the reply being received comes from the local model (set when the message is sent). */
+    private var replyLocal = false
 
     /** A failure shows up in the conversation (not just the status line), so a send never silently disappears. */
     private fun showError(message: String) {
