@@ -26,6 +26,8 @@ public sealed partial class MainWindow
             catch (InvalidOperationException ex) { SystemEvents.Report("CoWorkStream not started", ex.Message, alert: true); }
         }
         WorkStreamView.Initialize(_workStream);
+        // The gateway is created earlier (StartAssistant), before this runs: hand it the client now.
+        if (_gateway is not null) _gateway.WorkStream = _workStream;
         if (_workStream is { } ws)
         {
             ws.Changed += () => DispatcherQueue.TryEnqueue(() =>
