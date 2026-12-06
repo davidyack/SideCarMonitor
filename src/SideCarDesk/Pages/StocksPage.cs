@@ -15,9 +15,10 @@ using static SideCarDesk.Pages.Ui;
 namespace SideCarDesk.Pages;
 
 /// <summary>
-/// The Stocks tile: your portfolios with market data from the kiosk (the Tradier token never leaves it). Left:
-/// Insights (total, today, gain, market, movers, concentration) and a card per portfolio with a month sparkline.
-/// Right: the selected portfolio's holdings (sort; every action under "…": Add holding, Import CSV, screenshots, Rename,
+/// The Stocks tile: your portfolios with market data from the kiosk (the Tradier token never leaves it). Three tabs
+/// (StocksInsightsView.cs): Insights (the whole page: Today's story and a dashboard of market, attribution, performance,
+/// exposure, income, calendar and monitor panels), Accounts (a card per portfolio, + to add one) and Retirement (coming
+/// next). Opening an account shows its detail with a one-line strip on top: the portfolio's holdings (sort; every action under "…": Add holding, Import CSV, screenshots, Rename,
 /// Delete) or a holding's price, ranges, volume, 1D/1M/1Y/5Y chart and your position (Edit, Remove); cash, CDs / bonds
 /// and other holdings show their manual price "as of", maturity and rate instead. The header has + (Add portfolio,
 /// with its ways to fill it) and the eye: dollar amounts are masked until revealed, for 5 min after the last input. Imports are
@@ -25,7 +26,7 @@ namespace SideCarDesk.Pages;
 /// with Ctrl+V or dropped onto a list with thumbnails, then read one by one), and open a review dialog (Add more
 /// screenshots merges more in); the reviewed rows and every other change go through the outbox (Desk.Send).
 /// </summary>
-public sealed class StocksPage(Desk desk) : DeskPage(desk)
+public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
 {
     private readonly StackPanel _left = new() { Spacing = 10 };
     private readonly StackPanel _right = new() { Spacing = 10 };
@@ -79,7 +80,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         _revealTimer.Start();
     }
 
-    public override void Hidden() => SetReveal(false);
+    public override void Hidden() { _visible = false; SetReveal(false); }
 
     private static readonly CultureInfo Us = CultureInfo.GetCultureInfo("en-US");
 
@@ -129,31 +130,35 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
     {
         var top = new Grid { ColumnSpacing = 12, Margin = new Thickness(24, 4, 24, 8) };
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         top.ColumnDefinitions.Add(new ColumnDefinition());
         // Header: a compact + (add a portfolio, with its import choices) and the eye that shows the dollar amounts.
-        var plus = new Button { Content = new FontIcon { Glyph = "", FontSize = 16 }, Padding = new Thickness(10, 6, 10, 6), Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
-        AutomationProperties.SetName(plus, "Add portfolio");
-        ToolTipService.SetToolTip(plus, "Add portfolio");
-        plus.Click += async (_, _) => await AddPortfolioAsync();
+        _plus = new Button { Content = new FontIcon { Glyph = "", FontSize = 16 }, Padding = new Thickness(10, 6, 10, 6), Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+        AutomationProperties.SetName(_plus, "Add portfolio");
+        ToolTipService.SetToolTip(_plus, "Add portfolio");
+        _plus.Click += async (_, _) => await AddPortfolioAsync();
         _eye.Click += (_, _) => SetReveal(!_revealed);
         _revealTimer.Tick += (_, _) => SetReveal(false);
-        SetReveal(false);
-        top.Children.Add(Row(plus, _eye));
+        top.Children.Add(_tabHost);
+        var buttons = Row(_plus, _eye);
+        buttons.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(buttons, 1);
+        top.Children.Add(buttons);
         _status.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(_status, 1);
+        Grid.SetColumn(_status, 2);
         top.Children.Add(_status);
 
-        var body = new Grid { ColumnSpacing = 16, Margin = new Thickness(24, 0, 24, 16) };
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star), MinWidth = 340 });
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star) });
-        body.Children.Add(new ScrollViewer { Content = _left });
-        var right = new Border
-        {
-            Background = Res("PanelBackground"), BorderBrush = Res("PanelBorder"), BorderThickness = new Thickness(1), Padding = new Thickness(16),
-            Child = new ScrollViewer { Content = _right },
-        };
-        Grid.SetColumn(right, 1);
-        body.Children.Add(right);
+        // One tab at a time fills the page: Insights, Accounts (list or one account's detail) or Retirement.
+        var body = new Grid { Margin = new Thickness(24, 0, 24, 16) };
+        _insightsView = new ScrollViewer { Content = _insights, Padding = new Thickness(0, 0, 12, 0) };
+        _accountsView = new ScrollViewer { Content = _left, Padding = new Thickness(0, 0, 12, 0) };
+        _detailView = new ScrollViewer { Content = _right, Padding = new Thickness(0, 0, 12, 0) };
+        _retirementView = new ScrollViewer { Content = _retirement };
+        body.Children.Add(_insightsView);
+        body.Children.Add(_accountsView);
+        body.Children.Add(_detailView);
+        body.Children.Add(_retirementView);
+        SetReveal(false);
 
         var root = new Grid { AllowDrop = true, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -194,9 +199,9 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
 
     public override async Task LoadAsync()
     {
+        _visible = true;
         _data = await Client.GetJsonAsync("/api/stocks");
         if (_pid is not null && !Arr(_data, "portfolios").Any(p => Str(p, "id") == _pid)) { _pid = null; _symbol = null; _portfolio = null; }
-        _pid ??= Str(Arr(_data, "portfolios").FirstOrDefault(), "id");
         if (_pid is not null)
         {
             try { _portfolio = await Client.GetJsonAsync($"/api/stocks/portfolios/{Enc(_pid)}"); }
@@ -223,49 +228,58 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
             : Str(_data, "problem");
         _status.Text = _progress ?? (_importing ? "Reading the import on the kiosk…" : why ?? AsOf(_data) ?? "");
         _status.Foreground = Res(why is null && !_importing ? "MutedText" : "WarnBrush");
-        DrawLeft(available);
-        DrawRight();
+        if (_insightsView is null) return; // not built yet
+        _tabHost.Children.Clear();
+        _tabHost.Children.Add(TabBar());
+        var detail = _tab == StocksTab.Accounts && _pid is not null;
+        _plus.Visibility = _tab == StocksTab.Accounts && !detail ? Visibility.Visible : Visibility.Collapsed;
+        _insightsView.Visibility = _tab == StocksTab.Insights ? Visibility.Visible : Visibility.Collapsed;
+        _accountsView!.Visibility = _tab == StocksTab.Accounts && !detail ? Visibility.Visible : Visibility.Collapsed;
+        _detailView!.Visibility = detail ? Visibility.Visible : Visibility.Collapsed;
+        _retirementView!.Visibility = _tab == StocksTab.Retirement ? Visibility.Visible : Visibility.Collapsed;
+        switch (_tab)
+        {
+            case StocksTab.Insights: DrawInsights(available); break;
+            case StocksTab.Retirement: DrawRetirement(); break;
+            default:
+                if (detail) DrawRight();
+                else DrawLeft(available);
+                break;
+        }
     }
+
+    private readonly StackPanel _tabHost = new() { VerticalAlignment = VerticalAlignment.Center };
+    private Button _plus = null!;
+    private ScrollViewer? _insightsView, _accountsView, _detailView, _retirementView;
 
     private void DrawLeft(bool available)
     {
         _left.Children.Clear();
-        if (!available) return;
+        if (_data is null) { _left.Children.Add(Muted("Loading…")); return; }
+        if (!available) { _left.Children.Add(Muted(Str(_data, "problem") ?? "Stocks is turned off on the kiosk.")); return; }
         var t = _data!["totals"];
         var priced = Int(t, "priced") > 0;
-        var ins = new StackPanel { Spacing = 4 };
-        ins.Children.Add(Muted("Insights", 13));
-        ins.Children.Add(new TextBlock { Text = priced ? Total(D(t, "value")) : "--", FontSize = 32, FontWeight = FontWeights.SemiBold });
-        ins.Children.Add(Colored("Today " + AChange(priced ? D(t, "dayChange") : null, D(t, "dayChangePct")), UpDown(D(t, "dayChange"))));
-        if (D(t, "gain") is { } gain)
-            ins.Children.Add(Colored("Gain " + AChange(gain, D(t, "gainPct")) + (Int(t, "costCovered") < Int(t, "priced") ? $" · {Int(t, "costCovered")} of {Int(t, "priced")} with cost" : ""), UpDown(gain), 14));
-        if (!_revealed && priced) ins.Children.Add(Muted("Account totals are hidden: click the eye to show them for 5 minutes.", 12));
-        var alloc = _data["insights"]?["allocation"];
-        if (D(alloc, "cashPct") is { } cp && D(alloc, "fixedPct") is { } fp && (cp > 0 || fp > 0))
-            ins.Children.Add(Muted($"Cash {cp.ToString("0.#", Us)}% · Fixed income {fp.ToString("0.#", Us)}%", 13));
-        foreach (var mt in Arr(_data["insights"], "maturities"))
-        {
-            var matured = Int(mt, "days") < 0;
-            ins.Children.Add(Colored($"{(matured ? "⚠" : "⏳")} {Str(mt, "name") ?? Str(mt, "symbol")}: {Str(mt, "note")} ({Str(mt, "date")})" + (D(mt, "value") is { } mv ? " · " + A(mv) : ""),
-                matured ? "WarnBrush" : "MutedText", 13));
-        }
-        var m = _data["market"];
-        var market = m is null ? null : (Str(m, "description") is { Length: > 0 } d ? d : Str(m, "state"))
-            + (Str(m, "nextChange") is { Length: > 0 } nc && Str(m, "nextState") is { Length: > 0 } ns ? $" · {ns} at {nc} ET" : "");
-        ins.Children.Add(Muted(string.Join(" · ", new[] { market, AsOf(_data), Int(t, "unpriced") > 0 ? $"{Int(t, "unpriced")} without a price" : null }.Where(s => !string.IsNullOrEmpty(s))), 13));
-        var movers = Arr(_data["insights"], "up").Concat(Arr(_data["insights"], "down")).ToList();
-        if (movers.Count > 0)
-        {
-            ins.Children.Add(Muted("Top movers", 13));
-            foreach (var mv in movers) ins.Children.Add(MoverLine(mv));
-        }
-        foreach (var c in Arr(_data["insights"], "concentration"))
-            ins.Children.Add(Colored($"⚠ {Str(c, "symbol")} is {D(c, "weight") ?? 0:0}% of {Str(c, "portfolio") ?? "everything"}", "WarnBrush", 14));
-        _left.Children.Add(Card(ins));
+        // A compact summary over the accounts: the total stays behind the eye.
+        var head = new WrapPanel { Gap = 24, Margin = new Thickness(0, 0, 0, 4) };
+        head.Children.Add(Stack(1, Muted("All accounts", 12), new TextBlock { Text = priced ? Total(D(t, "value")) : "--", FontSize = 24, FontWeight = FontWeights.SemiBold }));
+        head.Children.Add(Stack(1, Muted("Day change", 12), Colored(priced ? Change(D(t, "dayChange"), D(t, "dayChangePct")) : "--", UpDown(D(t, "dayChange")), 17)));
+        if (D(t, "gain") is { } gain) head.Children.Add(Stack(1, Muted("Unrealized gain/loss", 12), Colored(Change(gain, D(t, "gainPct")), UpDown(gain), 17)));
+        if (!_revealed && priced) head.Children.Add(Muted("Account totals are hidden: click the eye to show them for 5 minutes.", 12));
+        _left.Children.Add(head);
+        foreach (var mt in Arr(_data["insights"], "maturities").Where(m => Int(m, "days") < 0))
+            _left.Children.Add(Colored($"⚠ {Str(mt, "name") ?? Str(mt, "symbol")}: {Str(mt, "note")} ({Str(mt, "date")}): update or remove it", "WarnBrush", 13));
 
         var portfolios = Arr(_data, "portfolios").Where(p => p is not null).ToList();
-        if (portfolios.Count == 0) _left.Children.Add(Muted("No portfolios yet. Click + to add one (enter holdings, import a CSV or screenshots), or drop your broker's file here."));
-        foreach (var p in portfolios) _left.Children.Add(PortfolioCard(p!));
+        if (portfolios.Count == 0)
+        {
+            _left.Children.Add(Card(Stack(10, Heading("No accounts yet", 18),
+                Muted("Click + to add one: enter holdings, import your broker's CSV or read screenshots. You can also drop a .csv or screenshots onto this page.", 14))));
+            return;
+        }
+        var dash = new Dashboard(760, 1240);
+        dash.Set(portfolios.Select(p => (UIElement)PortfolioCard(p!)));
+        _left.Children.Add(dash);
+        _left.Children.Add(Muted("Market values and day change from Tradier via the kiosk" + (AsOf(_data) is { } a ? ", " + a : "") + ". Click an account for its holdings, allocation, income and performance.", 12));
     }
 
     private static Grid MoverLine(JsonNode? mv)
@@ -293,8 +307,8 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         var text = new StackPanel { Spacing = 2 };
         text.Children.Add(Heading(Str(p, "name") ?? "Portfolio", 17));
         text.Children.Add(new TextBlock { Text = priced ? Total(D(p, "value")) : "--", FontSize = 22 });
-        text.Children.Add(Colored(AChange(priced ? D(p, "dayChange") : null, D(p, "dayChangePct")), UpDown(D(p, "dayChange")), 14));
-        if (D(p, "gain") is { } gain) text.Children.Add(Colored("Gain " + AChange(gain, D(p, "gainPct")), UpDown(gain), 13));
+        text.Children.Add(Colored("Day " + AChange(priced ? D(p, "dayChange") : null, D(p, "dayChangePct")), UpDown(D(p, "dayChange")), 14));
+        if (D(p, "gain") is { } gain) text.Children.Add(Colored("Unrealized " + AChange(gain, D(p, "gainPct")), UpDown(gain), 13));
         var movers = Arr(p, "topMovers").Select(mv => $"{Str(mv, "symbol")} {Pct(D(mv, "changePct"))}").ToList();
         var n = Int(p, "holdingsCount");
         text.Children.Add(Muted($"{n} holding{(n == 1 ? "" : "s")}" + (movers.Count > 0 ? " · " + string.Join("  ", movers) : ""), 13));
@@ -310,11 +324,12 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         var b = new Button
         {
             Content = g, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(14), Background = Res(id == _pid ? "PanelBorder" : "PanelBackground"),
+            Padding = new Thickness(16), Background = Res("PanelBackground"), CornerRadius = new CornerRadius(8),
         };
+        AutomationProperties.SetName(b, Str(p, "name") ?? "Portfolio");
         b.Click += async (_, _) =>
         {
-            _pid = id; _symbol = null; _portfolio = null;
+            OpenPortfolio(id); _portfolio = null;
             Draw();
             await ReloadAsync();
         };
@@ -327,45 +342,51 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
     {
         _right.Children.Clear();
         if (_pid is null) { _right.Children.Add(Muted("Add a portfolio to start.")); return; }
-        if (_portfolio is null || Str(_portfolio, "id") != _pid) { _right.Children.Add(Muted(KioskOffline ? "Not saved on this PC yet; it shows once the kiosk is in reach." : "Loading…")); return; }
+        if (_portfolio is null || Str(_portfolio, "id") != _pid)
+        {
+            _right.Children.Add(Btn("Accounts", () => { _pid = null; _symbol = null; _portfolio = null; Draw(); }, "\uE72B"));
+            _right.Children.Add(Muted(KioskOffline ? "Not saved on this PC yet; it shows once the kiosk is in reach." : "Loading the account…"));
+            return;
+        }
         if (_symbol is not null) { DrawHolding(); return; }
 
         var p = _portfolio;
         var holdings = Arr(p, "holdings").Where(h => h is not null).Select(h => h!).ToList();
         var priced = holdings.Any(h => D(h, "value") is not null);
-        // Name with every portfolio action under "…" (Add holding, Import CSV, From screenshots, Paste, Rename, Delete).
-        var title = new Grid { ColumnSpacing = 8 };
+        // Back to Accounts, the name with every portfolio action under "…", and the one-line strip.
+        var title = new Grid { ColumnSpacing = 12 };
+        title.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         title.ColumnDefinitions.Add(new ColumnDefinition());
         title.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        title.Children.Add(Heading(Str(p, "name") ?? "Portfolio", 22));
+        title.Children.Add(Btn("Accounts", () => { _pid = null; _symbol = null; _portfolio = null; Draw(); }, "\uE72B"));
+        var name = Heading(Str(p, "name") ?? "Portfolio", 24);
+        name.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(name, 1);
+        title.Children.Add(name);
         var more = PortfolioMenuButton();
-        Grid.SetColumn(more, 1);
+        Grid.SetColumn(more, 2);
         title.Children.Add(more);
         _right.Children.Add(title);
-        _right.Children.Add(new TextBlock { Text = priced ? Total(D(p, "value")) : "--", FontSize = 30, FontWeight = FontWeights.SemiBold });
-        _right.Children.Add(Colored("Today " + AChange(priced ? D(p, "dayChange") : null, D(p, "dayChangePct")), UpDown(D(p, "dayChange"))));
-        if (D(p, "gain") is { } gain) _right.Children.Add(Colored("Gain " + AChange(gain, D(p, "gainPct")), UpDown(gain)));
-        var palloc = p["allocation"];
-        if (D(palloc, "cashPct") is { } pcp && D(palloc, "fixedPct") is { } pfp && (pcp > 0 || pfp > 0))
-            _right.Children.Add(Muted($"Cash {pcp.ToString("0.#", Us)}% · Fixed income {pfp.ToString("0.#", Us)}%", 13));
+        _right.Children.Add(AccountSummary(p, priced));
         foreach (var c in Arr(p, "concentration"))
-            _right.Children.Add(Colored($"⚠ {Str(c, "symbol")} is {D(c, "weight") ?? 0:0}% of this portfolio", "WarnBrush", 14));
+            _right.Children.Add(Colored($"⚠ Concentration: {Str(c, "symbol")} is {D(c, "weight") ?? 0:0.0}% of this account", "WarnBrush", 14));
         var line = Arr(p, "sparkline").Select(v => v is JsonValue jv && jv.TryGetValue<double>(out var d) ? d : (double?)null).OfType<double>().ToList();
-        if (line.Count >= 2 && _revealed) _right.Children.Add(LineChart(line, 90, Res(line[^1] >= line[0] ? "OkBrush" : "AlertBrush")));
+        if (line.Count >= 2 && _revealed) _right.Children.Add(Stack(2, Muted("Market value, last month (shown while totals are revealed)", 12), LineChart(line, 80, Res(line[^1] >= line[0] ? "OkBrush" : "AlertBrush"))));
 
-        var sorts = new (string Key, string Label)[] { ("value", "Value"), ("day", "Today"), ("gain", "Gain"), ("weight", "Weight"), ("symbol", "A–Z") };
-        _right.Children.Add(Tabs(sorts.Select(s => s.Label), sorts.First(s => s.Key == _sort).Label, label => { _sort = sorts.First(s => s.Label == label).Key; DrawRight(); }));
-
-        IEnumerable<JsonNode> sorted = _sort switch
+        if (holdings.Count == 0)
+            _right.Children.Add(Card(Stack(8, Heading("No holdings yet", 17), Muted("Use … to add one, import a CSV or read screenshots, or drop a file here.", 14))));
+        else
         {
-            "day" => holdings.OrderByDescending(h => D(h, "changePct") ?? double.NegativeInfinity),
-            "gain" => holdings.OrderByDescending(h => D(h, "gainPct") ?? double.NegativeInfinity),
-            "weight" => holdings.OrderByDescending(h => D(h, "weight") ?? -1),
-            "symbol" => holdings.OrderBy(h => Str(h, "symbol"), StringComparer.Ordinal),
-            _ => holdings.OrderByDescending(h => D(h, "value") ?? -1),
-        };
-        if (holdings.Count == 0) _right.Children.Add(Muted("No holdings yet. Use … to add one, import a CSV or read screenshots, or drop a file here."));
-        foreach (var h in sorted) _right.Children.Add(HoldingRow(h));
+            var tableCard = Card(Stack(8, Heading("Holdings", 17), HoldingsTable(holdings),
+                Muted($"{holdings.Count} holding{(holdings.Count == 1 ? "" : "s")} · click a column to sort, a row for detail · prices from Tradier via the kiosk" + (AsOf(p) is { } a ? ", " + a : "") +
+                      " · CD price is % of par, shares column shows face", 12)));
+            tableCard.CornerRadius = new CornerRadius(8);
+            _right.Children.Add(tableCard);
+        }
+        var dash = new Dashboard(900, 1500);
+        dash.Set(AccountPanels(p));
+        _right.Children.Add(dash);
+        if (p["insights"] is null && holdings.Count > 0) _right.Children.Add(Muted("Allocation, income, performance and the CD ladder show once the kiosk is updated.", 12));
         if (Str(p, "problem") is { } problem) _right.Children.Add(Colored(problem, "WarnBrush", 13));
     }
 
@@ -470,7 +491,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
             var id = NewPortfolioId();
             var r = await Desk.Send("/api/stocks/portfolios", new JsonObject { ["name"] = label, ["id"] = id }, "New portfolio", $"Created {label}");
             if (!r.Accepted) return;
-            _pid = id; _symbol = null;
+            OpenPortfolio(id);
             await ReloadAsync();
             if (pick == 0) await HoldingDialogAsync(null, id);
             return;
@@ -491,54 +512,70 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         var sym = _symbol!;
         var held = Arr(_portfolio, "holdings").FirstOrDefault(h => Str(h, "symbol") == sym);
         if (held is not null && IsManual(held)) { DrawManualHolding(held); return; }
-        _right.Children.Add(Btn("Back to " + (Str(_portfolio, "name") ?? "the portfolio"), () => { _symbol = null; DrawRight(); }, ""));
-        _right.Children.Add(Heading(sym, 24));
+        _right.Children.Add(Btn("Back to " + (Str(_portfolio, "name") ?? "the account"), () => { _symbol = null; DrawRight(); }, "\uE72B"));
+        var head = new StackPanel { Spacing = 2 };
+        head.Children.Add(Heading(sym, 26));
         var desc = Muted(Str(held, "description") ?? "", 14);
-        _right.Children.Add(desc);
-        var price = new TextBlock { Text = Money(D(held, "last")), FontSize = 30, FontWeight = FontWeights.SemiBold };
-        _right.Children.Add(price);
-        var change = Colored(Change(D(held, "change"), D(held, "changePct")), UpDown(D(held, "change")));
-        _right.Children.Add(change);
+        head.Children.Add(desc);
+        var priceLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
+        var price = new TextBlock { Text = Money(D(held, "last")), FontSize = 32, FontWeight = FontWeights.SemiBold };
+        priceLine.Children.Add(price);
+        var change = Colored(Change(D(held, "change"), D(held, "changePct")), UpDown(D(held, "change")), 17);
+        change.VerticalAlignment = VerticalAlignment.Center;
+        priceLine.Children.Add(change);
+        head.Children.Add(priceLine);
+        head.Children.Add(Muted("Price from Tradier via the kiosk" + (AsOf(_portfolio) is { } a ? ", " + a : ""), 12));
+        _right.Children.Add(head);
 
-        var chartHost = new Grid { Height = 220, Background = Res("PanelBorder") };
-        var chartNote = Muted("Loading…", 13);
+        var chartHost = new Grid { Height = 260 };
+        var chartNote = Muted("Loading the chart…", 13);
         chartNote.HorizontalAlignment = HorizontalAlignment.Center; chartNote.VerticalAlignment = VerticalAlignment.Center;
         chartHost.Children.Add(chartNote);
         var chartLabels = Muted("", 12);
         var ranges = new (string Key, string Label)[] { ("1d", "1D"), ("1m", "1M"), ("1y", "1Y"), ("5y", "5Y") };
-        _right.Children.Add(Tabs(ranges.Select(r => r.Label), ranges.First(r => r.Key == _range).Label, label =>
+        var cost = D(held, "costPerShare");
+        var chartCard = Panel("Price", Stack(8, Tabs(ranges.Select(r => r.Label), ranges.First(r => r.Key == _range).Label, label =>
         {
             _range = ranges.First(r => r.Label == label).Key;
-            _ = LoadChartAsync(sym, chartHost, chartLabels);
-        }));
-        _right.Children.Add(chartHost);
-        _right.Children.Add(chartLabels);
+            _ = LoadChartAsync(sym, chartHost, chartLabels, cost);
+        }), chartHost, chartLabels), "Hover to read a price · dashed = previous close (1D) · dotted = your average cost");
 
         var stats = new StackPanel { Spacing = 4 };
-        _right.Children.Add(stats);
+        var fundamentals = new StackPanel { Spacing = 10 };
+        fundamentals.Children.Add(Muted("Loading key stats…", 13));
+        var statsCard = Panel("Key stats", Stack(12, fundamentals, stats));
 
+        var cards = new List<UIElement> { chartCard };
         if (held is not null)
         {
             var pos = new StackPanel { Spacing = 4 };
-            pos.Children.Add(Muted("Your position", 13));
-            pos.Children.Add(Stat("Shares", Shares(D(held, "shares"))));
-            pos.Children.Add(Stat("Value", A(D(held, "value"))));
-            pos.Children.Add(Stat("Today", AChange(D(held, "dayChange"), D(held, "changePct")), UpDown(D(held, "dayChange"))));
-            pos.Children.Add(Stat("Cost per share", D(held, "costPerShare") is { } cps ? Money(cps) : "Not known"));
-            if (D(held, "costBasis") is { } cb) pos.Children.Add(Stat("Cost basis", A(cb)));
-            if (D(held, "gain") is { } g) pos.Children.Add(Stat("Gain", AChange(g, D(held, "gainPct")), UpDown(g)));
-            if (D(held, "weight") is { } w) pos.Children.Add(Stat("Weight", w.ToString("0.0", Us) + "%"));
-            if (Str(held, "acquired") is { } acq) pos.Children.Add(Stat("Acquired", acq));
+            pos.Children.Add(Stat("Shares", Shares(D(held, "shares")) is { Length: > 0 } sh ? double.Parse(sh, Us).ToString("#,##0.####", Us) : "--"));
+            pos.Children.Add(Stat("Average cost", D(held, "costPerShare") is { } cps ? Money(cps) : "Not known"));
+            pos.Children.Add(Stat("Market value", A(D(held, "value"))));
+            pos.Children.Add(Stat("Cost basis", D(held, "costBasis") is { } cb ? A(cb) : "--"));
+            pos.Children.Add(Stat("Unrealized gain/loss", D(held, "gain") is { } g ? Change(g, D(held, "gainPct")) : "--", UpDown(D(held, "gain"))));
+            pos.Children.Add(Stat("Day change", AChange(D(held, "dayChange"), D(held, "changePct")), UpDown(D(held, "dayChange"))));
+            pos.Children.Add(Stat("Weight in account", P1(D(held, "weight"))));
+            var total = D(_data?["totals"], "value");
+            pos.Children.Add(Stat("Weight overall", D(held, "value") is { } hv && total is > 0 ? P1(hv / total.Value * 100) : "--"));
+            if (YieldOf(sym) is { } y) pos.Children.Add(Stat("Yield on market value", P1(y)));
+            if (Str(held, "acquired") is { } acq) pos.Children.Add(Stat("Acquired", Date(acq, "MMM d, yyyy")));
             if (Str(held, "note") is { Length: > 0 } note) pos.Children.Add(Stat("Note", note));
             pos.Children.Add(Actions(
-                Btn("Edit", () => HoldingDialogAsync(held), "", accent: true),
-                Btn("Remove", () => RemoveAsync(sym), "")));
-            _right.Children.Add(Card(pos));
-            _right.Children.Add(MonitorCard(held));
+                Btn("Edit", () => HoldingDialogAsync(held), "\uE70F", accent: true),
+                Btn("Remove", () => RemoveAsync(sym), "\uE74D")));
+            cards.Add(Panel("Your position", pos));
+            cards.Add(statsCard);
+            cards.Add(MonitorCard(held));
         }
+        else cards.Add(statsCard);
+        var dash = new Dashboard(1000, 99999);
+        dash.Set(cards);
+        _right.Children.Add(dash);
 
-        _ = LoadChartAsync(sym, chartHost, chartLabels);
+        _ = LoadChartAsync(sym, chartHost, chartLabels, cost);
         _ = LoadQuoteAsync(sym, desc, price, change, stats);
+        _ = LoadStatsAsync(sym, fundamentals, D(held, "last"));
     }
 
     /// <summary>Cash, a CD / bond or other: no quote or chart, the price you or the import set ("as of"), maturity and rate.</summary>
@@ -564,18 +601,18 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
                 pos.Children.Add(Stat("Rate", D(held, "rate") is { } r ? r.ToString("0.###", Us) + "%" : "--"));
                 pos.Children.Add(Stat("Maturity", Str(held, "maturity") ?? "--"));
                 if (!matured && Str(held, "maturityNote") is { } note) pos.Children.Add(Stat("", note));
-                if (D(held, "costBasis") is { } cb) pos.Children.Add(Stat("Cost", A(cb)));
-                if (D(held, "gain") is { } g) pos.Children.Add(Stat("Gain", AChange(g, D(held, "gainPct")), UpDown(g)));
+                if (D(held, "costBasis") is { } cb) pos.Children.Add(Stat("Cost basis", A(cb)));
+                if (D(held, "gain") is { } g) pos.Children.Add(Stat("Unrealized gain/loss", AChange(g, D(held, "gainPct")), UpDown(g)));
                 if (!sym.StartsWith("FI-", StringComparison.Ordinal)) pos.Children.Add(Stat("CUSIP", sym));
                 break;
             default:
                 pos.Children.Add(Stat("Shares", Shares(D(held, "shares"))));
                 pos.Children.Add(Stat("Price", D(held, "price") is { } op ? Money(op) : "Not set"));
-                pos.Children.Add(Stat("Cost per share", D(held, "costPerShare") is { } cps ? Money(cps) : "Not known"));
-                if (D(held, "gain") is { } g2) pos.Children.Add(Stat("Gain", AChange(g2, D(held, "gainPct")), UpDown(g2)));
+                pos.Children.Add(Stat("Average cost", D(held, "costPerShare") is { } cps ? Money(cps) : "Not known"));
+                if (D(held, "gain") is { } g2) pos.Children.Add(Stat("Unrealized gain/loss", AChange(g2, D(held, "gainPct")), UpDown(g2)));
                 break;
         }
-        if (D(held, "weight") is { } w) pos.Children.Add(Stat("Weight", w.ToString("0.0", Us) + "%"));
+        if (D(held, "weight") is { } w) pos.Children.Add(Stat("Weight in account", w.ToString("0.0", Us) + "%"));
         if (Str(held, "note") is { Length: > 0 } n) pos.Children.Add(Stat("Note", n));
         pos.Children.Add(Muted("No day change: the price is what you or the import set. Update it when your statement changes.", 12));
         pos.Children.Add(Actions(
@@ -710,7 +747,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         if (D(q, "bid") is not null || D(q, "ask") is not null) stats.Children.Add(Stat("Bid / ask", $"{Num(D(q, "bid"))} / {Num(D(q, "ask"))}"));
     }
 
-    private async Task LoadChartAsync(string sym, Grid host, TextBlock labels)
+    private async Task LoadChartAsync(string sym, Grid host, TextBlock labels, double? cost = null)
     {
         var range = _range;
         JsonNode? c = null;
@@ -723,18 +760,18 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         labels.Text = "";
         if (points.Count < 2)
         {
-            var note = Muted(problem ?? Str(c, "problem") ?? "No chart data", 13);
+            var note = Muted(problem ?? Str(c, "problem") ?? "No chart data for this range yet.", 13);
             note.HorizontalAlignment = HorizontalAlignment.Center; note.VerticalAlignment = VerticalAlignment.Center;
             host.Children.Add(note);
             return;
         }
         var values = points.Select(p => p.P).ToList();
         var baseline = range == "1d" ? D(c, "prevClose") : null;
-        var up = values[^1] >= (baseline ?? values[0]);
-        var chart = LineChart(values, 204, Res(up ? "OkBrush" : "AlertBrush"), baseline);
-        chart.Margin = new Thickness(8);
-        host.Children.Add(chart);
-        labels.Text = $"{points[0].T.Replace('T', ' ')}   ·   {Num(values.Min())} – {Num(values.Max())}   ·   {points[^1].T.Replace('T', ' ')}";
+        host.Children.Add(PriceChart(points, 260, baseline, cost, range));
+        var first = baseline ?? values[0];
+        var move = values[^1] - first;
+        string When(string t) => DateTime.TryParse(t, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? (range == "1d" ? d.ToString("h:mm tt", Us) : d.ToString("MMM d, yyyy", Us)) : t;
+        labels.Text = $"{When(points[0].T)} – {When(points[^1].T)}  ·  low {Num(values.Min())}  ·  high {Num(values.Max())}  ·  change {Change(move, first != 0 ? move / first * 100 : null)}";
     }
 
     /// <summary>A line through the values, redrawn to the box's size; <paramref name="baseline"/> (yesterday's close) dashed.</summary>
@@ -769,7 +806,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         if (string.IsNullOrWhiteSpace(name)) return;
         var id = NewPortfolioId();
         var r = await Desk.Send("/api/stocks/portfolios", new JsonObject { ["name"] = name, ["id"] = id }, "New portfolio", $"Created {name}");
-        if (r.Accepted) { _pid = id; _symbol = null; await ReloadAsync(); }
+        if (r.Accepted) { OpenPortfolio(id); await ReloadAsync(); }
     }
 
     private async Task RenameAsync()
@@ -1456,7 +1493,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         var count = keep.Count;
         if ((await Desk.Send($"/api/stocks/portfolios/{Enc(id)}/holdings/bulk", body, "Import holdings", $"Saved {count} holding{(count == 1 ? "" : "s")}")).Accepted)
         {
-            _pid = id; _symbol = null;
+            OpenPortfolio(id);
             await ReloadAsync();
         }
     }

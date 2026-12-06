@@ -14,6 +14,7 @@ public sealed partial class MainWindow
     private SecEdgar? _sec;
     private StockTools? _stockTools;
     private PositionMonitor? _positionMonitor;
+    private StocksInsights? _stocksInsights;
 
     private void StartPositionMonitor()
     {
@@ -41,7 +42,16 @@ public sealed partial class MainWindow
             if (_settings.Stocks.MonitorEnabled) _positionMonitor.Start();
         }
         StocksView.PositionFiles = _positionFiles;
-        if (_gateway is not null) { _gateway.PositionFiles = _positionFiles; _gateway.Monitor = _positionMonitor; }
+        // Insights (the Stocks landing): market strip, attribution, exposure, income, calendar, Today's story.
+        _stocksInsights = new StocksInsights(stocks, _settings.Stocks) { Agent = () => _agent, Monitor = () => _positionMonitor };
+        _stocksInsights.Changed += () => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (StocksView.Visibility == Microsoft.UI.Xaml.Visibility.Visible) StocksView.Refresh();
+        });
+        _stocksInsights.Start();
+        StocksView.Insights = _stocksInsights;
+        StocksView.WorkStreamRequested = () => ShowWorkStream();
+        if (_gateway is not null) { _gateway.PositionFiles = _positionFiles; _gateway.Monitor = _positionMonitor; _gateway.Insights = _stocksInsights; }
     }
 
     /// <summary>The agent's stocks_* / sec_* / position_file_* tools (called on the UI thread; the work runs off it).</summary>

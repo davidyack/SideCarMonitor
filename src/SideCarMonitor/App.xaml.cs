@@ -237,6 +237,21 @@ public partial class App : Application
             return;
         }
 
+        // "--insights-test <out.json>": the Stocks Insights panels against the real portfolios, read-only (nothing saved),
+        // without the story. Writes structure and percentages only: no dollar amounts, no portfolio names, no token.
+        if (cl.Contains("--insights-test", StringComparer.OrdinalIgnoreCase))
+        {
+            var rest = cl.SkipWhile(x => !x.Equals("--insights-test", StringComparison.OrdinalIgnoreCase)).Skip(1).ToList();
+            _ = Task.Run(async () =>
+            {
+                var outPath = rest.Count > 0 ? rest[0] : Path.Combine(Path.GetTempPath(), "insights-test.json");
+                try { File.WriteAllText(outPath, (rest.Count > 2 && rest[1] == "keys" ? await Services.InsightsCheck.KeysAsync(rest[2].ToUpperInvariant()) : await Services.InsightsCheck.RunAsync()).ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true })); }
+                catch (Exception ex) { File.WriteAllText(outPath, "{\"error\":\"" + ex.GetType().Name + "\"}"); }
+                Environment.Exit(0);
+            });
+            return;
+        }
+
         // "--decide-test <out.json> <question> <text> [label ...]": one call of the agent's decide tool, for checking.
         if (cl.Contains("--decide-test", StringComparer.OrdinalIgnoreCase))
         {

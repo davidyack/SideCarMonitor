@@ -185,6 +185,21 @@ public sealed class Tradier
         return days;
     }
 
+    /// <summary>One market day: status open / closed, Tradier's description ("Market is closed for Thanksgiving Day")
+    /// and the regular session's close ("13:00" on an early close).</summary>
+    public sealed record MarketDay(DateOnly Date, string Status, string Description, string? OpenEnd);
+
+    /// <summary>The month's market days with descriptions and session close times (same read-only call as <see cref="CalendarAsync"/>).</summary>
+    public async Task<IReadOnlyList<MarketDay>> CalendarDaysAsync(int year, int month, CancellationToken ct = default)
+    {
+        var json = await GetAsync("markets/calendar", $"month={month:00}&year={year}", ct);
+        var days = new List<MarketDay>();
+        foreach (var d in Items(json?["calendar"]?["days"]?["day"]))
+            if (DateOnly.TryParseExact(Str(d?["date"]), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+                days.Add(new MarketDay(date, Str(d?["status"]), Str(d?["description"]), Str(d?["open"]?["end"]) is { Length: > 0 } e ? e : null));
+        return days;
+    }
+
     /// <summary>Option expiration dates for a symbol, soonest first.</summary>
     public async Task<IReadOnlyList<DateOnly>> OptionExpirationsAsync(string symbol, CancellationToken ct = default)
     {

@@ -473,6 +473,7 @@ public sealed class StocksService
 
     private void SaveCache()
     {
+        if (ReadOnly) return; // headless checks keep what they read in memory
         try
         {
             Directory.CreateDirectory(LocalDir);
@@ -485,6 +486,7 @@ public sealed class StocksService
 
     private void SaveHistory()
     {
+        if (ReadOnly) return;
         try
         {
             Directory.CreateDirectory(LocalDir);

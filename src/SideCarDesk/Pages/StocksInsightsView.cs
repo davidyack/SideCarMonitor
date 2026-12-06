@@ -1,0 +1,891 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using SideCarDesk.Services;
+using static SideCarDesk.Pages.Ui;
+
+namespace SideCarDesk.Pages;
+
+/// <summary>
+/// The Stocks page's tabs (Insights | Accounts | Retirement) and the portfolio-manager views: the Insights dashboard
+/// (Today's story, market strip, attribution, performance, exposure and risk, income, calendar, monitor highlights),
+/// the account detail's extras (allocation, income by holding, performance vs the S&amp;P 500, CD ladder) and shared
+/// table / bar / figure helpers. Privacy: only account totals are masked (see <see cref="StocksPage.Total"/>); totals
+/// elsewhere are percentages.
+/// </summary>
+public sealed partial class StocksPage
+{
+    private enum StocksTab { Insights, Accounts, Retirement }
+
+    /// <summary>The last tab, for this run of the app (not saved).</summary>
+    private static StocksTab s_lastTab = StocksTab.Insights;
+    private StocksTab _tab = s_lastTab;
+    private string _attrPeriod = "today";
+    private bool _sortDesc = true;
+    private bool _visible;
+    private bool _polling;
+
+    private readonly StackPanel _insights = new() { Spacing = 12 };
+    private readonly StackPanel _retirement = new() { Spacing = 12 };
+
+    private void SetTab(StocksTab tab)
+    {
+        _tab = tab;
+        s_lastTab = tab;
+        Draw();
+    }
+
+    /// <summary>Opens a portfolio (Accounts tab, detail).</summary>
+    private void OpenPortfolio(string? id)
+    {
+        _pid = id;
+        _symbol = null;
+        if (id is not null) { _tab = StocksTab.Accounts; s_lastTab = _tab; }
+    }
+
+    // ---- Formatting ----
+
+    private static string PctA(double? v) => v is { } d ? (d > 0 ? "▲ " : d < 0 ? "▼ " : "") + (d == 0 ? "0.00%" : Pct(d)) : "--";
+    private static string Pts(double? v) => v is { } d ? (d > 0 ? "+" : "") + d.ToString("0.00", Us) + " pts" : "--";
+    private static string P1(double? v) => v is { } d ? d.ToString("0.0", Us) + "%" : "--";
+    private static string Bps(double? v) => v is { } d ? (d > 0 ? "+" : "") + d.ToString("0.#", Us) + " bps" : "";
+    private static string Date(string? iso, string format = "MMM d") =>
+        iso is not null && DateTime.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d.ToString(format, Us) : iso ?? "";
+    private static string Big(double? v) => v switch
+    {
+        null => "--",
+        { } d when Math.Abs(d) >= 1e12 => "$" + (d / 1e12).ToString("0.00", Us) + "T",
+        { } d when Math.Abs(d) >= 1e9 => "$" + (d / 1e9).ToString("0.00", Us) + "B",
+        { } d when Math.Abs(d) >= 1e6 => "$" + (d / 1e6).ToString("0.0", Us) + "M",
+        _ => Money(v),
+    };
+
+    /// <summary>A right-aligned number cell (Segoe UI's digits are tabular, so columns line up).</summary>
+    private static TextBlock NumCell(string text, string brush = "TextFillColorPrimaryBrush", double size = 14, bool bold = false) => new()
+    {
+        Text = text, Foreground = Res(brush), FontSize = size, HorizontalAlignment = HorizontalAlignment.Right, TextAlignment = TextAlignment.Right,
+        FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center,
+    };
+
+    private static TextBlock Cell(string text, double size = 14, bool bold = false, string? brush = null) => new()
+    {
+        Text = text, FontSize = size, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal, TextTrimming = TextTrimming.CharacterEllipsis,
+        Foreground = Res(brush ?? "TextFillColorPrimaryBrush"), VerticalAlignment = VerticalAlignment.Center,
+    };
+
+    private static TextBlock Caps(string text) => new()
+    {
+        Text = text.ToUpperInvariant(), FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = Res("MutedText"), CharacterSpacing = 60,
+    };
+
+    /// <summary>A grid table: column widths (star when &gt; 0, pixels when &lt; 0), rows added with <see cref="AddRow"/>.</summary>
+    private static Grid Table(params double[] widths)
+    {
+        var g = new Grid { ColumnSpacing = 12, RowSpacing = 6 };
+        foreach (var w in widths)
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = w > 0 ? new GridLength(w, GridUnitType.Star) : new GridLength(-w) });
+        return g;
+    }
+
+    private static void AddRow(Grid g, params UIElement?[] cells)
+    {
+        var r = g.RowDefinitions.Count;
+        g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (var i = 0; i < cells.Length; i++)
+        {
+            if (cells[i] is not { } c) continue;
+            Grid.SetRow((FrameworkElement)c, r);
+            Grid.SetColumn((FrameworkElement)c, i);
+            g.Children.Add(c);
+        }
+    }
+
+    /// <summary>A labelled figure: small caps label over a value.</summary>
+    private static StackPanel Figure(string label, string value, string brush = "TextFillColorPrimaryBrush", double size = 20, string? note = null)
+    {
+        var sp = new StackPanel { Spacing = 2, MinWidth = 150 };
+        sp.Children.Add(Caps(label));
+        sp.Children.Add(new TextBlock { Text = value, FontSize = size, FontWeight = FontWeights.SemiBold, Foreground = Res(brush) });
+        if (note is not null) sp.Children.Add(Muted(note, 12));
+        return sp;
+    }
+
+    /// <summary>A horizontal bar of <paramref name="pct"/> (0-100) with a label and value; colour optional.</summary>
+    private static Grid Bar(string label, double pct, string value, string brush = "AccentText", double labelWidth = 170)
+    {
+        var g = new Grid { ColumnSpacing = 10 };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(labelWidth) });
+        g.ColumnDefinitions.Add(new ColumnDefinition());
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+        var name = Cell(label, 13);
+        g.Children.Add(name);
+        var track = new Grid { Height = 10, VerticalAlignment = VerticalAlignment.Center, Background = Res("PanelBorder"), CornerRadius = new CornerRadius(5) };
+        track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Clamp(pct, 0, 100), GridUnitType.Star) });
+        track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0.0001, 100 - Math.Clamp(pct, 0, 100)), GridUnitType.Star) });
+        track.Children.Add(new Border { Background = Res(brush), CornerRadius = new CornerRadius(5) });
+        Grid.SetColumn(track, 1);
+        g.Children.Add(track);
+        var v = NumCell(value, size: 13);
+        Grid.SetColumn(v, 2);
+        g.Children.Add(v);
+        AutomationProperties.SetName(g, $"{label} {value}");
+        return g;
+    }
+
+    /// <summary>A dashboard card: title, optional subtitle, content.</summary>
+    private static Border Panel(string title, UIElement content, string? subtitle = null, UIElement? action = null)
+    {
+        var head = new Grid { ColumnSpacing = 8 };
+        head.ColumnDefinitions.Add(new ColumnDefinition());
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var titles = new StackPanel { Spacing = 2 };
+        titles.Children.Add(Heading(title, 17));
+        if (subtitle is not null) titles.Children.Add(Muted(subtitle, 12));
+        head.Children.Add(titles);
+        if (action is FrameworkElement a) { a.VerticalAlignment = VerticalAlignment.Top; Grid.SetColumn(a, 1); head.Children.Add(a); }
+        var sp = new StackPanel { Spacing = 10 };
+        sp.Children.Add(head);
+        sp.Children.Add(content);
+        var card = Card(sp);
+        card.CornerRadius = new CornerRadius(8);
+        card.Padding = new Thickness(18, 14, 18, 16);
+        return card;
+    }
+
+    /// <summary>Cards in 1-3 columns by width (each column a stack, so tall and short cards don't leave gaps).</summary>
+    private sealed class Dashboard : Grid
+    {
+        private readonly List<UIElement> _items = [];
+        private int _cols;
+        private readonly double _two, _three;
+
+        public Dashboard(double two = 900, double three = 1450)
+        {
+            _two = two; _three = three;
+            ColumnSpacing = 12;
+            SizeChanged += (_, e) => Layout(e.NewSize.Width);
+        }
+
+        public void Set(IEnumerable<UIElement> items)
+        {
+            _items.Clear();
+            _items.AddRange(items);
+            _cols = 0;
+            Layout(ActualWidth > 0 ? ActualWidth : 1200);
+        }
+
+        private void Layout(double width)
+        {
+            var cols = width >= _three ? 3 : width >= _two ? 2 : 1;
+            if (cols == _cols && Children.Count > 0) return;
+            _cols = cols;
+            foreach (var s in Children.OfType<StackPanel>()) s.Children.Clear();
+            Children.Clear();
+            ColumnDefinitions.Clear();
+            var stacks = new List<StackPanel>();
+            for (var i = 0; i < cols; i++)
+            {
+                ColumnDefinitions.Add(new ColumnDefinition());
+                var s = new StackPanel { Spacing = 12 };
+                SetColumn(s, i);
+                Children.Add(s);
+                stacks.Add(s);
+            }
+            for (var i = 0; i < _items.Count; i++) stacks[i % cols].Children.Add(_items[i]);
+        }
+    }
+
+    // ---- Tabs ----
+
+    private StackPanel TabBar() => Tabs(["Insights", "Accounts", "Retirement"], _tab.ToString(), label =>
+    {
+        if (Enum.TryParse<StocksTab>(label, out var t))
+        {
+            // Accounts from the tab bar always lands on the list.
+            if (t == StocksTab.Accounts && _tab == StocksTab.Accounts) { _pid = null; _symbol = null; _portfolio = null; }
+            SetTab(t);
+        }
+    });
+
+    /// <summary>The Retirement tab: a placeholder until its content is built (fill this method).</summary>
+    private void DrawRetirement()
+    {
+        _retirement.Children.Clear();
+        var sp = new StackPanel { Spacing = 8, MaxWidth = 640, HorizontalAlignment = HorizontalAlignment.Left };
+        sp.Children.Add(Heading("Retirement", 22));
+        sp.Children.Add(Muted("Coming next: retirement planning built from your accounts (income needs, withdrawal plan, Social Security timing and the CD ladder).", 15));
+        _retirement.Children.Add(Panel("Coming next", sp));
+    }
+
+    // ---- Insights tab ----
+
+    private JsonNode? Ins => _data?["insights"];
+
+    private void DrawInsights(bool available)
+    {
+        _insights.Children.Clear();
+        if (_data is null) { _insights.Children.Add(Muted("Loading…")); return; }
+        if (!available) { _insights.Children.Add(Muted(Str(_data, "problem") ?? "Stocks is turned off on the kiosk.")); return; }
+        if (!Arr(_data, "portfolios").Any())
+        {
+            _insights.Children.Add(Panel("No accounts yet", Stack(10,
+                Muted("Insights appear once you add an account: open Accounts and click +, then enter holdings, import your broker's CSV or read screenshots.", 15),
+                Btn("Go to Accounts", () => SetTab(StocksTab.Accounts), "\uE8A7", accent: true))));
+            return;
+        }
+        _insights.Children.Add(StoryPanel());
+        _insights.Children.Add(SummaryStrip());
+        var cards = new List<UIElement?> { MarketPanel(), AttributionPanel(), PerformancePanel(), ExposurePanel(), IncomePanel(), CalendarPanel(), MonitorPanel() };
+        if (Ins?["market"] is null) cards.Insert(0, Panel("Insights", Muted("This kiosk doesn't send the full Insights yet (update the kiosk). Showing what it has.", 13)));
+        var dash = new Dashboard();
+        dash.Set(cards.OfType<UIElement>());
+        _insights.Children.Add(dash);
+        var foot = new List<string?> { Str(Ins, "source") ?? "Tradier market data via the kiosk" };
+        if (AsOf(_data) is { } a) foot.Add("prices " + a);
+        if (When(Ins, "builtAt") is { } b) foot.Add("computed " + b.ToString("h:mm tt", Us));
+        foot.Add("Account totals stay hidden until you click the eye; everything else is shown.");
+        _insights.Children.Add(Muted(string.Join(" · ", foot.Where(s => !string.IsNullOrEmpty(s))), 12));
+    }
+
+    private UIElement StoryPanel()
+    {
+        var s = Ins?["story"];
+        var status = Str(s, "status") ?? "off";
+        var sp = new StackPanel { Spacing = 8 };
+        if (status == "writing")
+            sp.Children.Add(Row(new ProgressRing { IsActive = true, Width = 18, Height = 18 }, Muted("Writing today's story… (reads the market and news on your top movers; about a minute)", 14)));
+        if (Str(s, "text") is { Length: > 0 } text)
+        {
+            var body = Body(text, 17);
+            body.LineHeight = 26;
+            sp.Children.Add(body);
+        }
+        else if (status != "writing")
+            sp.Children.Add(Muted(status == "off" ? (Str(s, "refreshProblem") ?? "The story needs the assistant on the kiosk.") : "No story yet today: it's written after the open, at midday and after the close on trading days, or click Refresh insights.", 14));
+        var watch = Arr(s, "watch").Select(w => w?.GetValue<string>()).Where(w => !string.IsNullOrWhiteSpace(w)).ToList();
+        if (watch.Count > 0)
+        {
+            sp.Children.Add(Caps("Worth watching"));
+            foreach (var w in watch) sp.Children.Add(Body("•  " + w, 14));
+        }
+        var sources = Arr(s, "sources").Where(x => Str(x, "url") is not null).ToList();
+        if (sources.Count > 0)
+        {
+            var links = new WrapPanel { Gap = 14 };
+            links.Children.Add(Muted("Sources:", 12));
+            foreach (var src in sources) links.Children.Add(Link(Str(src, "title") ?? "link", Str(src, "url")!));
+            sp.Children.Add(links);
+        }
+        if (Str(s, "error") is { } err) sp.Children.Add(Colored("The last refresh didn't finish: " + err, "WarnBrush", 13));
+        var meta = new List<string>();
+        if (When(s, "asOf") is { } at) meta.Add("Written " + (at.Date == DateTime.Today ? at.ToString("h:mm tt", Us) : at.ToString("ddd MMM d, h:mm tt", Us)));
+        if (Str(s, "nextSlot") is { } next) meta.Add("next update " + next);
+        if (Int(s, "dailyTurns") > 0) meta.Add($"{Int(s, "turnsToday")} of {Int(s, "dailyTurns")} refreshes used today");
+        meta.Add("by SideCar from market data and news; not advice");
+        sp.Children.Add(Muted(string.Join(" · ", meta), 12));
+
+        var refresh = Btn("Refresh insights", RefreshInsightsAsync, "\uE72C");
+        refresh.IsEnabled = s is not null && Flag(s, "canRefresh") && !KioskOffline;
+        if (Str(s, "refreshProblem") is { } why) ToolTipService.SetToolTip(refresh, why);
+        var card = Panel("Today's story", sp, null, refresh);
+        card.BorderBrush = Res("AccentText");
+        return card;
+    }
+
+    private async Task RefreshInsightsAsync()
+    {
+        try
+        {
+            var (code, body) = await Client.PostOnceAsync("/api/stocks/insights/refresh", new JsonObject { ["device"] = "desk" }, TimeSpan.FromSeconds(20));
+            if (code is >= 200 and < 300) { Desk.Say("Writing a new story on the kiosk…"); _ = PollStoryAsync(); }
+            else Desk.Say("Refresh insights: " + (Str(body, "error") ?? (code == 404 ? "this kiosk needs an update" : $"the kiosk refused it ({code})")), error: true);
+        }
+        catch (Exception ex) when (ex is KioskOfflineException or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            Desk.Say("Refresh insights: " + (ex is KioskOfflineException ? "the kiosk is out of reach" : ex.Message), error: true);
+        }
+    }
+
+    /// <summary>Re-reads Stocks every 8 s while the story is being written (up to ~7 minutes, while the page shows).</summary>
+    private async Task PollStoryAsync()
+    {
+        if (_polling) return;
+        _polling = true;
+        try
+        {
+            for (var i = 0; i < 52 && _visible; i++)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(8));
+                if (!_visible) break;
+                try { _data = await Client.GetJsonAsync("/api/stocks"); } catch (Exception ex) when (ex is InvalidOperationException or KioskOfflineException or System.Text.Json.JsonException) { continue; }
+                Draw();
+                if (i >= 1 && Str(Ins?["story"], "status") != "writing") break;
+            }
+        }
+        finally { _polling = false; }
+    }
+
+    private UIElement SummaryStrip()
+    {
+        var t = _data!["totals"];
+        var priced = Int(t, "priced") > 0;
+        var wrap = new WrapPanel { Gap = 28 };
+        wrap.Children.Add(Figure("Total market value", priced ? Total(D(t, "value")) : "--", size: 26,
+            note: _revealed ? "hides 5 min after your last click" : "hidden: click the eye to show"));
+        wrap.Children.Add(Figure("Day change", priced ? Change(D(t, "dayChange"), D(t, "dayChangePct")) : "--", UpDown(D(t, "dayChange"))));
+        wrap.Children.Add(Figure("Unrealized gain/loss", D(t, "gain") is { } g ? Change(g, D(t, "gainPct")) : "--", UpDown(D(t, "gain")),
+            note: Int(t, "costCovered") < Int(t, "priced") ? $"cost basis known for {Int(t, "costCovered")} of {Int(t, "priced")}" : null));
+        var alloc = Ins?["allocation"];
+        if (D(alloc, "cashPct") is { } cp) wrap.Children.Add(Figure("Cash", P1(cp)));
+        if (D(alloc, "fixedPct") is { } fp && fp > 0) wrap.Children.Add(Figure("CDs & bonds", P1(fp)));
+        var m = _data["market"];
+        var market = Str(m, "description") is { Length: > 0 } d ? d : Str(m, "state") ?? "";
+        wrap.Children.Add(Figure("Market", market.Length > 0 ? market : "--", size: 15,
+            note: Str(m, "nextChange") is { Length: > 0 } nc && Str(m, "nextState") is { Length: > 0 } ns ? $"{ns} at {nc} ET" : null));
+        var card = Card(wrap);
+        card.CornerRadius = new CornerRadius(8);
+        card.Padding = new Thickness(18, 14, 18, 14);
+        return card;
+    }
+
+    private UIElement? MarketPanel()
+    {
+        var m = Ins?["market"];
+        if (m is null) return null;
+        var table = Table(1.6, 1, 1.1);
+        AddRow(table, Caps("Index / proxy"), NumCell("Last", "MutedText", 11), NumCell("Today", "MutedText", 11));
+        foreach (var it in Arr(m, "items"))
+        {
+            var kind = Str(it, "kind");
+            var label = new StackPanel();
+            label.Children.Add(Cell(Str(it, "label") ?? "", 14, bold: true));
+            label.Children.Add(Cell(Str(it, "symbol") ?? "", 12, brush: "MutedText"));
+            string last, change;
+            if (kind == "yield" && D(it, "value") is { } y) { last = y.ToString("0.000", Us) + "%"; change = Bps(D(it, "changeBps")) is { Length: > 0 } b ? b : PctA(D(it, "changePct")); }
+            else { last = Num(D(it, "last")); change = PctA(D(it, "changePct")); }
+            // Rising yields and VIX aren't "good": keep them neutral-coloured but still arrowed.
+            var brush = kind is "yield" || Str(it, "symbol") == "VIX" ? "TextFillColorPrimaryBrush" : UpDown(D(it, "changePct"));
+            AddRow(table, label, NumCell(last), NumCell(change, brush));
+        }
+        var sp = new StackPanel { Spacing = 10 };
+        sp.Children.Add(table);
+        if (D(m, "portfolioPct") is { } pp && D(m, "spyPct") is { } sp1)
+        {
+            var verdict = Str(m, "verdict");
+            var gap = Math.Abs(D(m, "vsSpyPts") ?? 0);
+            var text = $"Your portfolio {Pct(pp)} vs S&P 500 {Pct(sp1)}: " + verdict switch
+            {
+                "beat" => $"beat by {gap.ToString("0.00", Us)} pts", "lagged" => $"lagged by {gap.ToString("0.00", Us)} pts", _ => "in line",
+            };
+            sp.Children.Add(Colored(text, verdict == "beat" ? "OkBrush" : verdict == "lagged" ? "AlertBrush" : "MutedText", 14));
+        }
+        return Panel("Markets", sp, When(m, "asOf") is { } at ? "as of " + at.ToString("h:mm tt", Us) + " · 10-yr = CBOE TNX (yield)" : null);
+    }
+
+    private UIElement? AttributionPanel()
+    {
+        var all = Arr(Ins, "attribution").ToList();
+        if (all.Count == 0) return null;
+        var a = all.FirstOrDefault(x => Str(x, "period") == _attrPeriod) ?? all[0];
+        var sp = new StackPanel { Spacing = 8 };
+        var labels = all.Select(x => Str(x, "label") ?? Str(x, "period") ?? "").ToList();
+        sp.Children.Add(Tabs(labels, Str(a, "label") ?? labels[0], label =>
+        {
+            _attrPeriod = Str(all.FirstOrDefault(x => Str(x, "label") == label), "period") ?? "today";
+            Draw();
+        }));
+        sp.Children.Add(Colored($"Portfolio {PctA(D(a, "portfolioPct"))}", UpDown(D(a, "portfolioPct")), 15));
+        void Section(string title, IEnumerable<JsonNode?> rows, string empty)
+        {
+            sp.Children.Add(Caps(title));
+            var list = rows.ToList();
+            if (list.Count == 0) { sp.Children.Add(Muted(empty, 13)); return; }
+            var table = Table(1.7, 1.1, 0.9, 0.9);
+            foreach (var c in list)
+            {
+                var name = new StackPanel();
+                name.Children.Add(Cell(Str(c, "symbol") ?? "", 14, bold: true));
+                if (Str(c, "name") is { Length: > 0 } n) name.Children.Add(Cell(n, 12, brush: "MutedText"));
+                AddRow(table, name, NumCell(Change(D(c, "dollars"), null), UpDown(D(c, "dollars"))), NumCell(Pts(D(c, "points")), UpDown(D(c, "points"))),
+                    NumCell(Pct(D(c, "changePct")), "MutedText", 12));
+            }
+            sp.Children.Add(table);
+        }
+        Section("Top contributors", Arr(a, "contributors"), "None");
+        Section("Top detractors", Arr(a, "detractors"), "None");
+        sp.Children.Add(Muted("pts = percentage points of the portfolio's move (weight × return)." + (Str(a, "period") != "today" ? " MTD / YTD use today's holdings at past prices." : ""), 12));
+        return Panel("Attribution", sp, "What moved the portfolio");
+    }
+
+    private UIElement? PerformancePanel()
+    {
+        var p = Ins?["performance"];
+        if (p is null) return null;
+        var table = Table(1.8, 1, 1, 1, 1, 1.1);
+        AddRow(table, Caps("Account"), NumCell("Today", "MutedText", 11), NumCell("MTD", "MutedText", 11), NumCell("YTD", "MutedText", 11), NumCell("1Y", "MutedText", 11), NumCell("From high", "MutedText", 11));
+        void R(JsonNode? r, bool bench)
+        {
+            var brushName = bench ? "MutedText" : null;
+            AddRow(table, Cell(Str(r, "name") ?? "", 14, bold: !bench, brush: brushName),
+                NumCell(Pct(D(r, "today")) is { Length: > 0 } a ? a : "--", bench ? "MutedText" : UpDown(D(r, "today"))),
+                NumCell(Pct(D(r, "mtd")) is { Length: > 0 } b ? b : "--", bench ? "MutedText" : UpDown(D(r, "mtd"))),
+                NumCell(Pct(D(r, "ytd")) is { Length: > 0 } c ? c : "--", bench ? "MutedText" : UpDown(D(r, "ytd"))),
+                NumCell(Pct(D(r, "y1")) is { Length: > 0 } d ? d : "--", bench ? "MutedText" : UpDown(D(r, "y1"))),
+                NumCell(D(r, "drawdownPct") is { } dd ? P1(dd) : "--", "MutedText"));
+        }
+        foreach (var r in Arr(p, "rows")) R(r, false);
+        if (p["spy"] is { } spy) R(spy, true);
+        return Panel("Performance", Stack(8, table, Muted((Str(p, "basis") ?? "") + ". Percent only; From high = drawdown from the 52-week high.", 12)), "vs the S&P 500");
+    }
+
+    private UIElement? ExposurePanel()
+    {
+        var e = Ins?["exposure"];
+        if (e is null) return null;
+        var sp = new StackPanel { Spacing = 8 };
+        var sectors = Arr(e, "sectors").ToList();
+        if (sectors.Count > 0)
+        {
+            sp.Children.Add(Caps("Sectors"));
+            var max = sectors.Max(s => D(s, "weight") ?? 0);
+            foreach (var s in sectors.Take(10))
+                sp.Children.Add(Bar(Str(s, "name") ?? "", max > 0 ? (D(s, "weight") ?? 0) / max * 100 : 0, P1(D(s, "weight"))));
+            if (Int(e, "stocks") > 0 && Int(e, "sectorsKnown") < Int(e, "stocks"))
+                sp.Children.Add(Muted($"Sector known for {Int(e, "sectorsKnown")} of {Int(e, "stocks")} stocks / ETFs so far (fundamentals load over a few minutes).", 12));
+        }
+        var figs = new WrapPanel { Gap = 22 };
+        var top5 = string.Join(", ", Arr(e, "top5").Select(x => x?.GetValue<string>()));
+        figs.Children.Add(Figure("Top 5 weight", P1(D(e, "top5Weight")), size: 17, note: top5.Length > 0 ? top5 : null));
+        figs.Children.Add(Figure("Beta vs S&P", D(e, "beta") is { } b ? b.ToString("0.00", Us) : "--", size: 17, note: "1 year, daily"));
+        figs.Children.Add(Figure("Volatility", P1(D(e, "volatility")), size: 17, note: "1 year, annualized"));
+        figs.Children.Add(Figure("From 52-wk high", P1(D(e, "drawdownPct")), (D(e, "drawdownPct") ?? 0) < -10 ? "WarnBrush" : "TextFillColorPrimaryBrush", 17,
+            Str(e, "highDate") is { } hd ? "high on " + Date(hd, "MMM d, yyyy") : null));
+        figs.Children.Add(Figure("Cash", P1(D(e, "cashPct")), size: 17));
+        figs.Children.Add(Figure("Fixed income", P1(D(e, "fixedPct")), size: 17));
+        sp.Children.Add(figs);
+        var clusters = Arr(e, "clusters").ToList();
+        if (clusters.Count > 0)
+        {
+            sp.Children.Add(Caps("Move together"));
+            foreach (var c in clusters)
+                sp.Children.Add(Line($"{Str(c, "label")}: {P1(D(c, "weight"))}",
+                    $"{string.Join(", ", Arr(c, "symbols").Select(x => x?.GetValue<string>()))} · avg correlation {D(c, "correlation")?.ToString("0.00", Us)}", size: 14));
+        }
+        return Panel("Exposure & risk", sp);
+    }
+
+    private UIElement? IncomePanel()
+    {
+        var i = Ins?["income"];
+        if (i is null) return null;
+        var sp = new StackPanel { Spacing = 8 };
+        var figs = new WrapPanel { Gap = 22 };
+        figs.Children.Add(Figure("Next 30 days", Money(D(i, "next30")), size: 17));
+        figs.Children.Add(Figure("Next 90 days", Money(D(i, "next90")), size: 17));
+        figs.Children.Add(Figure("Forward annual", Money(D(i, "forwardAnnual")), size: 17, note: "dividends + coupons"));
+        figs.Children.Add(Figure("Trailing 12 mo", Money(D(i, "trailing12")), size: 17));
+        figs.Children.Add(Figure("Forward yield", P1(D(i, "forwardYieldPct")), size: 17, note: "TTM " + P1(D(i, "ttmYieldPct"))));
+        if (D(i, "maturingNext90") is > 0 and var mat) figs.Children.Add(Figure("CD principal back", Money(mat), size: 17, note: "within 90 days"));
+        sp.Children.Add(figs);
+        var up = Arr(i, "upcoming").ToList();
+        if (up.Count > 0)
+        {
+            sp.Children.Add(Caps("Upcoming payments"));
+            var table = Table(-64, 1.4, 1, 1);
+            foreach (var u in up.Take(10))
+            {
+                var maturity = Str(u, "kind") == "maturity";
+                var what = new StackPanel();
+                what.Children.Add(Cell(Str(u, "symbol") ?? "", 14, bold: true));
+                what.Children.Add(Cell(maturity ? "CD / bond matures" : "Dividend" + (Str(u, "exDate") is { } ex ? " · ex " + Date(ex) : "") + (Flag(u, "estimated") ? " · est." : ""), 12, brush: "MutedText"));
+                AddRow(table, Cell(Date(Str(u, "date")), 13), what, NumCell(maturity ? "" : Money(D(u, "perShare")) + "/sh", "MutedText", 12), NumCell(Money(D(u, "amount"))));
+            }
+            sp.Children.Add(table);
+        }
+        else sp.Children.Add(Muted("No payments expected in the next 90 days.", 13));
+        if (Int(i, "stocks") > 0) sp.Children.Add(Muted($"Dividend history for {Int(i, "covered")} of {Int(i, "stocks")} stocks / ETFs. Estimates repeat the last payment on its usual schedule.", 12));
+        return Panel("Income", sp, "Dividends, distributions and coupons");
+    }
+
+    private UIElement? CalendarPanel()
+    {
+        var items = Arr(Ins, "calendar").ToList();
+        if (Ins?["calendar"] is null) return null;
+        var sp = new StackPanel { Spacing = 6 };
+        if (items.Count == 0) sp.Children.Add(Muted("Nothing in the next few weeks.", 13));
+        foreach (var day in items.GroupBy(c => Str(c, "date") ?? "").Take(14))
+        {
+            sp.Children.Add(Caps(Date(day.Key, "ddd, MMM d")));
+            foreach (var c in day)
+            {
+                var (glyph, brush) = Str(c, "kind") switch
+                {
+                    "earnings" => ("\uE9D2", "AccentText"), "exdiv" => ("\uE8C7", "OkBrush"), "maturity" => ("\uE787", "WarnBrush"),
+                    "holiday" => ("\uE7BA", "MutedText"), _ => ("\uE823", "MutedText"),
+                };
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+                row.Children.Add(new FontIcon { Glyph = glyph, FontSize = 14, Foreground = Res(brush) });
+                row.Children.Add(new TextBlock { Text = Str(c, "text") ?? "", FontSize = 14, TextWrapping = TextWrapping.Wrap });
+                if (Str(c, "detail") is { Length: > 0 } det) row.Children.Add(Muted(det, 12));
+                sp.Children.Add(row);
+            }
+        }
+        return Panel("Calendar", sp, "Earnings, ex-dividend, maturities, market holidays");
+    }
+
+    private UIElement? MonitorPanel()
+    {
+        var m = Ins?["monitor"];
+        if (m is null) return null;
+        var sp = new StackPanel { Spacing = 8 };
+        sp.Children.Add(Muted(Flag(m, "enabled")
+            ? $"{Int(m, "monitored")} monitored position{(Int(m, "monitored") == 1 ? "" : "s")} · {Int(m, "turnsToday")} of {Int(m, "dailyTurns")} monitor turns used today"
+            : $"Position monitoring is off on the kiosk · {Int(m, "monitored")} positions have Monitor on", 13));
+        var items = Arr(m, "items").ToList();
+        if (items.Count == 0) sp.Children.Add(Muted("No findings in the last two weeks: nothing needed your attention.", 13));
+        foreach (var f in items)
+        {
+            var when = When(f, "at") is { } at ? (at.Date == DateTime.Today ? at.ToString("h:mm tt", Us) : at.ToString("MMM d", Us)) : "";
+            var kind = Str(f, "card") ?? "";
+            sp.Children.Add(Line(Str(f, "title") ?? "", $"{when} · {kind.Replace("→activity", " (in Activity)")}" +
+                (Arr(f, "symbols").Any() ? " · " + string.Join(", ", Arr(f, "symbols").Select(x => x?.GetValue<string>())) : ""), size: 14));
+        }
+        return Panel("Monitor highlights", sp, "From the position monitor", Btn("Workstream", () => Desk.Open("Workstream"), "\uE8A7"));
+    }
+
+    // ---- Account detail extras ----
+
+    /// <summary>A one-line strip over a drilled-down account: today vs the S&amp;P plus this account's day and gain.</summary>
+    private UIElement AccountStrip(JsonNode p)
+    {
+        var ai = p["insights"];
+        var parts = new WrapPanel { Gap = 18 };
+        parts.Children.Add(Colored("Day " + Change(D(p, "dayChange"), D(p, "dayChangePct")), UpDown(D(p, "dayChange")), 14));
+        if (D(p, "gain") is { } g) parts.Children.Add(Colored("Unrealized " + Change(g, D(p, "gainPct")), UpDown(g), 14));
+        var spy = D(ai, "spyPct") ?? D(Ins?["market"], "spyPct");
+        if (spy is not null) parts.Children.Add(Muted($"S&P 500 {Pct(spy)} today", 14));
+        return parts;
+    }
+
+    private UIElement AccountSummary(JsonNode p, bool priced)
+    {
+        var ai = p["insights"];
+        var wrap = new WrapPanel { Gap = 28 };
+        wrap.Children.Add(Figure("Market value", priced ? Total(D(p, "value")) : "--", size: 26, note: _revealed ? null : "hidden: click the eye"));
+        wrap.Children.Add(Figure("Day change", priced ? Change(D(p, "dayChange"), D(p, "dayChangePct")) : "--", UpDown(D(p, "dayChange"))));
+        wrap.Children.Add(Figure("Unrealized gain/loss", D(p, "gain") is { } g ? Change(g, D(p, "gainPct")) : "--", UpDown(D(p, "gain")),
+            note: D(p, "cost") is { } c ? "cost basis " + Money(c) : null));
+        if (ai?["income"] is { } inc) wrap.Children.Add(Figure("Yield", P1(D(inc, "yieldPct")), note: "est. annual " + Money(D(inc, "annual"))));
+        var alloc = p["allocation"];
+        if (D(alloc, "cashPct") is { } cp) wrap.Children.Add(Figure("Cash", P1(cp)));
+        if (ai is not null)
+        {
+            wrap.Children.Add(Figure("Beta", D(ai, "beta") is { } b ? b.ToString("0.00", Us) : "--", note: "vs S&P, 1 year"));
+            wrap.Children.Add(Figure("Volatility", P1(D(ai, "volatility")), note: "1 year, annualized"));
+        }
+        var card = Card(wrap);
+        card.CornerRadius = new CornerRadius(8);
+        return card;
+    }
+
+    private IEnumerable<UIElement> AccountPanels(JsonNode p)
+    {
+        var ai = p["insights"];
+        if (ai is null) yield break;
+        // Allocation by asset class and sector.
+        var alloc = new StackPanel { Spacing = 6 };
+        alloc.Children.Add(Caps("Asset class"));
+        foreach (var a in Arr(ai, "assetClasses")) alloc.Children.Add(Bar(Str(a, "name") ?? "", D(a, "weight") ?? 0, P1(D(a, "weight")), "AccentText", 140));
+        var sectors = Arr(ai, "sectors").ToList();
+        if (sectors.Count > 0)
+        {
+            alloc.Children.Add(Caps("Sector"));
+            var max = sectors.Max(s => D(s, "weight") ?? 0);
+            foreach (var s in sectors.Take(10)) alloc.Children.Add(Bar(Str(s, "name") ?? "", max > 0 ? (D(s, "weight") ?? 0) / max * 100 : 0, P1(D(s, "weight")), "OkBrush", 140));
+        }
+        yield return Panel("Allocation", alloc, "% of this account's market value");
+
+        // Performance vs the S&P 500.
+        var perf = Table(1.6, 1, 1, 1, 1, 1.1);
+        AddRow(perf, Caps(""), NumCell("Today", "MutedText", 11), NumCell("MTD", "MutedText", 11), NumCell("YTD", "MutedText", 11), NumCell("1Y", "MutedText", 11), NumCell("From high", "MutedText", 11));
+        foreach (var (row, bench) in new[] { (ai["performance"], false), (ai["spy"], true) })
+        {
+            if (row is null) continue;
+            string Pc(string k) => Pct(D(row, k)) is { Length: > 0 } x ? x : "--";
+            string B(string k) => bench ? "MutedText" : UpDown(D(row, k));
+            AddRow(perf, Cell(bench ? "S&P 500" : "This account", 14, !bench, bench ? "MutedText" : null), NumCell(Pc("today"), B("today")), NumCell(Pc("mtd"), B("mtd")),
+                NumCell(Pc("ytd"), B("ytd")), NumCell(Pc("y1"), B("y1")), NumCell(D(row, "drawdownPct") is { } dd ? P1(dd) : "--", "MutedText"));
+        }
+        yield return Panel("Performance", Stack(6, perf, Muted("Today's holdings at past prices (no deposits, withdrawals or trades).", 12)), "vs the S&P 500");
+
+        // Income by holding.
+        var incomeRows = Arr(ai["income"], "holdings").Where(h => D(h, "annual") is not null || Str(h, "nextExDate") is not null).OrderByDescending(h => D(h, "annual") ?? 0).ToList();
+        var inc = new StackPanel { Spacing = 6 };
+        if (incomeRows.Count == 0) inc.Children.Add(Muted("No dividend, distribution or coupon data for these holdings yet.", 13));
+        else
+        {
+            var t = Table(1.2, 1.1, 0.8, 1.3);
+            AddRow(t, Caps("Holding"), NumCell("Annual", "MutedText", 11), NumCell("Yield", "MutedText", 11), NumCell("Next ex-div", "MutedText", 11));
+            foreach (var h in incomeRows.Take(25))
+                AddRow(t, Cell(Str(h, "symbol") ?? "", 14, true), NumCell(Money(D(h, "annual"))), NumCell(P1(D(h, "yieldPct"))),
+                    NumCell(Str(h, "nextExDate") is { } ex ? Date(ex) + (D(h, "nextExAmount") is { } amt ? " · " + amt.ToString("$0.00##", Us) : "") + (Flag(h, "nextExEstimated") ? " est." : "") : "--", "MutedText", 13));
+            inc.Children.Add(t);
+            inc.Children.Add(Muted($"Estimated annual income {Money(D(ai["income"], "annual"))} · yield {P1(D(ai["income"], "yieldPct"))} of market value. Coupons are face × rate.", 12));
+        }
+        yield return Panel("Income", inc, "Dividends, distributions and coupons by holding");
+
+        // CD / bond ladder.
+        var ladder = Arr(ai, "ladder").ToList();
+        if (ladder.Count > 0)
+        {
+            var sp = new StackPanel { Spacing = 6 };
+            var max = ladder.Max(r => D(r, "face") ?? 0);
+            foreach (var r in ladder)
+            {
+                var bucket = Str(r, "bucket") ?? "";
+                var label = bucket.Length == 7 ? Date(bucket + "-01", "MMM yyyy") : bucket;
+                var rate = D(r, "averageRate") is { } ar ? " · " + ar.ToString("0.00", Us) + "%" : "";
+                sp.Children.Add(Bar(label, max > 0 ? (D(r, "face") ?? 0) / max * 100 : 0, "", bucket == "Matured" ? "WarnBrush" : "AccentText", 100));
+                sp.Children.Add(Muted($"{Money(D(r, "face"))} face{rate} · " + string.Join("; ", Arr(r, "holdings").Select(x =>
+                    $"{Str(x, "name") ?? Str(x, "symbol")} {Date(Str(x, "maturity"), "MMM d, yyyy")}" + (D(x, "rate") is { } xr ? $" at {xr.ToString("0.###", Us)}%" : ""))), 12));
+            }
+            yield return Panel("CD & bond ladder", sp, "Face value maturing by period, with the average rate");
+        }
+    }
+
+    /// <summary>A holding's yield from the account's income rows.</summary>
+    private double? YieldOf(string? symbol) => D(Arr(_portfolio?["insights"]?["income"], "holdings").FirstOrDefault(h => Str(h, "symbol") == symbol), "yieldPct");
+
+    // ---- Holdings table (sortable columns) ----
+
+    private static readonly (string Key, string Label, double Width, bool Num)[] HoldingColumns =
+    [
+        ("symbol", "Holding", 2.4, false), ("shares", "Shares", 0.9, true), ("price", "Price", 0.9, true), ("day", "Day", 0.9, true),
+        ("value", "Market value", 1.1, true), ("weight", "Weight", 0.7, true), ("cost", "Cost basis", 1.1, true),
+        ("gain", "Unrealized G/L", 1.1, true), ("gainPct", "G/L %", 0.8, true), ("yield", "Yield", 0.7, true),
+    ];
+
+    private double? SortValue(JsonNode h, string key) => key switch
+    {
+        "shares" => D(h, "shares"), "price" => D(h, "last"), "day" => D(h, "changePct"), "value" => D(h, "value"), "weight" => D(h, "weight"),
+        "cost" => D(h, "costBasis"), "gain" => D(h, "gain"), "gainPct" => D(h, "gainPct"), "yield" => YieldOf(Str(h, "symbol")), _ => null,
+    };
+
+    private UIElement HoldingsTable(List<JsonNode> holdings)
+    {
+        IEnumerable<JsonNode> sorted = _sort == "symbol"
+            ? (_sortDesc ? holdings.OrderByDescending(h => HoldingTitle(h), StringComparer.OrdinalIgnoreCase) : holdings.OrderBy(h => HoldingTitle(h), StringComparer.OrdinalIgnoreCase))
+            : _sortDesc ? holdings.OrderByDescending(h => SortValue(h, _sort) ?? double.NegativeInfinity) : holdings.OrderBy(h => SortValue(h, _sort) ?? double.PositiveInfinity);
+        var table = new StackPanel { Spacing = 2, MinWidth = 1080 };
+        Grid RowGrid()
+        {
+            var g = new Grid { ColumnSpacing = 10, Padding = new Thickness(10, 6, 10, 6) };
+            foreach (var c in HoldingColumns) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(c.Width, GridUnitType.Star) });
+            return g;
+        }
+        var head = RowGrid();
+        for (var i = 0; i < HoldingColumns.Length; i++)
+        {
+            var col = HoldingColumns[i];
+            var arrow = _sort == col.Key ? (_sortDesc ? " ▼" : " ▲") : "";
+            var b = new HyperlinkButton
+            {
+                Content = new TextBlock { Text = col.Label + arrow, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Res(_sort == col.Key ? "AccentText" : "MutedText") },
+                Padding = new Thickness(0), HorizontalAlignment = col.Num ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+            };
+            AutomationProperties.SetName(b, $"Sort by {col.Label}");
+            var key = col.Key;
+            b.Click += (_, _) =>
+            {
+                if (_sort == key) _sortDesc = !_sortDesc;
+                else { _sort = key; _sortDesc = key != "symbol"; }
+                DrawRight();
+            };
+            Grid.SetColumn(b, i);
+            head.Children.Add(b);
+        }
+        table.Children.Add(head);
+        foreach (var h in sorted)
+        {
+            var g = RowGrid();
+            var manual = IsManual(h);
+            var name = new StackPanel();
+            var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            top.Children.Add(Cell(HoldingTitle(h), 14, bold: true));
+            top.Children.Add(new Border
+            {
+                Background = Res("PanelBorder"), CornerRadius = new CornerRadius(3), Padding = new Thickness(5, 0, 5, 1), VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = KindLabel(Str(h, "kind")) is var k && k == "Stock" && Str(h, "type") == "etf" ? "ETF" : k, FontSize = 10, Foreground = Res("MutedText") },
+            });
+            if (Flag(h, "monitor")) top.Children.Add(new TextBlock { Text = "◉", FontSize = 12, Foreground = Res("AccentText"), VerticalAlignment = VerticalAlignment.Center });
+            name.Children.Add(top);
+            name.Children.Add(Cell(manual ? ManualLine(h) : Str(h, "description") ?? "", 12, brush: manual && Str(h, "maturityNote")?.StartsWith("Matured", StringComparison.Ordinal) == true ? "WarnBrush" : "MutedText"));
+            var kind = Str(h, "kind");
+            var cells = new UIElement[]
+            {
+                name,
+                NumCell(kind is "cash" ? "--" : Shares(D(h, "shares")) is { Length: > 0 } sh ? (kind == "fixed" ? Money(D(h, "shares")) : double.Parse(sh, Us).ToString("#,##0.####", Us)) : "--"),
+                NumCell(kind switch { "cash" => "--", "fixed" => D(h, "last") is { } pp ? pp.ToString("0.000", Us) : "--", _ => Money(D(h, "last")) }),
+                NumCell(manual ? "--" : PctA(D(h, "changePct")), manual ? "MutedText" : UpDown(D(h, "changePct"))),
+                NumCell(A(D(h, "value")), bold: true),
+                NumCell(P1(D(h, "weight"))),
+                NumCell(D(h, "costBasis") is { } cb ? Money(cb) : "--", "MutedText"),
+                NumCell(D(h, "gain") is { } gn ? Change(gn, null) : "--", UpDown(D(h, "gain"))),
+                NumCell(Pct(D(h, "gainPct")) is { Length: > 0 } gp ? gp : "--", UpDown(D(h, "gainPct"))),
+                NumCell(P1(YieldOf(Str(h, "symbol"))), "MutedText"),
+            };
+            for (var i = 0; i < cells.Length; i++) { Grid.SetColumn((FrameworkElement)cells[i], i); g.Children.Add(cells[i]); }
+            var b = new Button
+            {
+                Content = g, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(0), Background = Res("PanelBackground"), BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = Res("PanelBorder"),
+            };
+            AutomationProperties.SetName(b, $"{HoldingTitle(h)}, market value {A(D(h, "value"))}");
+            b.Click += (_, _) => { _symbol = Str(h, "symbol"); DrawRight(); };
+            table.Children.Add(b);
+        }
+        return new ScrollViewer { Content = table, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Auto, VerticalScrollMode = ScrollMode.Disabled };
+    }
+
+    // ---- Holding detail: key stats and the 52-week range bar ----
+
+    private async Task LoadStatsAsync(string sym, StackPanel host, double? last)
+    {
+        JsonNode? s;
+        try { s = await Client.GetJsonAsync($"/api/stocks/stats/{Enc(sym)}"); }
+        catch (Exception ex) when (ex is InvalidOperationException or KioskOfflineException or System.Text.Json.JsonException)
+        {
+            if (_symbol == sym) { host.Children.Clear(); host.Children.Add(Muted("Key stats aren't available" + (ex.Message.Contains("404") ? " (update the kiosk)." : ": " + ex.Message), 13)); }
+            return;
+        }
+        if (_symbol != sym || s is null) return;
+        host.Children.Clear();
+        var t = Table(1, 1, 1, 1);
+        UIElement Kv(string label, string value) => Stack(1, Caps(label), new TextBlock { Text = value, FontSize = 15, FontWeight = FontWeights.SemiBold });
+        string Earn() => Str(s, "nextEarnings") is { } ne ? Date(ne, "MMM d, yyyy") : Str(s, "lastEarnings") is { } le ? "last " + Date(le, "MMM d") : "--";
+        string Ex() => Str(s, "nextExDate") is { } nx ? Date(nx, "MMM d") + (D(s, "nextExAmount") is { } a ? " · " + a.ToString("$0.00##", Us) : "") + (Flag(s, "nextExEstimated") ? " (est.)" : "") : "--";
+        AddRow(t, Kv("Market cap", Big(D(s, "marketCap"))), Kv("P/E", D(s, "pe") is { } pe ? pe.ToString("0.0", Us) : "--"), Kv("Dividend yield", P1(D(s, "dividendYieldPct"))), Kv("Beta", D(s, "beta") is { } b ? b.ToString("0.00", Us) : "--"));
+        AddRow(t, Kv("Sector", Str(s, "sector") ?? "--"), Kv("Avg volume", Volume(D(s, "averageVolume"))), Kv("Next earnings", Earn()), Kv("Next ex-dividend", Ex()));
+        host.Children.Add(t);
+        if (D(s, "week52Low") is { } lo && D(s, "week52High") is { } hi && hi > lo)
+            host.Children.Add(RangeBar("52-week range", lo, hi, last));
+        if (When(s, "fundamentalsAsOf") is { } fa) host.Children.Add(Muted("Fundamentals from Tradier, " + fa.ToString("MMM d", Us), 12));
+    }
+
+    /// <summary>A low-high range with a marker at the current price.</summary>
+    private static UIElement RangeBar(string label, double lo, double hi, double? at)
+    {
+        var sp = new StackPanel { Spacing = 4 };
+        sp.Children.Add(Caps(label));
+        var track = new Grid { Height = 18 };
+        track.Children.Add(new Border { Height = 6, Background = Res("PanelBorder"), CornerRadius = new CornerRadius(3), VerticalAlignment = VerticalAlignment.Center });
+        if (at is { } a)
+        {
+            var frac = Math.Clamp((a - lo) / (hi - lo), 0, 1);
+            var marker = new Grid();
+            marker.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0.0001, frac), GridUnitType.Star) });
+            marker.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            marker.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0.0001, 1 - frac), GridUnitType.Star) });
+            var dot = new Border { Width = 4, Height = 18, Background = Res("AccentText"), CornerRadius = new CornerRadius(2) };
+            Grid.SetColumn(dot, 1);
+            marker.Children.Add(dot);
+            track.Children.Add(marker);
+        }
+        sp.Children.Add(track);
+        var ends = new Grid();
+        ends.ColumnDefinitions.Add(new ColumnDefinition());
+        ends.ColumnDefinitions.Add(new ColumnDefinition());
+        ends.ColumnDefinitions.Add(new ColumnDefinition());
+        ends.Children.Add(Muted(Money(lo), 12));
+        if (at is { } a2) { var mid = Muted($"{Money(a2)} · {((a2 - lo) / (hi - lo) * 100).ToString("0", Us)}% of range", 12); mid.HorizontalAlignment = HorizontalAlignment.Center; Grid.SetColumn(mid, 1); ends.Children.Add(mid); }
+        var r = Muted(Money(hi), 12);
+        r.HorizontalAlignment = HorizontalAlignment.Right;
+        Grid.SetColumn(r, 2);
+        ends.Children.Add(r);
+        sp.Children.Add(ends);
+        AutomationProperties.SetName(sp, $"{label} {Money(lo)} to {Money(hi)}");
+        return sp;
+    }
+
+    /// <summary>
+    /// A price chart: the line, a dashed previous-close line (1D), a dotted cost-basis line for your position, low / high
+    /// labels, and a crosshair that reads the price and time under the pointer.
+    /// </summary>
+    private static Grid PriceChart(IReadOnlyList<(string T, double P)> points, double height, double? prevClose, double? cost, string range)
+    {
+        var host = new Grid { Height = height, HorizontalAlignment = HorizontalAlignment.Stretch, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        var canvas = new Canvas();
+        var overlay = new Canvas { IsHitTestVisible = false };
+        var readout = new Border
+        {
+            Background = Res("PanelBackground"), BorderBrush = Res("PanelBorder"), BorderThickness = new Thickness(1), Padding = new Thickness(8, 4, 8, 4),
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Visibility = Visibility.Collapsed, IsHitTestVisible = false,
+            Child = new TextBlock { FontSize = 12 },
+        };
+        host.Children.Add(canvas);
+        host.Children.Add(overlay);
+        host.Children.Add(readout);
+        var values = points.Select(p => p.P).ToList();
+        double w = 0, h = 0, min = 0, span = 1;
+        double Y(double v) => (1 - (v - min) / span) * (h - 24) + 12;
+        double X(int i) => w * i / Math.Max(1, values.Count - 1);
+        Brush stroke = Res(values[^1] >= (prevClose ?? values[0]) ? "OkBrush" : "AlertBrush");
+        void Label(string text, double y, string brush)
+        {
+            var tb = new TextBlock { Text = text, FontSize = 11, Foreground = Res(brush) };
+            Canvas.SetLeft(tb, 4);
+            Canvas.SetTop(tb, Math.Clamp(y - 15, 0, Math.Max(0, h - 14)));
+            canvas.Children.Add(tb);
+        }
+        host.SizeChanged += (_, e) =>
+        {
+            canvas.Children.Clear();
+            w = e.NewSize.Width; h = e.NewSize.Height;
+            if (w <= 0 || h <= 0 || values.Count < 2) return;
+            var all = values.AsEnumerable();
+            if (prevClose is { } pc) all = all.Append(pc);
+            if (cost is { } c0 && c0 > values.Min() * 0.6 && c0 < values.Max() * 1.6) all = all.Append(c0);
+            min = all.Min();
+            var max = all.Max();
+            span = max - min > 0 ? max - min : Math.Max(1, Math.Abs(max) * 0.01);
+            if (prevClose is { } p2)
+            {
+                canvas.Children.Add(new Microsoft.UI.Xaml.Shapes.Line { X1 = 0, X2 = w, Y1 = Y(p2), Y2 = Y(p2), Stroke = Res("MutedText"), StrokeThickness = 1, StrokeDashArray = [4, 4] });
+                Label("Prev close " + p2.ToString("0.00", Us), Y(p2), "MutedText");
+            }
+            if (cost is { } c && c >= min && c <= min + span)
+            {
+                canvas.Children.Add(new Microsoft.UI.Xaml.Shapes.Line { X1 = 0, X2 = w, Y1 = Y(c), Y2 = Y(c), Stroke = Res("WarnBrush"), StrokeThickness = 1, StrokeDashArray = [1, 3] });
+                Label("Your cost " + c.ToString("0.00", Us), Y(c), "WarnBrush");
+            }
+            var line = new Microsoft.UI.Xaml.Shapes.Polyline { Stroke = stroke, StrokeThickness = 2, StrokeLineJoin = PenLineJoin.Round };
+            for (var i = 0; i < values.Count; i++) line.Points.Add(new Windows.Foundation.Point(X(i), Y(values[i])));
+            canvas.Children.Add(line);
+        };
+        host.PointerMoved += (_, e) =>
+        {
+            if (w <= 0 || values.Count < 2) return;
+            var x = e.GetCurrentPoint(host).Position.X;
+            var i = (int)Math.Round(Math.Clamp(x / w, 0, 1) * (values.Count - 1));
+            overlay.Children.Clear();
+            overlay.Children.Add(new Microsoft.UI.Xaml.Shapes.Line { X1 = X(i), X2 = X(i), Y1 = 0, Y2 = h, Stroke = Res("MutedText"), StrokeThickness = 1 });
+            var dot = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 8, Height = 8, Fill = stroke };
+            Canvas.SetLeft(dot, X(i) - 4);
+            Canvas.SetTop(dot, Y(values[i]) - 4);
+            overlay.Children.Add(dot);
+            var when = points[i].T;
+            if (DateTime.TryParse(when, CultureInfo.InvariantCulture, DateTimeStyles.None, out var t)) when = range == "1d" ? t.ToString("h:mm tt", Us) : t.ToString("MMM d, yyyy", Us);
+            var change = prevClose ?? values[0];
+            ((TextBlock)readout.Child).Text = $"{Money(values[i])}  {Pct((values[i] - change) / change * 100)}  ·  {when}";
+            readout.Margin = new Thickness(Math.Clamp(X(i) + 10, 0, Math.Max(0, w - 240)), 0, 0, 0);
+            readout.Visibility = Visibility.Visible;
+        };
+        host.PointerExited += (_, _) => { overlay.Children.Clear(); readout.Visibility = Visibility.Collapsed; };
+        AutomationProperties.SetName(host, $"Price chart, {values.Min():0.00} to {values.Max():0.00}");
+        return host;
+    }
+}
