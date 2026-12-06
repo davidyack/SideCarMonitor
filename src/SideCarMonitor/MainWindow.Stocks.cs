@@ -7,7 +7,7 @@ namespace SideCarMonitor;
 
 /// <summary>
 /// Stocks tile: your portfolios with read-only Tradier market data (see Services/StocksService.cs and Tradier.cs).
-/// The tile shows the total value and today's change (green up, red down, with ▲/▼); the page has insights,
+/// The tile shows today's change in percent only, never dollars (green up, red down, with ▲/▼); the page has insights,
 /// portfolio cards, holdings, charts and the CSV / screenshot imports.
 /// </summary>
 public sealed partial class MainWindow
@@ -56,8 +56,9 @@ public sealed partial class MainWindow
             StocksTile.Background = Tile("TileSteel");
             return;
         }
-        StocksTileValue.Text = StocksPage.TileMoney(t.Value);
-        StocksTileDetail.Text = StocksPage.TileChange(t.DayChange, t.DayChangePercent);
+        // Privacy: the tile never shows dollar amounts, only today's change in percent and the market or a top mover.
+        StocksTileValue.Text = StocksPage.TilePercent(t.DayChangePercent);
+        StocksTileDetail.Text = StocksPage.TileDetail(snap);
         // White text on these tile colours stays readable (both well above 4.5:1); the arrow carries the direction too.
         StocksTile.Background = Tile(t.DayChange > 0 ? "TileEmerald" : t.DayChange < 0 ? "TileCrimson" : "TileSteel");
     }
