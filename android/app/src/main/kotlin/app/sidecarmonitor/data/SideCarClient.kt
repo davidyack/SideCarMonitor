@@ -61,6 +61,8 @@ data class ActivityItem(
     /** "camera", "door" (doors, locks, garage, alarms), "house" (automations), "weather" (weather alerts) or "sidecar" (SideCar's own actions). */
     val source: String = "camera",
     val alert: Boolean = false,
+    /** Shown in Activity by default (the kiosk's one rule); routine events hide behind "Show all". Older kiosks don't send it. */
+    val worth: Boolean = true,
     /** Cleared from the feed (still shown in History). */
     val cleared: Boolean = false,
     /** One line of context, e.g. a weather alert's "from NW, average 11 mph; forecast had gusts of 9 mph". */

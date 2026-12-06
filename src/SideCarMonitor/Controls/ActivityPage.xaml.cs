@@ -19,6 +19,40 @@ public sealed partial class ActivityPage : UserControl
     private readonly ObservableCollection<MotionEvent> _shown = [];
     private string _filter = "all";
     private MotionEvent? _selected;
+    /// <summary>Show routine events too (remembered on this kiosk); by default only events worth a look show.</summary>
+    private bool _showAll = LoadShowAll();
+    private readonly HashSet<MotionEvent> _watched = [];
+
+    private static readonly string ViewStatePath = System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarMonitor", "activity-view.json");
+
+    private static bool LoadShowAll()
+    {
+        try
+        {
+            return System.IO.File.Exists(ViewStatePath)
+                && System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(ViewStatePath)).RootElement.TryGetProperty("showAll", out var v)
+                && v.ValueKind == System.Text.Json.JsonValueKind.True;
+        }
+        catch (Exception) { return false; }
+    }
+
+    private void SaveShowAll()
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(ViewStatePath)!);
+            System.IO.File.WriteAllText(ViewStatePath, System.Text.Json.JsonSerializer.Serialize(new { showAll = _showAll }));
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[activity] couldn't save the view: {ex.Message}"); }
+    }
+
+    private void ShowAll_Click(object sender, RoutedEventArgs e)
+    {
+        _showAll = !_showAll;
+        SaveShowAll();
+        Rebuild();
+    }
 
     public event Action? HomeRequested;
     /// <summary>You tapped Clear: the window saves the events.</summary>
@@ -57,13 +91,26 @@ public sealed partial class ActivityPage : UserControl
         // New events arrive at the top; keep it cheap and keep the selection.
         if (e.Action == NotifyCollectionChangedAction.Add && e.NewStartingIndex == 0 && e.NewItems is { } items)
         {
-            foreach (MotionEvent ev in items) if (Matches(ev)) _shown.Insert(0, ev);
+            foreach (MotionEvent ev in items) { Watch(ev); if (Matches(ev)) _shown.Insert(0, ev); }
             UpdateSubtitle();
         }
         else Rebuild();
     }
 
-    private bool Matches(MotionEvent ev) => (_history || !ev.Cleared) && _filter switch
+    /// <summary>A verdict or odd-activity score can arrive after the event: re-check whether it should show.</summary>
+    private void Watch(MotionEvent ev)
+    {
+        if (_watched.Add(ev)) ev.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(MotionEvent.Worth) || _all?.Contains(ev) != true) return;
+            if (Matches(ev) != _shown.Contains(ev)) Rebuild(); else UpdateSubtitle();
+        };
+    }
+
+    private bool Matches(MotionEvent ev) => MatchesFilter(ev) && (_showAll || ev.Worth);
+
+    /// <summary>History and the filter buttons, before hiding routine events.</summary>
+    private bool MatchesFilter(MotionEvent ev) => (_history || !ev.Cleared) && _filter switch
     {
         "camera" => ev.IsCamera,
         "door" => ev.Source == "door",
@@ -76,7 +123,7 @@ public sealed partial class ActivityPage : UserControl
     private void Rebuild()
     {
         _shown.Clear();
-        foreach (var ev in _all ?? []) if (Matches(ev)) _shown.Add(ev);
+        foreach (var ev in _all ?? []) { Watch(ev); if (Matches(ev)) _shown.Add(ev); }
         foreach (var b in Filters.Children.OfType<Button>().Where(b => (string)b.Tag != "-"))
             b.Background = (Brush)Application.Current.Resources[(string)b.Tag == _filter ? "TileCobalt" : "PanelBackground"];
         HistoryButton.Background = (Brush)Application.Current.Resources[_history ? "TileAmber" : "PanelBackground"];
@@ -86,12 +133,17 @@ public sealed partial class ActivityPage : UserControl
 
     private void UpdateSubtitle()
     {
+        var routine = (_all ?? []).Count(e => MatchesFilter(e) && !e.Worth);
+        EmptyText.Text = routine > 0 && !_showAll ? "Nothing worth a look" : "Nothing here yet";
         EmptyText.Visibility = _shown.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        var today = (_all ?? []).Count(e => e.Start.Date == DateTime.Today);
-        var alerts = (_all ?? []).Count(e => e.Start.Date == DateTime.Today && e.Alert);
+        ShowAllButton.Visibility = routine > 0 || _showAll ? Visibility.Visible : Visibility.Collapsed;
+        ShowAllButton.Content = _showAll ? $"Hide routine ({routine})" : $"Show all ({routine} routine)";
+        ShowAllButton.Background = (Brush)Application.Current.Resources[_showAll ? "TileAmber" : "PanelBackground"];
+        var today = (_all ?? []).Count(e => e.Start.Date == DateTime.Today && !e.Cleared && e.Worth);
+        var routineToday = (_all ?? []).Count(e => e.Start.Date == DateTime.Today && !e.Cleared && !e.Worth);
         var hidden = (_all ?? []).Count(e => e.Cleared);
         SubtitleText.Text = _history ? $"History: everything from the last 7 days ({hidden} cleared)"
-            : $"{today} today" + (alerts > 0 ? $" \u00B7 {alerts} worth a look" : "") + (hidden > 0 ? $" \u00B7 {hidden} cleared" : "");
+            : $"{today} worth a look today" + (routineToday > 0 ? $" \u00B7 {routineToday} routine" : "") + (hidden > 0 ? $" \u00B7 {hidden} cleared" : "");
     }
 
     private void Filter_Click(object sender, RoutedEventArgs e)

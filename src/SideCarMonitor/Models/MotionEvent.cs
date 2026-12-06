@@ -58,7 +58,7 @@ public sealed class MotionEvent : INotifyPropertyChanged
     public string Detail { get => _detail; set { _detail = value; OnChanged(); OnChanged(nameof(VerdictText)); } }
 
     /// <summary>A house event worth a look (e.g. the decision model flagged a door opening at 3 AM).</summary>
-    public bool Alert { get => _alert || (_verdict?.Alert ?? false); set { _alert = value; OnChanged(); OnChanged(nameof(VerdictText)); } }
+    public bool Alert { get => _alert || (_verdict?.Alert ?? false); set { _alert = value; OnChanged(); OnChanged(nameof(VerdictText)); OnChanged(nameof(Worth)); } }
 
     /// <summary>Restores a saved house event's label and icon.</summary>
     public void RestoreHouse(string? label, string? glyph, string? detail, bool alert)
@@ -67,6 +67,19 @@ public sealed class MotionEvent : INotifyPropertyChanged
     }
 
     public string? CustomLabel => _customLabel;
+
+    /// <summary>What each camera watches (camera index → settings' "watches"), set by the window, for <see cref="Worth"/>.</summary>
+    public static Func<int, string?>? WatchesFor { get; set; }
+
+    /// <summary>
+    /// Shown in Activity by default (the rest is routine, behind "Show all"). One rule for the kiosk, phone and desk:
+    /// see SideCarTasks.ActivityRules.
+    /// </summary>
+    public bool Worth => SideCarTasks.ActivityRules.Worth(new(
+        Source, Label, Alert, Start,
+        Reasons: IsCamera ? _verdict?.Reasons : null,
+        Person: _kinds.HasFlag(DetectionKind.Person), Vehicle: _kinds.HasFlag(DetectionKind.Vehicle), Animal: _kinds.HasFlag(DetectionKind.Animal),
+        Watches: IsCamera && CameraIndex >= 0 ? WatchesFor?.Invoke(CameraIndex) : null));
 
     /// <summary>You cleared it from the feed (still in History).</summary>
     public bool Cleared { get; set; }
@@ -102,7 +115,7 @@ public sealed class MotionEvent : INotifyPropertyChanged
     public Services.EventVerdict? Verdict
     {
         get => _verdict;
-        set { _verdict = value; OnChanged(); OnChanged(nameof(VerdictText)); }
+        set { _verdict = value; OnChanged(); OnChanged(nameof(VerdictText)); OnChanged(nameof(Worth)); }
     }
 
     /// <summary>e.g. "Delivery · Look now", or empty before the picture is judged.</summary>
@@ -116,7 +129,7 @@ public sealed class MotionEvent : INotifyPropertyChanged
     public DetectionKind Kinds
     {
         get => _kinds;
-        set { if (_kinds != value) { _kinds = value; OnChanged(); OnChanged(nameof(Label)); OnChanged(nameof(Glyph)); } }
+        set { if (_kinds != value) { _kinds = value; OnChanged(); OnChanged(nameof(Label)); OnChanged(nameof(Glyph)); OnChanged(nameof(Worth)); } }
     }
 
     private DateTime? _end;

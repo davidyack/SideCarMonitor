@@ -13,7 +13,8 @@ namespace SideCarDesk.Pages;
 /// <summary>
 /// The Activity feed like the kiosk's page: filters (All, Cameras, Doors, House, System, Weather — the same
 /// rules as the kiosk), History to include cleared events, the list on the left and the selected event's
-/// details and pictures on the right, and Clear.
+/// details and pictures on the right, and Clear. By default only events worth a look show (the kiosk's
+/// <c>worth</c> flag); "Show all" adds the routine ones and is remembered on this PC.
 /// </summary>
 public sealed class ActivityPage(Desk desk) : DeskPage(desk)
 {
@@ -22,6 +23,26 @@ public sealed class ActivityPage(Desk desk) : DeskPage(desk)
     private readonly StackPanel _detail = new() { Spacing = 10 };
     private readonly TextBlock _count = Muted("", 13);
     private readonly CheckBox _history = new() { Content = "History (include cleared)" };
+    private readonly CheckBox _showAll = new() { Content = "Show all", IsChecked = LoadShowAll() };
+
+    private static readonly string ViewStatePath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarDesk", "activity-view.json");
+
+    private static bool LoadShowAll()
+    {
+        try { return File.Exists(ViewStatePath) && JsonNode.Parse(File.ReadAllText(ViewStatePath))?["showAll"]?.GetValue<bool>() == true; }
+        catch (Exception) { return false; }
+    }
+
+    private void SaveShowAll()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ViewStatePath)!);
+            File.WriteAllText(ViewStatePath, new JsonObject { ["showAll"] = _showAll.IsChecked == true }.ToJsonString());
+        }
+        catch (Exception) { }
+    }
     private List<JsonNode> _events = [];
     private string _filter = "All";
     private string? _selected;
@@ -36,7 +57,8 @@ public sealed class ActivityPage(Desk desk) : DeskPage(desk)
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         top.Children.Add(Tabs(Filters, _filter, f => { _filter = f; DrawList(); }));
         _history.Click += (_, _) => DrawList();
-        var right = Row(_count, _history, Btn("Clear", ClearAsync, ""));
+        _showAll.Click += (_, _) => { SaveShowAll(); DrawList(); };
+        var right = Row(_count, _showAll, _history, Btn("Clear", ClearAsync, ""));
         right.VerticalAlignment = VerticalAlignment.Center;
         _count.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(right, 2);
@@ -70,7 +92,12 @@ public sealed class ActivityPage(Desk desk) : DeskPage(desk)
         DrawList();
     }
 
-    private bool Matches(JsonNode e)
+    /// <summary>Worth a look (older kiosks don't send the flag: show everything).</summary>
+    private static bool Worth(JsonNode e) => e["worth"] is not JsonValue v || !v.TryGetValue<bool>(out var w) || w;
+
+    private bool Matches(JsonNode e) => MatchesFilter(e) && (_showAll.IsChecked == true || Worth(e));
+
+    private bool MatchesFilter(JsonNode e)
     {
         if (Flag(e, "cleared") && _history.IsChecked != true) return false;
         var source = Str(e, "source") ?? "camera";
@@ -89,8 +116,10 @@ public sealed class ActivityPage(Desk desk) : DeskPage(desk)
     {
         _list.Children.Clear();
         var shown = _events.Where(Matches).ToList();
+        var routine = _events.Count(e => MatchesFilter(e) && !Worth(e));
+        _showAll.Content = $"Show all ({routine} routine)";
         _count.Text = $"{shown.Count} event{(shown.Count == 1 ? "" : "s")}";
-        if (shown.Count == 0) _list.Children.Add(Muted("Nothing here."));
+        if (shown.Count == 0) _list.Children.Add(Muted(routine > 0 && _showAll.IsChecked != true ? "Nothing worth a look." : "Nothing here."));
         foreach (var e in shown) _list.Children.Add(EventRow(e));
         var pick = shown.FirstOrDefault(e => Str(e, "id") == _selected) ?? shown.FirstOrDefault();
         _selected = Str(pick, "id");

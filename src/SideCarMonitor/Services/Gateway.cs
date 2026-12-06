@@ -357,9 +357,13 @@ public sealed class Gateway : IAsyncDisposable
                 }),
             });
         });
+        // The phone and desk fetch the audio only to play it: that counts as listening (later mail starts a new digest).
         app.MapGet("/api/mail/digest/{id}/audio", (string id) =>
-            Mail is { } m && m.Data.Digests.FirstOrDefault(g => g.Id == id) is { } g && m.AudioReady(g)
-                ? Results.File(File.ReadAllBytes(m.AudioPath(g)), "audio/wav", enableRangeProcessing: true) : Results.NotFound());
+        {
+            if (Mail is not { } m || m.Data.Digests.FirstOrDefault(g => g.Id == id) is not { } g || !m.AudioReady(g)) return Results.NotFound();
+            m.MarkPlayed(id);
+            return Results.File(File.ReadAllBytes(m.AudioPath(g)), "audio/wav", enableRangeProcessing: true);
+        });
         app.MapPost("/api/mail/digest/{id}/archive", (string id, JsonObject? b) =>
         {
             if (Mail is not { } m) return Results.NotFound();
