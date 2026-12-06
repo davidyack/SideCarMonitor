@@ -188,7 +188,13 @@ public sealed partial class MainWindow : Window
         _client.Sent += (item, r) => DispatcherQueue.TryEnqueue(() =>
         {
             if (!r.Ok || r.Error is not null) Say($"{item.Label} (sent later): {r.Error ?? "refused"}", error: true);
-            else if (item.Path == "/api/ask" && Str(r.Body, "reply") is { Length: > 0 } reply) AddBubble(reply, fromUser: false);
+            else if (item.Path == "/api/ask" && Str(r.Body, "reply") is { Length: > 0 } reply)
+            {
+                // The reply goes into its chat (saved there on the kiosk); if another chat is open, say where it went.
+                var conv = Str(JsonNode.Parse(item.Body), "conversation");
+                if (conv is null || conv == _conversation) { AddBubble(reply, fromUser: false); _chatHasLines = true; }
+                else Say("A queued chat message was answered; open History to see the reply.", false);
+            }
         });
         _pages.Clear();
         _desk = new Desk(_client, _player, DispatcherQueue, () => Content.XamlRoot, Say, Show);
@@ -204,6 +210,8 @@ public sealed partial class MainWindow : Window
         StartAlerts();
         CleanUpAttachments(_client);
         ShowShareRow();
+        LoadChatView();
+        _ = RefreshChatPanelAsync();
         _ = _client.FlushOutboxAsync();
         _ = RefreshAsync();
         // "--page <tile>" opens a page at start (e.g. --page Mail).
@@ -302,6 +310,8 @@ public sealed partial class MainWindow : Window
     /// <summary>The chat docks on the right; the page (or home) keeps working beside it.</summary>
     private void ShowChat(bool open)
     {
+        // Opening it reads the chat again (it may have gone on from the kiosk or phone) and what Local is.
+        if (open && !_chatOpen && _client is not null) _ = RefreshChatPanelAsync();
         _chatOpen = open;
         ChatPage.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         var side = new Thickness(RailWidth, 0, open ? ChatPage.Width : 0, 0);
@@ -640,6 +650,8 @@ public sealed partial class MainWindow : Window
         if (_client is null) return null;
         images ??= [];
         AddBubble(text, fromUser: true, images);
+        _chatHasLines = true;
+        ++_loadSerial; // a chat read still on its way mustn't redraw over this turn
         SendButton.IsEnabled = false;
         StartReply();
         var done = _replyDone = new TaskCompletionSource<string?>();
@@ -656,13 +668,13 @@ public sealed partial class MainWindow : Window
                 _chat = await _client.OpenChatAsync();
                 _ = ReadChatAsync(_chat);
             }
-            await _chat.SendChatAsync(text, ids);
+            await _chat.SendChatAsync(text, ids, _conversation, _local && _localAvailable);
             ImageAttachments.Delete(images.Select(i => i.File));
         }
         catch (KioskOfflineException)
         {
             // Queued for /api/ask; the downscaled pictures wait on disk and are uploaded when the kiosk is back.
-            _ = _client.PostAsync("/api/ask", new JsonObject { ["text"] = text }, "Chat message", files: images.Select(i => i.File).ToList(), slow: true);
+            _ = _client.PostAsync("/api/ask", new JsonObject { ["text"] = text, ["conversation"] = _conversation }, "Chat message", files: images.Select(i => i.File).ToList(), slow: true);
             EndReply(images.Count > 0
                 ? "The kiosk is out of reach. Your message and pictures are saved and will be sent and answered here when it's back."
                 : "The kiosk is out of reach. Your message is saved and will be answered here when it's back.");
@@ -768,10 +780,7 @@ public sealed partial class MainWindow : Window
 
     private async void NewChat_Click(object sender, RoutedEventArgs e)
     {
-        ChatList.Children.Clear();
-        EndReply(null);
-        try { if (_chat is { IsOpen: true }) await _chat.EndConversationAsync(); }
-        catch (Exception) { /* the next message opens a fresh socket anyway */ }
+        await StartNewChatAsync();
         ChatInput.Focus(FocusState.Programmatic);
     }
 
@@ -797,6 +806,11 @@ public sealed partial class MainWindow : Window
                 _replyText.Text = e.Text;
                 ScrollChatToEnd();
                 break;
+            case "tool" when e.Id == _replyId && _replyTools is not null && e.Name == "starting_local_model":
+                // The kiosk's own model is loading (first Local reply after a while): a status, not a tool used.
+                _replyTools.Text = "Starting the local model…";
+                _replyTools.Visibility = Visibility.Visible;
+                break;
             case "tool" when e.Id == _replyId && _replyTools is not null:
                 _tools.Add(ToolLabel(e.Name ?? ""));
                 _replyTools.Text = string.Join(" · ", _tools.Distinct());
@@ -815,7 +829,7 @@ public sealed partial class MainWindow : Window
     {
         _replyId = null;
         _tools.Clear();
-        (_replyText, _replyTools) = AddBubble("", fromUser: false);
+        (_replyText, _replyTools) = AddBubble("", fromUser: false, local: _local && _localAvailable);
         _replyText.Text = "";
         _replyTools!.Text = "Thinking…";
         _replyTools.Visibility = Visibility.Visible;
@@ -840,13 +854,15 @@ public sealed partial class MainWindow : Window
         ScrollChatToEnd();
     }
 
-    private (TextBlock Text, TextBlock? Tools) AddBubble(string text, bool fromUser, IReadOnlyList<PendingImage>? images = null)
+    /// <summary>A chat bubble; <paramref name="local"/> tags a reply from the kiosk's own model.</summary>
+    private (TextBlock Text, TextBlock? Tools) AddBubble(string text, bool fromUser, IReadOnlyList<PendingImage>? images = null, bool local = false)
     {
         var body = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = 15 };
         TextBlock? tools = null;
         var content = new StackPanel { Spacing = 4 };
         if (!fromUser)
         {
+            if (local) content.Children.Add(LocalBadge());
             tools = new TextBlock { FontSize = 12, Foreground = (Brush)Application.Current.Resources["MutedText"], Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap };
             content.Children.Add(tools);
         }

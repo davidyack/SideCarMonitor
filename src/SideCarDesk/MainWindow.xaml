@@ -305,9 +305,31 @@
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
+            <StackPanel Spacing="6">
             <Grid>
                 <TextBlock Text="SideCar" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="4">
+                    <!-- Saved chats: open one to continue it, or delete it for good -->
+                    <Button x:Name="HistoryButton" ToolTipService.ToolTip="Saved chats" AutomationProperties.Name="Chat history">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE81C;" FontSize="14" />
+                            <TextBlock Text="History" />
+                        </StackPanel>
+                        <Button.Flyout>
+                            <Flyout x:Name="HistoryFlyout" Placement="BottomEdgeAlignedRight" Opening="HistoryFlyout_Opening">
+                                <Grid Width="400" RowSpacing="8">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock x:Name="HistoryState" Text="Loading…" Foreground="{StaticResource MutedText}" TextWrapping="Wrap" />
+                                    <ScrollViewer Grid.Row="1" MaxHeight="520">
+                                        <StackPanel x:Name="HistoryList" Spacing="4" />
+                                    </ScrollViewer>
+                                </Grid>
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
                     <Button Content="New chat" Click="NewChat_Click" />
                     <Button Click="ChatClose_Click" ToolTipService.ToolTip="Close the chat" AutomationProperties.Name="Close the chat"
                             Background="Transparent" BorderThickness="0">
@@ -315,6 +337,17 @@
                     </Button>
                 </StackPanel>
             </Grid>
+            <!-- Cloud | Local, per chat (saved with it) -->
+            <StackPanel Orientation="Horizontal" Spacing="10">
+                <StackPanel Orientation="Horizontal" Spacing="0">
+                    <ToggleButton x:Name="CloudToggle" Content="Cloud" IsChecked="True" Click="ModelToggle_Click" MinWidth="72" CornerRadius="4,0,0,4"
+                                  ToolTipService.ToolTip="Replies from the cloud model" />
+                    <ToggleButton x:Name="LocalToggle" Content="Local" Click="ModelToggle_Click" MinWidth="72" CornerRadius="0,4,4,0"
+                                  ToolTipService.ToolTip="Replies from the kiosk's own model" />
+                </StackPanel>
+                <TextBlock x:Name="LocalNote" FontSize="12" Foreground="{StaticResource MutedText}" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="260" />
+            </StackPanel>
+            </StackPanel>
             <ScrollViewer x:Name="ChatScroll" Grid.Row="1">
                 <StackPanel x:Name="ChatList" Spacing="10" Padding="0,8" />
             </ScrollViewer>
