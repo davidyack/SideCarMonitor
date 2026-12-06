@@ -25,6 +25,7 @@ public sealed partial class MainWindow
         new("linkedin", "LinkedIn", "", "TileSky"),
         new("x", "X", "\U0001D54F", "TileInk", TextIcon: true),
         new("ideas", "Ideas", "", "TileMauve"),
+        new("workstream", "Workstream", "\uE8FD", "TileCrimson"),
         new("mail", "Mail", "", "TileCobalt"),
         new("notes", "Notes", "", "TileMauve"),
         new("calendar", "Day", "", "TileSteel"),
@@ -113,7 +114,7 @@ public sealed partial class MainWindow
     [
         ("activity", ActivityView), ("weather", WeatherPage), ("tasks", TasksPageView), ("house", HouseView),
         ("linkedin", LinkedInView), ("x", XView), ("ideas", IdeasView), ("mail", MailView), ("notes", NotesView),
-        ("calendar", CalendarView),
+        ("calendar", CalendarView), ("workstream", WorkStreamView),
     ];
 
     /// <summary>The page showing now (the top-most visible page; Cameras when nothing covers it).</summary>
@@ -229,6 +230,7 @@ public sealed partial class MainWindow
             case "linkedin": LinkedInTile_Click(this, args); break;
             case "x": XTile_Click(this, args); break;
             case "ideas": IdeasTile_Click(this, args); break;
+            case "workstream": ShowWorkStream(); break;
             case "mail": MailTile_Click(this, args); break;
             case "notes": NotesTile_Click(this, args); break;
             case "calendar": ShowCalendar(); break;

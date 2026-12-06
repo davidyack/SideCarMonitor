@@ -96,6 +96,7 @@ public sealed partial class MainWindow : Window
         _events.CollectionChanged += (_, _) => { RebuildShownEvents(); UpdateActivitySummary(); };
         RebuildShownEvents();
         StartHouseEvents();
+        StartWorkStream();
         UpdateActivitySummary();
 
         _clock = DispatcherQueue.CreateTimer();
@@ -393,6 +394,7 @@ public sealed partial class MainWindow : Window
         _popupEvent = ev;
         _popupJoinUrl = null;
         _popupWeather = false;
+        _popupWorkstream = null;
         if (EventPopup.Visibility != Visibility.Visible) PlayChime();
         EventPopupImage.Visibility = Visibility.Visible;
         EventPopupAction.Visibility = Visibility.Visible;
@@ -483,6 +485,7 @@ public sealed partial class MainWindow : Window
         EventPopupImage.Source = null;
         _popupEvent = null;
         _popupWeather = false;
+        _popupWorkstream = null;
     }
 
     private void EventPopupDismiss_Click(object sender, RoutedEventArgs e) => CloseEventPopup();
@@ -491,6 +494,12 @@ public sealed partial class MainWindow : Window
 
     private void EventPopupLive_Click(object sender, RoutedEventArgs e)
     {
+        if (_popupWorkstream is { } card)
+        {
+            CloseEventPopup();
+            ShowWorkStream(card);
+            return;
+        }
         if (_popupWeather)
         {
             CloseEventPopup();
@@ -656,6 +665,7 @@ public sealed partial class MainWindow : Window
         if (PairingPage.Visibility == Visibility.Visible || p.Start < DateTime.Now) return;
         _popupEvent = null;
         _popupWeather = false;
+        _popupWorkstream = null;
         _popupJoinUrl = p.JoinUrl.Length > 0 ? p.JoinUrl : null;
         var mins = Math.Max(1, (int)Math.Ceiling((p.Start - DateTime.Now).TotalMinutes));
         EventPopupTitle.Text = $"Heads-up: {p.Subject}";
@@ -681,6 +691,7 @@ public sealed partial class MainWindow : Window
         if (PairingPage.Visibility == Visibility.Visible) return;
         _popupEvent = null;
         _popupWeather = false;
+        _popupWorkstream = null;
         _popupJoinUrl = e.JoinUrl.Length > 0 ? e.JoinUrl : null;
         EventPopupTitle.Text = e.Subject;
         EventPopupWhen.Text = $"{e.Start:h:mm tt}\u2013{e.End:h:mm tt} \u00B7 in {Math.Max(1, Math.Ceiling((e.Start - DateTime.Now).TotalMinutes))} min \u00B7 {e.Calendar}";
@@ -1220,6 +1231,7 @@ public sealed partial class MainWindow : Window
         CalendarView.Visibility = Visibility.Collapsed;
         XView.Visibility = Visibility.Collapsed;
         IdeasView.Visibility = Visibility.Collapsed;
+        WorkStreamView.Visibility = Visibility.Collapsed;
         MailView.Visibility = Visibility.Collapsed;
         if (NotesView.Visibility == Visibility.Visible) { NotesView.Hide(); NotesView.Visibility = Visibility.Collapsed; }
     }
@@ -1397,6 +1409,7 @@ public sealed partial class MainWindow : Window
         if (NotesView.Visibility == Visibility.Visible) { NotesView.Hide(); NotesView.Visibility = Visibility.Collapsed; }
         XView.Visibility = Visibility.Collapsed;
         IdeasView.Visibility = Visibility.Collapsed;
+        WorkStreamView.Visibility = Visibility.Collapsed;
         MailView.Visibility = Visibility.Collapsed;
         CalendarView.Visibility = Visibility.Collapsed;
         LinkedInView.Visibility = Visibility.Collapsed;
@@ -2214,6 +2227,7 @@ public sealed partial class MainWindow : Window
         if (_gateway is not null) _ = _gateway.DisposeAsync().AsTask();
         if (_agent is not null) _ = _agent.DisposeAsync().AsTask();
         _agent?.Local?.Dispose();
+        _workStream?.Dispose();
         foreach (var t in _tiles) t.Dispose();
     }
 }

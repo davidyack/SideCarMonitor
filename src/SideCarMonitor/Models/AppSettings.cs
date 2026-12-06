@@ -12,6 +12,7 @@ public sealed class AppSettings
     public AssistantSettings Assistant { get; set; } = new();
     public GatewaySettings Gateway { get; set; } = new();
     public NotesSettings Notes { get; set; } = new();
+    public CoWorkStreamSettings CoWorkStream { get; set; } = new();
     public List<CameraConfig> Cameras { get; set; } = [];
 
     public static string SettingsDirectory { get; } =
@@ -127,6 +128,28 @@ public sealed class GatewaySettings
 {
     public bool Enabled { get; set; } = true;
     public int Port { get; set; } = 8443;
+}
+
+/// <summary>
+/// CoWorkStream Personal, the local triage queue agents publish into (decisions, drafts, signals, prepared context,
+/// incidents). Runs on this PC (`coworkstream`, 127.0.0.1:7100); the Workstream tile shows it on the kiosk, phone and desk.
+/// </summary>
+public sealed class CoWorkStreamSettings
+{
+    public bool Enabled { get; set; } = true;
+    /// <summary>The server's address; must be on this PC.</summary>
+    public string Url { get; set; } = "http://127.0.0.1:7100/";
+    /// <summary>The server's bearer token file; empty = %USERPROFILE%\.coworkstream\token (where coworkstream writes it).</summary>
+    public string? TokenPath { get; set; }
+    /// <summary>Re-read every this many seconds behind the event stream.</summary>
+    public int PollSeconds { get; set; } = 60;
+    /// <summary>Popup on the kiosk for decisions, incidents and error/critical signals (all cards go to Activity).</summary>
+    public bool Popup { get; set; } = true;
+    /// <summary>Say those out loud, except during quiet hours.</summary>
+    public bool Speak { get; set; } = true;
+    /// <summary>Quiet hours (24-hour clock): no voice or chime.</summary>
+    public int QuietFrom { get; set; } = 22;
+    public int QuietUntil { get; set; } = 7;
 }
 
 /// <summary>The master copy of the notes the desk and phone apps sync with (see NoteStore).</summary>
