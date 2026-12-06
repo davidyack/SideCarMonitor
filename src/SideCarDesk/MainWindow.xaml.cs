@@ -872,9 +872,12 @@ public sealed partial class MainWindow : Window
             if (text.Length == 0) body.Visibility = Visibility.Collapsed;
         }
         content.Children.Add(body);
+        var menu = CopyMenu(body);
+        body.ContextFlyout = menu;
         ChatList.Children.Add(new Border
         {
             Child = content,
+            ContextFlyout = menu,
             Padding = new Thickness(14, 10, 14, 10),
             CornerRadius = new CornerRadius(10),
             MaxWidth = 760,
@@ -883,6 +886,27 @@ public sealed partial class MainWindow : Window
         });
         ScrollChatToEnd();
         return (body, tools);
+    }
+
+    /// <summary>Right-click on a bubble: Copy (the selection, or the whole message) and Select all.</summary>
+    private static MenuFlyout CopyMenu(TextBlock body)
+    {
+        var menu = new MenuFlyout();
+        var copy = new MenuFlyoutItem { Text = "Copy", Icon = new FontIcon { Glyph = "\uE8C8" } };
+        copy.Click += (_, _) =>
+        {
+            var text = body.SelectedText is { Length: > 0 } sel ? sel : body.Text;
+            if (text.Length == 0) return;
+            var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            data.SetText(text);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
+        };
+        var all = new MenuFlyoutItem { Text = "Select all", Icon = new FontIcon { Glyph = "\uE8B3" } };
+        all.Click += (_, _) => body.SelectAll();
+        menu.Opening += (_, _) => copy.Text = body.SelectedText is { Length: > 0 } ? "Copy" : "Copy message";
+        menu.Items.Add(copy);
+        menu.Items.Add(all);
+        return menu;
     }
 
     private void ScrollChatToEnd()
