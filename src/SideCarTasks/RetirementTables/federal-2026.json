@@ -1,0 +1,250 @@
+{
+  "year": 2026,
+  "status": "final",
+  "sources": {
+    "brackets": "https://www.irs.gov/pub/irs-drop/rp-25-32.pdf (Rev. Proc. 2025-32 sec. 3.01 brackets, 3.03 capital gains, 3.14 standard deduction, estate and gift)",
+    "seniorDeduction": "https://www.irs.gov/newsroom/check-your-eligibility-for-the-new-enhanced-deduction-for-seniors ; phase-out per person: https://www.irs.gov/pub/irs-pdf/f1040s1a.pdf (Schedule 1-A Part V)",
+    "niit": "https://www.irs.gov/individuals/net-investment-income-tax (thresholds not indexed)",
+    "ssTaxation": "https://www.irs.gov/publications/p915",
+    "socialSecurity": "https://www.govinfo.gov/content/pkg/FR-2025-11-03/html/2025-19763.htm (SSA notice: 2.8% COLA, wage base, earnings test, bend points)",
+    "ssRules": "https://secure.ssa.gov/poms.nsf/lnx/0300615101 (early reduction), https://secure.ssa.gov/apps10/poms.nsf/lnx/0300615201 (spousal), https://secure.ssa.gov/apps10/poms.nsf/lnx/0300615301 (survivor), https://secure.ssa.gov/poms.nsf/links/0300615320 (widow's limit)",
+    "medicare": "https://www.cms.gov/newsroom/fact-sheets/2026-medicare-parts-b-premiums-deductibles",
+    "irmaaLookback": "https://secure.ssa.gov/poms.nsf/lnx/0601101020",
+    "limits": "https://www.irs.gov/pub/irs-drop/n-25-67.pdf (Notice 2025-67)",
+    "hsa": "https://www.irs.gov/pub/irs-drop/rp-25-19.pdf (Rev. Proc. 2025-19; the 55+ catch-up of $1,000 is statutory, IRC 223(b)(3))",
+    "sep": "https://www.irs.gov/publications/p560 (25% of compensation, about 20% of net self-employment earnings; not re-verified for this year)",
+    "estate": "https://www.irs.gov/pub/irs-drop/rp-25-32.pdf",
+    "qcd": "https://www.irs.gov/pub/irs-drop/n-25-67.pdf (IRC 408(d)(8) indexed limit)"
+  },
+  "ordinary": {
+    "single": [
+      [
+        0,
+        0.1
+      ],
+      [
+        12400,
+        0.12
+      ],
+      [
+        50400,
+        0.22
+      ],
+      [
+        105700,
+        0.24
+      ],
+      [
+        201775,
+        0.32
+      ],
+      [
+        256225,
+        0.35
+      ],
+      [
+        640600,
+        0.37
+      ]
+    ],
+    "mfj": [
+      [
+        0,
+        0.1
+      ],
+      [
+        24800,
+        0.12
+      ],
+      [
+        100800,
+        0.22
+      ],
+      [
+        211400,
+        0.24
+      ],
+      [
+        403550,
+        0.32
+      ],
+      [
+        512450,
+        0.35
+      ],
+      [
+        768700,
+        0.37
+      ]
+    ],
+    "hoh": [
+      [
+        0,
+        0.1
+      ],
+      [
+        17700,
+        0.12
+      ],
+      [
+        67450,
+        0.22
+      ],
+      [
+        105700,
+        0.24
+      ],
+      [
+        201750,
+        0.32
+      ],
+      [
+        256200,
+        0.35
+      ],
+      [
+        640600,
+        0.37
+      ]
+    ]
+  },
+  "standardDeduction": {
+    "single": 16100,
+    "mfj": 32200,
+    "hoh": 24150
+  },
+  "additional65": {
+    "married": 1650,
+    "unmarried": 2050
+  },
+  "seniorDeduction": {
+    "amount": 6000,
+    "phaseoutSingle": 75000,
+    "phaseoutJoint": 150000,
+    "rate": 0.06,
+    "firstYear": 2025,
+    "lastYear": 2028
+  },
+  "ltcg": {
+    "single": [
+      49450,
+      545500
+    ],
+    "mfj": [
+      98900,
+      613700
+    ],
+    "hoh": [
+      66200,
+      579600
+    ]
+  },
+  "niit": {
+    "rate": 0.038,
+    "single": 200000,
+    "mfj": 250000,
+    "indexed": false
+  },
+  "ssTaxation": {
+    "single": [
+      25000,
+      34000
+    ],
+    "mfj": [
+      32000,
+      44000
+    ],
+    "indexed": false
+  },
+  "socialSecurity": {
+    "cola": 0.028,
+    "colaAppliesTo": "benefits paid from January 2026",
+    "wageBase": 184500,
+    "earningsTest": [
+      24480,
+      65160
+    ],
+    "bendPoints": [
+      1286,
+      7749
+    ]
+  },
+  "payroll": {
+    "ssRate": 0.062,
+    "medicareRate": 0.0145,
+    "additionalMedicareRate": 0.009,
+    "additionalMedicareSingle": 200000,
+    "additionalMedicareJoint": 250000,
+    "seNetFactor": 0.9235
+  },
+  "medicare": {
+    "partB": 202.9,
+    "partBDeductible": 283,
+    "lookbackYears": 2,
+    "irmaa": {
+      "single": [
+        109000,
+        137000,
+        171000,
+        205000,
+        500000
+      ],
+      "mfj": [
+        218000,
+        274000,
+        342000,
+        410000,
+        750000
+      ],
+      "partB": [
+        202.9,
+        284.1,
+        405.8,
+        527.5,
+        649.2,
+        689.9
+      ],
+      "partD": [
+        0,
+        14.5,
+        37.5,
+        60.4,
+        83.3,
+        91.0
+      ]
+    }
+  },
+  "limits": {
+    "ira": 7500,
+    "iraCatchUp50": 1100,
+    "deferral401k": 24500,
+    "catchUp50": 8000,
+    "catchUp60to63": 11250,
+    "rothCatchUpWageThreshold": 150000,
+    "annualAdditions415c": 72000,
+    "compensation401a17": 360000,
+    "definedBenefit415b": 290000,
+    "sepRate": 0.25,
+    "hsaSelf": 4400,
+    "hsaFamily": 8750,
+    "hsaCatchUp55": 1000,
+    "rothIraPhaseoutSingle": [
+      153000,
+      168000
+    ],
+    "rothIraPhaseoutMfj": [
+      242000,
+      252000
+    ]
+  },
+  "qcd": {
+    "limit": 111000,
+    "age": 70.5,
+    "splitInterestLimit": 55000
+  },
+  "estate": {
+    "exclusion": 15000000,
+    "annualGiftExclusion": 19000,
+    "topRate": 0.4
+  }
+}

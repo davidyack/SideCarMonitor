@@ -1,0 +1,36 @@
+{
+  "title": "Colorado individual income tax and long-term-care costs",
+  "sources": [
+    "https://tax.colorado.gov/individual-income-tax-guide (rates: 4.25% 2024, 4.40% 2025; tax is a percentage of federal taxable income, so capital gains are taxed like other income)",
+    "https://tax.colorado.gov/sites/tax/files/documents/ITT_Social_Security_Pensions_and_Annuities_Jan_2025.pdf (pension/annuity subtraction $20,000 at 55-64, $24,000 at 65+, per spouse; IRA/SEP/SIMPLE distributions qualify; full Social Security subtraction at 65+, and at 55-64 from 2025 when AGI is at most $75,000 single / $95,000 joint)",
+    "https://content.leg.colorado.gov/sites/default/files/june-2026-forecast-for-posting-accessible_0.pdf (Legislative Council June 2026 forecast: no TABOR temporary rate cut in 2026 or 2027)",
+    "https://leg.colorado.gov/ballots/graduated-income-tax-2/files/blue-book (Amendment 87, graduated rates from tax year 2027)",
+    "https://leg.colorado.gov/bills/sb25-136 (removing the pension subtraction caps: postponed indefinitely)"
+  ],
+  "note": "Amendment 87 (November 2026) passed according to news reports; an official certified result wasn't found when this file was written (December 2026), and the Blue Book doesn't say whether joint filers get different brackets, so the same brackets are used for every filing status. Re-check in early 2027.",
+  "years": [
+    {
+      "year": 2026,
+      "rate": 0.044,
+      "pensionSubtraction": { "age55to64": 20000, "age65plus": 24000 },
+      "socialSecurity": { "fullFrom": 65, "fullFrom55IfAgiUnderSingle": 75000, "fullFrom55IfAgiUnderJoint": 95000 }
+    },
+    {
+      "year": 2027,
+      "rate": 0.044,
+      "brackets": [[0, 0.037], [25000, 0.042], [100000, 0.044], [500000, 0.074], [750000, 0.079], [1000000, 0.084]],
+      "bracketsStatus": "Amendment 87 per news reports; not yet certified",
+      "pensionSubtraction": { "age55to64": 20000, "age65plus": 24000 },
+      "socialSecurity": { "fullFrom": 65, "fullFrom55IfAgiUnderSingle": 75000, "fullFrom55IfAgiUnderJoint": 95000 }
+    }
+  ],
+  "longTermCare": {
+    "source": "https://assets.carescout.com/x/8fcb50422f/282102.pdf (CareScout / Genworth Cost of Care Survey 2025, Colorado annual medians; not an official government figure)",
+    "year": 2025,
+    "inHomeCare": 94952,
+    "assistedLiving": 79005,
+    "nursingHomeSemiPrivate": 121910,
+    "nursingHomePrivate": 146183,
+    "adultDay": 27300
+  }
+}
