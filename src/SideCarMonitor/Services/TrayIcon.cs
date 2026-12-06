@@ -1,10 +1,10 @@
 using System.Runtime.InteropServices;
 
-namespace SideCarDesk.Services;
+namespace SideCarMonitor.Services;
 
 /// <summary>
-/// The notification-area (tray) icon, so the desk app keeps running (and alerting) after its window is closed.
-/// Click: open the window. Right-click: Open SideCar / Quit. Plain Win32 (Shell_NotifyIcon on a hidden message
+/// The kiosk's notification-area (tray) icon: the kiosk window has no taskbar button, so this is how you bring it
+/// back or quit it. Click: show the kiosk. Right-click: Show kiosk / Quit SideCar. Plain Win32 (Shell_NotifyIcon on a hidden message
 /// window); events arrive on the UI thread that created it.
 /// </summary>
 public sealed class TrayIcon : IDisposable
@@ -28,10 +28,10 @@ public sealed class TrayIcon : IDisposable
         var cls = new WNDCLASSEX
         {
             cbSize = (uint)Marshal.SizeOf<WNDCLASSEX>(), lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_proc),
-            hInstance = hInstance, lpszClassName = "SideCarDeskTray",
+            hInstance = hInstance, lpszClassName = "SideCarKioskTray",
         };
         RegisterClassEx(ref cls);
-        _hwnd = CreateWindowEx(0, "SideCarDeskTray", "SideCar tray", 0, 0, 0, 0, 0, new IntPtr(-3) /* message-only */, IntPtr.Zero, hInstance, IntPtr.Zero);
+        _hwnd = CreateWindowEx(0, "SideCarKioskTray", "SideCar tray", 0, 0, 0, 0, 0, new IntPtr(-3) /* message-only */, IntPtr.Zero, hInstance, IntPtr.Zero);
         _icon = ExtractIcon(hInstance, Environment.ProcessPath ?? "", 0);
         if (_icon == IntPtr.Zero || _icon == new IntPtr(1)) _icon = LoadIcon(IntPtr.Zero, new IntPtr(32512)); // IDI_APPLICATION
         var data = Data();
@@ -67,7 +67,7 @@ public sealed class TrayIcon : IDisposable
     private void ShowMenu()
     {
         var menu = CreatePopupMenu();
-        AppendMenu(menu, 0, CMD_OPEN, "Open SideCar");
+        AppendMenu(menu, 0, CMD_OPEN, "Show kiosk");
         AppendMenu(menu, 0x800 /* separator */, 0, null);
         AppendMenu(menu, 0, CMD_QUIT, "Quit SideCar");
         GetCursorPos(out var pt);

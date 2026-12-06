@@ -54,11 +54,9 @@ public sealed partial class MainWindow : Window
         ShowClock();
         _player.Changed += () => DispatcherQueue.TryEnqueue(ShowPlayer);
         Activated += async (_, e) => { if (e.WindowActivationState != WindowActivationState.Deactivated && !_chatOpen) await RefreshAsync(); };
-        Closed += async (_, _) => { _tray?.Dispose(); _alerts?.Unregister(); _player.Dispose(); if (_chat is not null) await _chat.DisposeAsync(); _client?.Dispose(); };
-        // Closing the window keeps SideCar running in the tray (reminders, meetings and alerts keep coming); Quit ends it.
-        _tray = new TrayIcon("SideCar");
-        _tray.OpenRequested += ShowFromTray;
-        _tray.QuitRequested += Quit;
+        Closed += async (_, _) => { _alerts?.Unregister(); _player.Dispose(); if (_chat is not null) await _chat.DisposeAsync(); _client?.Dispose(); };
+        // Closing the window minimizes it to the taskbar, so SideCar keeps running (reminders, meetings and alerts keep
+        // coming); Quit in the menu ends it. (The tray icon belongs to the kiosk, which has no taskbar button.)
         AppWindow.Closing += (_, e) => { if (_quitting) return; e.Cancel = true; HideToTray(); };
         StartWithWindowsItem.IsChecked = StartWithWindows;
         SetUpAttachments();
@@ -69,26 +67,27 @@ public sealed partial class MainWindow : Window
 
     // ---- Tray and Start with Windows ----------------------------------------------------------
 
-    private TrayIcon? _tray;
     private bool _quitting, _toldAboutTray;
 
-    /// <summary>Hides the window; SideCar keeps running in the tray. The first time, a notification says so.</summary>
+    /// <summary>Minimizes the window to the taskbar; SideCar keeps running. The first time, a notification says so.
+    /// (Named for history: it used to hide to a tray icon.)</summary>
     public void HideToTray(bool quietly = false)
     {
         _current?.Hidden();
-        AppWindow.Hide();
+        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter op) op.Minimize();
         if (quietly || _toldAboutTray) return;
         _toldAboutTray = true;
         try
         {
             Microsoft.Windows.AppNotifications.AppNotificationManager.Default.Show(new Microsoft.Windows.AppNotifications.Builder.AppNotificationBuilder()
-                .AddText("SideCar is still running").AddText("Reminders and alerts keep coming. Open it from the tray icon, or quit there.").BuildNotification());
+                .AddText("SideCar is still running").AddText("Reminders and alerts keep coming. It's on the taskbar; use Quit in the menu to end it.").BuildNotification());
         }
         catch (Exception) { }
     }
 
     public void ShowFromTray()
     {
+        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter op && op.State == Microsoft.UI.Windowing.OverlappedPresenterState.Minimized) op.Restore();
         AppWindow.Show();
         Activate();
     }

@@ -108,6 +108,21 @@ public sealed partial class MainWindow : Window
 
         BuildCameras(createdNewSettings);
         Closed += OnClosed;
+
+        // The kiosk lives on its own touchscreen: no taskbar button or Alt+Tab entry; the tray icon shows it or quits.
+        AppWindow.IsShownInSwitchers = false;
+        _tray = new TrayIcon("SideCar kiosk");
+        _tray.OpenRequested += ShowKiosk;
+        _tray.QuitRequested += () => Close();
+    }
+
+    private TrayIcon? _tray;
+
+    private void ShowKiosk()
+    {
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } op) op.Restore();
+        AppWindow.Show();
+        Activate();
     }
 
     // ---- Window placement -------------------------------------------------
@@ -2218,6 +2233,7 @@ public sealed partial class MainWindow : Window
 
     private void OnClosed(object sender, WindowEventArgs args)
     {
+        _tray?.Dispose(); _tray = null;
         _clock.Stop();
         _monitor?.Dispose();
         _tempest?.Dispose();

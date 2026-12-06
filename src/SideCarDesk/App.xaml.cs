@@ -39,7 +39,7 @@ public partial class App : Application
         _wake = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\SideCarDesk.Wake");
         if (!first) { _wake.Set(); Exit(); return; }
 
-        // "--background" (Start with Windows): start in the tray, window hidden.
+        // "--background" (Start with Windows): start minimized on the taskbar.
         var background = cl.Any(a => a.Equals("--background", StringComparison.OrdinalIgnoreCase));
         _window = new MainWindow();
         _window.Activate();
