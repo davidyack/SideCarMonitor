@@ -1,7 +1,9 @@
 namespace SideCarTasks;
 
-/// <summary>One position as the math sees it: shares and the average cost per share (null = not known).</summary>
-public sealed record HoldingInput(string Symbol, decimal Shares, decimal? CostPerShare = null);
+/// <summary>One position as the math sees it: shares and the average cost per share (null = not known). Kinds other
+/// than stock (see <see cref="HoldingKinds"/>) are priced by <paramref name="ManualPrice"/> (fixed: % of par, cash: 1)
+/// instead of a quote, with no day change.</summary>
+public sealed record HoldingInput(string Symbol, decimal Shares, decimal? CostPerShare = null, string? Kind = null, decimal? ManualPrice = null);
 
 /// <summary>The two prices the math needs from a quote: the last trade and the previous close.</summary>
 public readonly record struct PriceInput(decimal? Last, decimal? PrevClose);
@@ -10,13 +12,16 @@ public readonly record struct PriceInput(decimal? Last, decimal? PrevClose);
 public sealed record HoldingFigures(
     string Symbol, decimal Shares, decimal? CostPerShare, decimal? Price, decimal? PrevClose,
     decimal? Value, decimal? DayChange, decimal? DayChangePercent,
-    decimal? Cost, decimal? Gain, decimal? GainPercent, decimal? Weight);
+    decimal? Cost, decimal? Gain, decimal? GainPercent, decimal? Weight, string Kind = HoldingKinds.Stock);
 
 /// <summary>A portfolio's (or all portfolios') numbers. Value and day change cover the priced holdings; gain covers
 /// holdings with both a price and a cost basis (<see cref="CostCovered"/> says how many).</summary>
 public sealed record PortfolioFigures(
     IReadOnlyList<HoldingFigures> Holdings, decimal Value, decimal DayChange, decimal? DayChangePercent,
     decimal? Cost, decimal? Gain, decimal? GainPercent, int Priced, int Unpriced, int CostCovered);
+
+/// <summary>How much of a portfolio's value is cash and fixed income (percent; null when nothing is priced).</summary>
+public sealed record Allocation(decimal? CashPercent, decimal? FixedPercent, decimal Cash, decimal Fixed);
 
 /// <summary>A holding that is more than the threshold share of its portfolio (or of everything).</summary>
 public sealed record Concentration(string Symbol, decimal Weight);
@@ -43,14 +48,30 @@ public static class StockMath
         decimal? gain = value is { } v && cost is { } c ? v - c : null;
         decimal? gainPct = value is { } v2 && cost is { } c2 && c2 != 0 ? PercentChange(c2, v2) : null;
         decimal? weight = value is { } v3 && portfolioValue is { } pv && pv > 0 ? v3 / pv * 100m : null;
-        return new HoldingFigures(h.Symbol, h.Shares, h.CostPerShare, p.Last, p.PrevClose, value, dayChange, dayPct, cost, gain, gainPct, weight);
+        return new HoldingFigures(h.Symbol, h.Shares, h.CostPerShare, p.Last, p.PrevClose, value, dayChange, dayPct, cost, gain, gainPct, weight, HoldingKinds.Normalize(h.Kind));
+    }
+
+    /// <summary>The price a holding gets: a manual kind its unit price (no day change: previous close = the price), a stock its quote.</summary>
+    public static PriceInput PriceFor(HoldingInput h, Func<string, PriceInput?> quote)
+    {
+        if (!HoldingKinds.IsManual(h.Kind)) return quote(h.Symbol) ?? default;
+        var unit = HoldingKinds.UnitPrice(h.Kind, h.ManualPrice);
+        return new PriceInput(unit, unit);
+    }
+
+    /// <summary>The cash and fixed-income share of the priced value.</summary>
+    public static Allocation Allocate(PortfolioFigures p)
+    {
+        var cash = p.Holdings.Where(h => h.Kind == HoldingKinds.Cash).Sum(h => h.Value ?? 0m);
+        var fixedIncome = p.Holdings.Where(h => h.Kind == HoldingKinds.Fixed).Sum(h => h.Value ?? 0m);
+        return p.Value > 0 ? new Allocation(cash / p.Value * 100m, fixedIncome / p.Value * 100m, cash, fixedIncome) : new Allocation(null, null, cash, fixedIncome);
     }
 
     /// <summary>Every holding's figures plus the portfolio totals; <paramref name="price"/> returns null for a symbol with no quote.</summary>
     public static PortfolioFigures Portfolio(IEnumerable<HoldingInput> holdings, Func<string, PriceInput?> price)
     {
         var list = holdings.ToList();
-        var prices = list.Select(h => price(h.Symbol) ?? default).ToList();
+        var prices = list.Select(h => PriceFor(h, price)).ToList();
         var total = 0m;
         for (var i = 0; i < list.Count; i++) if (prices[i].Last is { } last) total += last * list[i].Shares;
 
@@ -111,7 +132,7 @@ public static class StockMath
         else if (b.Shares == 0) cps = a.CostPerShare ?? b.CostPerShare;
         else if (a.CostPerShare is { } ca && b.CostPerShare is { } cb && shares != 0) cps = (ca * a.Shares + cb * b.Shares) / shares;
         else cps = null;
-        return new HoldingInput(a.Symbol, shares, cps is { } c ? Math.Round(c, 6) : null);
+        return new HoldingInput(a.Symbol, shares, cps is { } c ? Math.Round(c, 6) : null, a.Kind ?? b.Kind, b.ManualPrice ?? a.ManualPrice);
     }
 
     public static string NormalizeSymbol(string? symbol) => (symbol ?? "").Trim().TrimEnd('*').Trim().ToUpperInvariant();
@@ -119,12 +140,15 @@ public static class StockMath
     /// <summary>
     /// The portfolio's value on each date that any holding has a close for: shares × that day's close, carrying a
     /// symbol's last close forward over gaps and using its first close for the days before its history starts.
-    /// Symbols with no history at all are left out (the card says what it covers).
+    /// Symbols with no history at all are left out (the card says what it covers). Manual kinds (cash, CDs, other)
+    /// have no history: their value today is added to every point (held flat).
     /// </summary>
     public static IReadOnlyList<(DateOnly Date, decimal Value)> ValueSeries(
         IEnumerable<HoldingInput> holdings, IReadOnlyDictionary<string, IReadOnlyList<(DateOnly Date, decimal Close)>> closes)
     {
-        var withData = holdings
+        var all = holdings.ToList();
+        var flat = all.Where(h => HoldingKinds.IsManual(h.Kind)).Sum(h => HoldingKinds.UnitPrice(h.Kind, h.ManualPrice) is { } u ? u * h.Shares : 0m);
+        var withData = all.Where(h => !HoldingKinds.IsManual(h.Kind))
             .Select(h => (h.Shares, Bars: closes.TryGetValue(h.Symbol, out var b) ? b.OrderBy(x => x.Date).ToList() : []))
             .Where(x => x.Bars.Count > 0).ToList();
         if (withData.Count == 0) return [];
@@ -133,7 +157,7 @@ public static class StockMath
         var result = new List<(DateOnly, decimal)>(dates.Count);
         foreach (var d in dates)
         {
-            var sum = 0m;
+            var sum = flat;
             for (var i = 0; i < withData.Count; i++)
             {
                 var bars = withData[i].Bars;

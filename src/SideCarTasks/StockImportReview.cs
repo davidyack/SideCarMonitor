@@ -6,7 +6,8 @@ namespace SideCarTasks;
 /// </summary>
 public sealed record ReviewedHolding(
     string Symbol, string? Description, decimal? Shares, decimal? CostPerShare, decimal? TotalCost,
-    bool IsCash, string? Account, bool? Known, bool Include, string? Flag, int Picture = 0);
+    bool IsCash, string? Account, bool? Known, bool Include, string? Flag, int Picture = 0,
+    string Kind = HoldingKinds.Stock, decimal? Price = null, decimal? Value = null, DateOnly? Maturity = null, decimal? Rate = null);
 
 /// <summary>What identifies an import row when several screenshots are merged (cost per share, account and description optional).</summary>
 public sealed record ImportRowKey(string Symbol, decimal? Shares, decimal? Cost, string? Account = null, string? Description = null);
@@ -19,34 +20,115 @@ public sealed record ImportRowKey(string Symbol, decimal? Shares, decimal? Cost,
 public sealed record PictureMergePlan(IReadOnlyList<int> Add, IReadOnlySet<int> TwiceIncoming, IReadOnlySet<int> TwiceExisting, int Duplicates);
 
 /// <summary>
-/// The import review rules the kiosk page uses, for the gateway's import endpoints: a row starts ticked when it has a
-/// symbol and shares, isn't cash, and (when symbols were checked) quotes; the flag says what's wrong or missing, in the
-/// order the kiosk shows it (cash, no symbol, no shares, not checked, unknown symbol, no cost basis).
+/// The import review rules the kiosk page uses, for the gateway's import endpoints. Every kind is ticked when it has
+/// what it needs: a stock a symbol and shares and (when symbols were checked) a quote; cash an amount; a CD / bond a
+/// face value and a price or value; other shares and a price. A stock that doesn't quote isn't dropped: with a price
+/// from the file it becomes <see cref="HoldingKinds.Other"/> (manual price); only without any price is it unticked.
+/// The flag says what's wrong or missing (null = fine).
 /// </summary>
 public static class StockImportReview
 {
+    public const string NoQuoteFlag = "Doesn't quote — kept with the file's price";
+
     /// <param name="known">Symbols that quote, or null when nothing could be checked (no token, Tradier down).</param>
     /// <param name="hasToken">Whether the kiosk has a Tradier token (only changes the "not checked" wording).</param>
-    public static IReadOnlyList<ReviewedHolding> Review(IEnumerable<ImportedHolding> rows, IReadOnlySet<string>? known, bool hasToken) =>
-        rows.Select(r =>
-        {
-            var sym = StockMath.NormalizeSymbol(r.Symbol);
-            bool? isKnown = known is null || sym.Length == 0 ? null : known.Contains(sym);
-            var flag = Flag(sym, r.Shares, r.AverageCost, r.IsCash, known is not null, isKnown, hasToken);
-            var include = !r.IsCash && r.Shares is > 0 && sym.Length > 0 && !sym.Contains(' ') && isKnown != false;
-            return new ReviewedHolding(sym, r.Description, r.Shares, r.AverageCost, r.TotalCost, r.IsCash, r.Account, isKnown, include, flag);
-        }).ToList();
+    public static IReadOnlyList<ReviewedHolding> Review(IEnumerable<ImportedHolding> rows, IReadOnlySet<string>? known, bool hasToken, DateOnly? today = null) =>
+        rows.Select(r => ReviewOne(r, known, hasToken, today ?? DateOnly.FromDateTime(DateTime.Today))).ToList();
 
-    public static string? Flag(string symbol, decimal? shares, decimal? cost, bool isCash, bool isChecked, bool? known, bool hasToken)
+    /// <summary>One row through the review rules (see the class summary).</summary>
+    public static ReviewedHolding ReviewOne(ImportedHolding r, IReadOnlySet<string>? known, bool hasToken, DateOnly today)
     {
-        if (isCash) return "Cash / money market";
-        if (symbol.Length == 0 || symbol.Contains(' ')) return "No symbol";
-        if (shares is not > 0) return "No shares";
-        if (!isChecked) return hasToken ? "Not checked" : "Not checked (no token)";
-        if (known == false) return "Unknown symbol";
-        if (cost is null) return "No cost basis";
-        return null;
+        var kind = r.EffectiveKind;
+        var sym = StockMath.NormalizeSymbol(r.Symbol);
+        var price = r.Price;
+        var shares = r.Shares;
+        var value = r.Value;
+        bool? isKnown = null;
+        string? flag;
+        bool include;
+        switch (kind)
+        {
+            case HoldingKinds.Cash:
+                var amount = value ?? (shares is { } s && price is { } p ? s * p : shares);
+                sym = HoldingKinds.KeyFor(kind, sym, r.Description);
+                shares = amount; price = 1m; value = amount;
+                flag = FlagFor(kind, sym, shares, price, null, null, true, null, hasToken, today);
+                include = flag is null;
+                return new ReviewedHolding(sym, r.Description, shares, null, null, true, r.Account, null, include, flag, 0, kind, price, value);
+            case HoldingKinds.Fixed:
+                price ??= HoldingKinds.PriceFromValue(kind, value, shares);
+                value ??= shares is { } face && price is { } pc ? face * pc / 100m : null;
+                sym = HoldingKinds.KeyFor(kind, sym, r.Description);
+                var terms = HoldingKinds.ParseTerms(r.Description);
+                var maturity = r.Maturity ?? terms.Maturity;
+                var unitCost = FixedUnitCost(r.TotalCost, r.CostPerShare, shares);
+                flag = FlagFor(kind, sym, shares, price, unitCost, maturity, true, null, hasToken, today);
+                include = shares is > 0 && price is not null;
+                return new ReviewedHolding(sym, r.Description, shares, unitCost, r.TotalCost, false, r.Account, null, include, flag, 0, kind, price, value, maturity, r.Rate ?? terms.Rate);
+            case HoldingKinds.Other:
+                price ??= HoldingKinds.PriceFromValue(kind, value, shares);
+                if (sym.Length == 0 || sym.Contains(' ')) sym = HoldingKinds.KeyFor(kind, "", r.Description);
+                flag = FlagFor(kind, sym, shares, price, r.AverageCost, null, true, null, hasToken, today);
+                include = shares is > 0 && price is not null && sym.Length > 0;
+                return new ReviewedHolding(sym, r.Description, shares, r.AverageCost, r.TotalCost, false, r.Account, null, include, flag, 0, kind, price, value);
+            default:
+                isKnown = known is null || sym.Length == 0 ? null : known.Contains(sym);
+                var filePrice = price ?? HoldingKinds.PriceFromValue(HoldingKinds.Other, value, shares);
+                if (isKnown == false && filePrice is not null && shares is > 0 && !sym.Contains(' '))
+                {
+                    // Doesn't quote on Tradier (a mutual fund, say): kept, priced by the file.
+                    return new ReviewedHolding(sym, r.Description, shares, r.AverageCost, r.TotalCost, false, r.Account, false, true, NoQuoteFlag, 0,
+                        HoldingKinds.Other, filePrice, value ?? filePrice * shares);
+                }
+                flag = FlagFor(kind, sym, shares, price, r.AverageCost, null, known is not null, isKnown, hasToken, today);
+                include = shares is > 0 && sym.Length > 0 && !sym.Contains(' ') && isKnown != false;
+                return new ReviewedHolding(sym, r.Description, shares, r.AverageCost, r.TotalCost, false, r.Account, isKnown, include, flag, 0, kind, price, value);
+        }
     }
+
+    /// <summary>
+    /// A CD / bond's cost per $1 of face (what the math multiplies by the face value): the total cost over the face when
+    /// the file gives a total; a per-unit cost above 2 is read as % of par (brokers show 100.00) and divided by 100.
+    /// </summary>
+    public static decimal? FixedUnitCost(decimal? totalCost, decimal? costPerUnit, decimal? face) =>
+        totalCost is { } t && face is { } f && f > 0 ? Math.Round(t / f, 6)
+        : costPerUnit is { } c ? (c > 2m ? Math.Round(c / 100m, 6) : c) : null;
+
+    /// <summary>The old stock-only flag (cash first).</summary>
+    public static string? Flag(string symbol, decimal? shares, decimal? cost, bool isCash, bool isChecked, bool? known, bool hasToken) =>
+        isCash ? "Cash / money market" : FlagFor(HoldingKinds.Stock, symbol, shares, null, cost, null, isChecked, known, hasToken, DateOnly.FromDateTime(DateTime.Today));
+
+    /// <summary>What's wrong or missing for a row of this kind (null = fine). Price: other per share, fixed % of par.</summary>
+    public static string? FlagFor(string kind, string symbol, decimal? shares, decimal? price, decimal? cost, DateOnly? maturity,
+        bool isChecked, bool? known, bool hasToken, DateOnly today)
+    {
+        switch (HoldingKinds.Normalize(kind))
+        {
+            case HoldingKinds.Cash:
+                return shares is > 0 ? null : "No amount";
+            case HoldingKinds.Fixed:
+                if (shares is not > 0) return "No face value";
+                if (price is null) return "No price or value";
+                if (HoldingKinds.IsMatured(maturity, today)) return HoldingKinds.MaturedFlag;
+                return cost is null ? "No cost basis" : null;
+            case HoldingKinds.Other:
+                if (symbol.Length == 0) return "No symbol or name";
+                if (shares is not > 0) return "No shares";
+                if (price is null) return "No price";
+                return cost is null ? "No cost basis" : null;
+            default:
+                if (symbol.Length == 0 || symbol.Contains(' ')) return "No symbol";
+                if (shares is not > 0) return "No shares";
+                if (!isChecked) return hasToken ? "Not checked" : "Not checked (no token)";
+                if (known == false) return "Unknown symbol";
+                if (cost is null) return "No cost basis";
+                return null;
+        }
+    }
+
+    /// <summary>Flags that only inform (the row is fine to save).</summary>
+    public static bool IsSoftFlag(string? flag) =>
+        flag is null or "No cost basis" or "Not checked" or "Not checked (no token)" or NoQuoteFlag or HoldingKinds.MaturedFlag;
 
     public const string TwiceFlag = "Appears twice with different shares — check";
 

@@ -3,5 +3,7 @@
 "Symbol","Description","Qty (Quantity)","Price","Price Chng % (Price Change %)","Price Chng $ (Price Change $)","Mkt Val (Market Value)","Day Chng % (Day Change %)","Day Chng $ (Day Change $)","Cost Basis","Gain % (Gain/Loss %)","Gain $ (Gain/Loss $)","Ratings","Reinvest?","Reinvest Capital Gains?","% of Acct (% of Account)","Security Type",
 "MSFT","MICROSOFT CORP","10","$410.00","1.5%","$6.06","$4,100.00","1.5%","$60.60","$3,000.00","36.67%","$1,100.00","A","No","N/A","40.1%","Equity",
 "SCHD","SCHWAB US DIVIDEND EQUITY ETF","50.5","$80.00","-0.25%","-$0.20","$4,040.00","-0.25%","-$10.10","--","--","--","--","Yes","N/A","39.5%","ETFs & Closed End Funds",
+"SWVXX","SCHWAB VALUE ADVANTAGE MONEY INV","300","$1.00","0%","$0.00","$300.00","0%","$0.00","$300.00","0%","$0.00","--","--","--","2.9%","Money Market Funds",
+"912797GB7","UNITED STATES TREAS BILLS 0.0% 05/14/2027","5,000","98.1","0%","$0.00","$4,905.00","0%","$0.00","$4,880.00","0.51%","$25.00","--","--","--","--","Fixed Income",
 "Cash & Cash Investments","--","--","--","--","--","$2,090.00","0%","$0.00","--","--","--","--","--","--","20.4%","Cash and Money Market",
 "Account Total","--","--","--","--","--","$10,230.00","0.49%","$50.50","$3,000.00","--","--","--","--","--","--","--",

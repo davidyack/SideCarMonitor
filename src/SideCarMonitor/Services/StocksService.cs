@@ -17,14 +17,34 @@ namespace SideCarMonitor.Services;
 /// </summary>
 public sealed class StocksService
 {
+    /// <summary>
+    /// One holding, keyed by <see cref="Symbol"/> (for cash / CDs / other without a ticker, the key from
+    /// <see cref="HoldingKinds.KeyFor"/>). <see cref="Kind"/> null = a stock (quoted by Tradier; older files have no kind).
+    /// The manual kinds keep their own price: cash's shares are the amount, a CD / bond's shares are the face value and
+    /// its price is % of par, other's price is per share; <see cref="AsOf"/> says when that price was set.
+    /// </summary>
     public sealed class Holding
     {
         public string Symbol { get; set; } = "";
         public decimal Shares { get; set; }
-        /// <summary>Average cost per share; null when not known.</summary>
+        /// <summary>Average cost per share (per $1 of face for a CD / bond); null when not known.</summary>
         public decimal? CostPerShare { get; set; }
         public DateOnly? Acquired { get; set; }
         public string? Note { get; set; }
+        /// <summary>null / "stock", "cash", "fixed" or "other".</summary>
+        public string? Kind { get; set; }
+        /// <summary>A name for holdings without a quote (the CD's description, "Cash", the fund's name).</summary>
+        public string? Name { get; set; }
+        /// <summary>The manual price: other per share, fixed % of par (cash is always 1).</summary>
+        public decimal? Price { get; set; }
+        public DateOnly? AsOf { get; set; }
+        public DateOnly? Maturity { get; set; }
+        /// <summary>Coupon / interest rate in percent.</summary>
+        public decimal? Rate { get; set; }
+
+        [JsonIgnore] public string KindOrStock => HoldingKinds.Normalize(Kind);
+        [JsonIgnore] public bool IsManual => HoldingKinds.IsManual(Kind);
+        public HoldingInput Input() => new(Symbol, Shares, CostPerShare, KindOrStock, Price);
         public Holding Copy() => (Holding)MemberwiseClone();
     }
 
@@ -37,7 +57,7 @@ public sealed class StocksService
         public Portfolio Copy() => new() { Id = Id, Name = Name, Created = Created, Holdings = Holdings.Select(h => h.Copy()).ToList() };
     }
 
-    public sealed record PortfolioView(Portfolio Portfolio, PortfolioFigures Figures, IReadOnlyList<(DateOnly Date, decimal Value)> Series);
+    public sealed record PortfolioView(Portfolio Portfolio, PortfolioFigures Figures, IReadOnlyList<(DateOnly Date, decimal Value)> Series, Allocation Allocation);
     /// <summary>A concentration warning; <see cref="Portfolio"/> null means of the total across portfolios.</summary>
     public sealed record ConcentrationWarning(string? Portfolio, string Symbol, decimal Weight);
 
@@ -45,7 +65,11 @@ public sealed class StocksService
         bool HasToken, string? Problem, DateTime? AsOf, Tradier.MarketClock? Clock, DateTime? ClockAt,
         PortfolioFigures Total, IReadOnlyList<PortfolioView> Portfolios,
         IReadOnlyList<HoldingFigures> Gainers, IReadOnlyList<HoldingFigures> Losers,
-        IReadOnlyList<ConcentrationWarning> Concentration, IReadOnlyDictionary<string, Tradier.Quote> Quotes);
+        IReadOnlyList<ConcentrationWarning> Concentration, IReadOnlyDictionary<string, Tradier.Quote> Quotes,
+        Allocation Allocation, IReadOnlyList<Maturity> Maturities);
+
+    /// <summary>CD / bond maturities within this many days show in Insights.</summary>
+    public const int MaturityWindowDays = 60;
 
     public static string PortfoliosPath { get; } = Path.Combine(AppSettings.SettingsDirectory, "portfolios.json");
     private static readonly string LocalDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarMonitor");
@@ -128,11 +152,18 @@ public sealed class StocksService
     /// <summary>What the screenshot importer asks <see cref="Vision"/> (kiosk page and gateway use the same words).</summary>
     public const string ScreenshotPrompt =
         "This is a screenshot of a brokerage account's holdings or positions. Extract every position and reply with strict JSON only: " +
-        "an array of objects {\"symbol\": string, \"shares\": number, \"costBasisPerShare\": number or null, \"totalCost\": number or null}. " +
-        "Use the ticker symbol exactly as shown (not the company name). shares is the quantity held (can be fractional). " +
-        "costBasisPerShare is the average cost per share if it is shown, totalCost the total cost basis if it is shown; otherwise null. " +
-        "Never work out cost from the price, market value or gain. Leave out totals rows and pending activity; include cash or money-market " +
-        "rows only if they have a ticker. If no holdings are visible, reply []. Reply with the JSON array and nothing else.";
+        "an array of objects {\"symbol\": string or null, \"name\": string or null, \"kind\": \"stock\" | \"cash\" | \"fixed\" | \"other\", " +
+        "\"shares\": number or null, \"price\": number or null, \"currentValue\": number or null, \"costBasisPerShare\": number or null, " +
+        "\"totalCost\": number or null, \"maturity\": \"YYYY-MM-DD\" or null, \"rate\": number or null}. " +
+        "kind: \"stock\" for stocks and ETFs, \"cash\" for cash, core cash, sweep and money-market funds, \"fixed\" for CDs, bonds, notes " +
+        "and T-bills, \"other\" for mutual funds and anything else. Use the ticker symbol exactly as shown (not the company name); for a " +
+        "CD or bond use its CUSIP if shown, else null; for cash use the money-market ticker if shown, else null. name is the description " +
+        "as shown. shares is the quantity held (can be fractional; for a CD or bond the face value / par amount). price is the last price " +
+        "as shown (for a CD or bond the price as a percent of par, e.g. 99.85). currentValue is the market value as shown (for cash, the " +
+        "amount). costBasisPerShare is the average cost per share if it is shown, totalCost the total cost basis if it is shown; otherwise " +
+        "null. maturity and rate (coupon %, e.g. 4.5) for CDs and bonds when shown, including inside the description. " +
+        "Never work out cost from the price, market value or gain. Leave out totals rows and pending activity; include cash, money-market, " +
+        "CD and bond rows. If no holdings are visible, reply []. Reply with the JSON array and nothing else.";
 
     public void RenamePortfolio(string id, string name) => Edit(id, p => p.Name = CleanName(name));
 
@@ -143,14 +174,32 @@ public sealed class StocksService
     }
 
     /// <summary>Adds holdings to a portfolio; a symbol it already holds is merged (shares added, cost averaged).</summary>
-    public void AddHoldings(string id, IEnumerable<Holding> holdings)
+    public void AddHoldings(string id, IEnumerable<Holding> holdings) => ImportHoldings(id, holdings, replace: false);
+
+    /// <summary>
+    /// Saves imported holdings. Rows with the same key (symbol, CUSIP, or the cash / CD key) are merged with each other
+    /// first (two accounts' lots of one symbol add up); then, with <paramref name="replace"/>, each one replaces the
+    /// portfolio's holding with that key (a re-import of the same account updates it instead of doubling it; its
+    /// acquired date and note are kept when the import has none), otherwise it's merged into it (shares added).
+    /// </summary>
+    public void ImportHoldings(string id, IEnumerable<Holding> holdings, bool replace)
     {
         var added = holdings.ToList();
         Edit(id, p =>
         {
-            foreach (var h in added) MergeInto(p, h.Copy());
+            if (!replace) { foreach (var h in added) MergeInto(p, h.Copy()); return; }
+            var incoming = new Portfolio();
+            foreach (var h in added) MergeInto(incoming, h.Copy());
+            foreach (var h in incoming.Holdings)
+            {
+                var old = p.Holdings.FindIndex(x => x.Symbol == h.Symbol);
+                if (old < 0) { p.Holdings.Add(h); continue; }
+                h.Acquired ??= p.Holdings[old].Acquired;
+                h.Note ??= p.Holdings[old].Note;
+                p.Holdings[old] = h;
+            }
         });
-        if (added.Any(h => !_quotes.ContainsKey(StockMath.NormalizeSymbol(h.Symbol)))) _ = Task.Run(() => RefreshAsync(force: true));
+        if (added.Any(h => !h.IsManual && !_quotes.ContainsKey(StockMath.NormalizeSymbol(h.Symbol)))) _ = Task.Run(() => RefreshAsync(force: true));
     }
 
     /// <summary>Replaces the holding <paramref name="symbol"/> (a changed symbol that's already held is merged into it).</summary>
@@ -161,7 +210,7 @@ public sealed class StocksService
             p.Holdings.RemoveAll(h => h.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase));
             MergeInto(p, updated.Copy());
         });
-        if (!_quotes.ContainsKey(StockMath.NormalizeSymbol(updated.Symbol))) _ = Task.Run(() => RefreshAsync(force: true));
+        if (!updated.IsManual && !_quotes.ContainsKey(StockMath.NormalizeSymbol(updated.Symbol))) _ = Task.Run(() => RefreshAsync(force: true));
     }
 
     public void RemoveHolding(string id, string symbol) =>
@@ -171,13 +220,21 @@ public sealed class StocksService
     {
         h.Symbol = StockMath.NormalizeSymbol(h.Symbol);
         if (h.Symbol.Length == 0) return;
+        if (h.KindOrStock == HoldingKinds.Stock) h.Kind = null;
+        else if (h.KindOrStock == HoldingKinds.Cash) h.Price = null;
         var existing = p.Holdings.FirstOrDefault(x => x.Symbol == h.Symbol);
         if (existing is null) { p.Holdings.Add(h); return; }
-        var m = StockMath.Combine(new HoldingInput(existing.Symbol, existing.Shares, existing.CostPerShare), new HoldingInput(h.Symbol, h.Shares, h.CostPerShare));
+        var m = StockMath.Combine(existing.Input(), h.Input());
         existing.Shares = m.Shares;
         existing.CostPerShare = m.CostPerShare;
         existing.Acquired = existing.Acquired is { } a && h.Acquired is { } b ? (a < b ? a : b) : existing.Acquired ?? h.Acquired;
         if (!string.IsNullOrWhiteSpace(h.Note)) existing.Note = string.IsNullOrWhiteSpace(existing.Note) ? h.Note : existing.Note + "; " + h.Note;
+        // The newer manual details win (kind, price "as of", maturity, rate, name).
+        if (h.Kind is not null) existing.Kind = h.Kind;
+        if (h.Price is not null) { existing.Price = h.Price; existing.AsOf = h.AsOf ?? existing.AsOf; }
+        existing.Name ??= h.Name;
+        existing.Maturity = h.Maturity ?? existing.Maturity;
+        existing.Rate = h.Rate ?? existing.Rate;
     }
 
     private void Edit(string id, Action<Portfolio> change)
@@ -317,7 +374,8 @@ public sealed class StocksService
 
     private List<string> AllSymbols()
     {
-        lock (_lock) return _portfolios.SelectMany(p => p.Holdings).Select(h => h.Symbol).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        // Only stocks quote; cash, CDs and other are priced by hand.
+        lock (_lock) return _portfolios.SelectMany(p => p.Holdings).Where(h => !h.IsManual).Select(h => h.Symbol).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     /// <summary>Quotes these symbols now (for validating new holdings). Null when there's no token (nothing can be checked).</summary>
@@ -469,27 +527,32 @@ public sealed class StocksService
             quotes = new Dictionary<string, Tradier.Quote>(_quotes, StringComparer.OrdinalIgnoreCase);
         }
         PriceInput? Price(string s) => quotes.TryGetValue(s, out var q) && q.Last is not null ? new PriceInput(q.Last, q.PrevClose) : null;
-        static IEnumerable<HoldingInput> Inputs(Portfolio p) => p.Holdings.Select(h => new HoldingInput(h.Symbol, h.Shares, h.CostPerShare));
+        static IEnumerable<HoldingInput> Inputs(Portfolio p) => p.Holdings.Select(h => h.Input());
 
         var monthAgo = DateOnly.FromDateTime(DateTime.Today.AddMonths(-1));
         var today = DateOnly.FromDateTime(DateTime.Today);
         var views = new List<PortfolioView>();
         var warnings = new List<ConcentrationWarning>();
+        var maturities = new List<Maturity>();
         foreach (var p in portfolios)
         {
             var figures = StockMath.Portfolio(Inputs(p), Price);
-            var closes = p.Holdings.Select(h => h.Symbol).Distinct().ToDictionary(
+            foreach (var h in p.Holdings.Where(h => h.KindOrStock == HoldingKinds.Fixed && h.Maturity is not null))
+                maturities.Add(new Maturity(h.Symbol, h.Name, h.Maturity!.Value, HoldingKinds.DaysToMaturity(h.Maturity, today)!.Value,
+                    figures.Holdings.FirstOrDefault(f => f.Symbol == h.Symbol)?.Value));
+            var closes = p.Holdings.Where(h => !h.IsManual).Select(h => h.Symbol).Distinct().ToDictionary(
                 s => s, s => (IReadOnlyList<(DateOnly, decimal)>)CachedBars(s, "daily").Where(b => b.Date >= monthAgo).Select(b => (b.Date, b.Close)).ToList());
             var series = StockMath.ValueSeries(Inputs(p), closes).ToList();
             // Today's live value as the last point when the history stops before today.
             if (series.Count > 0 && series[^1].Date < today && figures.Priced > 0 && _quotesAt?.Date == DateTime.Today) series.Add((today, figures.Value));
-            views.Add(new PortfolioView(p, figures, series));
+            views.Add(new PortfolioView(p, figures, series, StockMath.Allocate(figures)));
             warnings.AddRange(StockMath.Concentrated(figures).Select(c => new ConcentrationWarning(p.Name, c.Symbol, c.Weight)));
         }
         var total = StockMath.Total(portfolios.Select(Inputs), Price);
         if (portfolios.Count > 1) warnings.AddRange(StockMath.Concentrated(total).Select(c => new ConcentrationWarning(null, c.Symbol, c.Weight)));
 
         return new StocksSnapshot(Client.HasToken, Client.HasToken ? _problem : Client.Problem, _quotesAt, _clock, _clockAt,
-            total, views, StockMath.Movers(total.Holdings, 3, gainers: true), StockMath.Movers(total.Holdings, 3, gainers: false), warnings, quotes);
+            total, views, StockMath.Movers(total.Holdings, 3, gainers: true), StockMath.Movers(total.Holdings, 3, gainers: false), warnings, quotes,
+            StockMath.Allocate(total), HoldingKinds.Upcoming(maturities, MaturityWindowDays));
     }
 }

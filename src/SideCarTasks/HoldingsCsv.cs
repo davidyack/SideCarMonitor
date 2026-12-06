@@ -4,13 +4,20 @@ using System.Text.Json;
 
 namespace SideCarTasks;
 
-/// <summary>A row read from a brokerage export or a screenshot, before review. Anything not given is null.</summary>
+/// <summary>
+/// A row read from a brokerage export or a screenshot, before review. Anything not given is null. Kind is what the
+/// file says it is (see <see cref="HoldingKinds"/>; null = a stock, or cash when <see cref="IsCash"/>); Price is the
+/// file's last price (a CD / bond's is % of par), Value its current / market value; Maturity and Rate are for CDs and bonds.
+/// </summary>
 public sealed record ImportedHolding(
     string Symbol, string? Description, decimal? Shares, decimal? CostPerShare, decimal? TotalCost,
-    bool IsCash = false, string? Account = null)
+    bool IsCash = false, string? Account = null,
+    string? Kind = null, decimal? Price = null, decimal? Value = null, DateOnly? Maturity = null, decimal? Rate = null)
 {
     /// <summary>Cost per share, worked out from the total when only that was given.</summary>
     public decimal? AverageCost => CostPerShare ?? (TotalCost is { } t && Shares is { } s && s != 0 ? Math.Round(t / s, 6) : null);
+
+    public string EffectiveKind => Kind is null ? (IsCash ? HoldingKinds.Cash : HoldingKinds.Stock) : HoldingKinds.Normalize(Kind);
 }
 
 public sealed record HoldingsImportResult(string Format, IReadOnlyList<ImportedHolding> Rows, IReadOnlyList<string> Warnings);
@@ -18,9 +25,13 @@ public sealed record HoldingsImportResult(string Format, IReadOnlyList<ImportedH
 /// <summary>
 /// Reads holdings out of a positions CSV: finds the header row by column names (Symbol/Ticker, Quantity/Shares/Qty,
 /// cost basis total or per share, Description), skips preamble lines, blank separators, totals and pending-activity
-/// rows, stops at the next section (Vanguard puts transactions under the positions), strips $ , % and "--", and marks
-/// cash and money-market rows (SPAXX**, "Cash &amp; Cash Investments", VMFXX) so review can leave them unticked.
-/// Recognizes Fidelity, Schwab and Vanguard position exports by their headers; anything else is a plain "CSV".
+/// rows, stops at the next section (Vanguard puts transactions under the positions), strips $ , % and "--", and gives
+/// each row a kind: the broker's Asset/Security Type column first (Equity / ETFs → stock, Fixed Income → fixed, Cash and
+/// Money Market → cash), else cash and money-market rows (SPAXX**, "Cash &amp; Cash Investments", VMFXX) are cash and
+/// CUSIP symbols (or a blank symbol with a CD / bond description) are fixed, with the rate and maturity read from the
+/// description. Price ("Last Price", "Price", % of par for CDs) and value ("Current Value", "Mkt Val") are kept for
+/// holdings that don't quote. Recognizes Fidelity, Schwab and Vanguard position exports by their headers; anything
+/// else is a plain "CSV".
 /// </summary>
 public static class HoldingsCsv
 {
@@ -30,6 +41,11 @@ public static class HoldingsCsv
     private static readonly string[] PerShareNames = ["averagecostbasis", "averagecost", "avgcost", "costshare", "costpershare", "unitcost", "averageprice", "avgprice", "avgcostpershare", "averagecostpershare", "pricepaid"];
     private static readonly string[] DescriptionNames = ["description", "investmentname", "name", "securityname", "securitydescription", "fundname"];
     private static readonly string[] AccountNames = ["accountname", "accountnumber", "account"];
+    private static readonly string[] PriceNames = ["lastprice", "price", "shareprice", "currentprice", "marketprice", "closingprice", "pricepershare", "last"];
+    private static readonly string[] ValueNames = ["currentvalue", "mktvalmarketvalue", "marketvalue", "mktval", "totalvalue", "currentmarketvalue", "value", "marketvalue$"];
+    private static readonly string[] AssetTypeNames = ["assettype", "securitytype", "investmenttype", "producttype", "assetclass", "securityclass"];
+    private static readonly string[] MaturityNames = ["maturitydate", "maturity"];
+    private static readonly string[] RateNames = ["couponrate", "coupon", "interestrate", "rate"];
 
     /// <summary>Money-market and sweep funds that brokers list as positions.</summary>
     private static readonly HashSet<string> CashSymbols = new(StringComparer.OrdinalIgnoreCase)
@@ -78,12 +94,28 @@ public static class HoldingsCsv
             var shares = Number(Cell(r, cols.Shares));
             var total = cols.TotalCost >= 0 ? Number(Cell(r, cols.TotalCost)) : null;
             var per = cols.PerShare >= 0 ? Number(Cell(r, cols.PerShare)) : null;
-            var cash = IsCash(rawSymbol, desc);
+            var price = cols.Price >= 0 ? Number(Cell(r, cols.Price)) : null;
+            var value = cols.Value >= 0 ? Number(Cell(r, cols.Value)) : null;
             var symbol = StockMath.NormalizeSymbol(rawSymbol);
-            if (symbol.Contains(' ')) { cash = cash || symbol.Contains("CASH"); }
-            if (symbol.Length == 0 && !cash) continue;
-            if (cash && symbol.Contains(' ')) symbol = "CASH";
-            result.Add(new ImportedHolding(symbol, desc, shares, per, total, cash, account));
+            var kind = KindFromAssetType(Cell(r, cols.AssetType));
+            if (kind is null)
+            {
+                var cash = IsCash(rawSymbol, desc) || (symbol.Contains(' ') && symbol.Contains("CASH"));
+                if (cash) kind = HoldingKinds.Cash;
+                else if (HoldingKinds.IsCusip(symbol) || ((symbol.Length == 0 || symbol.Contains(' ')) && HoldingKinds.LooksFixed(desc))) kind = HoldingKinds.Fixed;
+            }
+            if (symbol.Length == 0 && kind is not (HoldingKinds.Cash or HoldingKinds.Fixed)) continue;
+            if (kind == HoldingKinds.Cash && symbol.Contains(' ')) symbol = "CASH";
+            if (kind == HoldingKinds.Fixed && symbol.Contains(' ')) symbol = "";
+            DateOnly? maturity = null;
+            decimal? rate = null;
+            if (kind == HoldingKinds.Fixed)
+            {
+                var terms = HoldingKinds.ParseTerms(desc);
+                maturity = DateCell(Cell(r, cols.Maturity)) ?? terms.Maturity;
+                rate = (cols.Rate >= 0 ? Number(Cell(r, cols.Rate)) : null) ?? terms.Rate;
+            }
+            result.Add(new ImportedHolding(symbol, desc, shares, per, total, kind == HoldingKinds.Cash, account, kind, price, value, maturity, rate));
         }
         if (result.Count == 0) warnings.Add("No holdings found under the header row.");
         if (cols.TotalCost < 0 && cols.PerShare < 0) warnings.Add("This file has no cost basis column, so gains won't show until you add costs.");
@@ -107,13 +139,31 @@ public static class HoldingsCsv
             foreach (var e in doc.RootElement.EnumerateArray())
             {
                 if (e.ValueKind != JsonValueKind.Object) continue;
-                var sym = StockMath.NormalizeSymbol(Str(e, "symbol") ?? Str(e, "ticker"));
-                if (sym.Length == 0 || sym.Contains(' ')) continue;
-                var shares = Num(e, "shares") ?? Num(e, "quantity");
+                var sym = StockMath.NormalizeSymbol(Str(e, "symbol") ?? Str(e, "ticker") ?? Str(e, "cusip"));
+                var desc = Str(e, "name") ?? Str(e, "description");
+                var shares = Num(e, "shares") ?? Num(e, "quantity") ?? Num(e, "faceValue");
                 var per = Num(e, "costBasisPerShare") ?? Num(e, "averageCost");
                 var total = Num(e, "totalCost") ?? Num(e, "costBasis");
-                var desc = Str(e, "name") ?? Str(e, "description");
-                list.Add(new ImportedHolding(sym, desc, shares, per, total, IsCash(sym, desc)));
+                var price = Num(e, "price") ?? Num(e, "lastPrice");
+                var value = Num(e, "currentValue") ?? Num(e, "marketValue") ?? Num(e, "value");
+                string? kind = Str(e, "kind") is { } k ? HoldingKinds.Normalize(k) : null;
+                if (kind is null or HoldingKinds.Stock)
+                {
+                    if (IsCash(sym, desc)) kind = HoldingKinds.Cash;
+                    else if (HoldingKinds.IsCusip(sym) || (sym.Length == 0 && HoldingKinds.LooksFixed(desc))) kind = HoldingKinds.Fixed;
+                }
+                if (kind == HoldingKinds.Cash && (sym.Length == 0 || sym.Contains(' '))) sym = "CASH";
+                if (sym.Contains(' ')) sym = "";
+                if (sym.Length == 0 && (kind != HoldingKinds.Fixed || string.IsNullOrWhiteSpace(desc))) continue;
+                DateOnly? maturity = null;
+                decimal? rate = null;
+                if (kind == HoldingKinds.Fixed)
+                {
+                    var terms = HoldingKinds.ParseTerms(desc);
+                    maturity = (Str(e, "maturity") is { } m ? DateCell(m) : null) ?? terms.Maturity;
+                    rate = Num(e, "rate") ?? Num(e, "coupon") ?? terms.Rate;
+                }
+                list.Add(new ImportedHolding(sym, desc, shares, per, total, kind == HoldingKinds.Cash, null, kind, price, value, maturity, rate));
             }
             return list;
         }
@@ -166,6 +216,22 @@ public static class HoldingsCsv
             || d.Equals("cash", StringComparison.OrdinalIgnoreCase) || d.Contains("held in money market", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>A broker's asset type column (Schwab "Asset Type" / "Security Type", others): the strongest kind signal.
+    /// Null when there's no column or it doesn't say (mutual funds stay stocks here: the quote check decides).</summary>
+    private static string? KindFromAssetType(string assetType)
+    {
+        var t = assetType.Trim().ToLowerInvariant();
+        if (t.Length == 0 || t == "--") return null;
+        if (t.Contains("cash") || t.Contains("money market") || t.Contains("sweep")) return HoldingKinds.Cash;
+        if (t.Contains("fixed") || t.Contains("bond") || t.Contains("certificate") || t is "cd" or "cds" || t.Contains("treasur") || t.Contains("municipal") || t.Contains("t-bill"))
+            return HoldingKinds.Fixed;
+        if (t.Contains("equity") || t.Contains("etf") || t.Contains("stock") || t.Contains("closed end")) return HoldingKinds.Stock;
+        return null;
+    }
+
+    private static DateOnly? DateCell(string s) =>
+        s.Length > 0 && DateTime.TryParse(s, CultureInfo.GetCultureInfo("en-US"), DateTimeStyles.None, out var d) ? DateOnly.FromDateTime(d) : null;
+
     private static bool IsTotalRow(string? s)
     {
         if (string.IsNullOrWhiteSpace(s)) return false;
@@ -192,7 +258,8 @@ public static class HoldingsCsv
     private static string Cell(List<string> r, int i) => i >= 0 && i < r.Count ? r[i].Trim() : "";
     private static string? NullIfEmpty(string s) => s.Length == 0 || s == "--" ? null : s;
 
-    private sealed record Columns(int Symbol, int Shares, int TotalCost, int PerShare, int Description, int Account)
+    private sealed record Columns(int Symbol, int Shares, int TotalCost, int PerShare, int Description, int Account,
+        int Price = -1, int Value = -1, int AssetType = -1, int Maturity = -1, int Rate = -1)
     {
         public static Columns From(List<string> row)
         {
@@ -202,7 +269,8 @@ public static class HoldingsCsv
                 foreach (var name in names) { var i = n.IndexOf(name); if (i >= 0) return i; }
                 return -1;
             }
-            return new Columns(Find(SymbolNames), Find(SharesNames), Find(TotalCostNames), Find(PerShareNames), Find(DescriptionNames), Find(AccountNames));
+            return new Columns(Find(SymbolNames), Find(SharesNames), Find(TotalCostNames), Find(PerShareNames), Find(DescriptionNames), Find(AccountNames),
+                Find(PriceNames), Find(ValueNames), Find(AssetTypeNames), Find(MaturityNames), Find(RateNames));
         }
     }
 

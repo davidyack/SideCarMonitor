@@ -208,8 +208,18 @@ public class HoldingsCsvTests
     {
         var r = Sample("fidelity-positions.csv");
         Assert.Equal("Fidelity", r.Format);
-        Assert.Equal(["SPAXX", "AAPL", "FXAIX", "AAPL"], r.Rows.Select(x => x.Symbol));
+        Assert.Equal(["SPAXX", "AAPL", "FXAIX", "06051GKL2", "FDRXX", "AAPL"], r.Rows.Select(x => x.Symbol));
         Assert.True(r.Rows[0].IsCash);
+        Assert.Equal(1520.33m, r.Rows[0].Value);
+        Assert.Equal(HoldingKinds.Fixed, r.Rows[3].EffectiveKind);
+        Assert.Equal(10000m, r.Rows[3].Shares);
+        Assert.Equal(99.85m, r.Rows[3].Price);
+        Assert.Equal(9985m, r.Rows[3].Value);
+        Assert.Equal(4.5m, r.Rows[3].Rate);
+        Assert.Equal(new DateOnly(2027, 3, 15), r.Rows[3].Maturity);
+        Assert.Equal(HoldingKinds.Cash, r.Rows[4].EffectiveKind);
+        Assert.Equal(HoldingKinds.Stock, r.Rows[2].EffectiveKind); // a mutual fund: the quote check decides
+        Assert.Equal(180m, r.Rows[2].Price);
         Assert.False(r.Rows[1].IsCash);
         Assert.Equal(25m, r.Rows[1].Shares);
         Assert.Equal(3500m, r.Rows[1].TotalCost);
@@ -217,8 +227,8 @@ public class HoldingsCsvTests
         Assert.Equal(102.345m, r.Rows[2].Shares);
         Assert.Equal(14000m, r.Rows[2].TotalCost);
         Assert.Equal(136.79m, r.Rows[2].CostPerShare);
-        Assert.Equal("ROTH IRA", r.Rows[3].Account);
-        Assert.Null(r.Rows[3].AverageCost); // "--"
+        Assert.Equal("ROTH IRA", r.Rows[5].Account);
+        Assert.Null(r.Rows[5].AverageCost); // "--"
     }
 
     [Fact]
@@ -226,14 +236,52 @@ public class HoldingsCsvTests
     {
         var r = Sample("schwab-positions.csv");
         Assert.Equal("Schwab", r.Format);
-        Assert.Equal(["MSFT", "SCHD", "CASH"], r.Rows.Select(x => x.Symbol));
+        Assert.Equal(["MSFT", "SCHD", "SWVXX", "912797GB7", "CASH"], r.Rows.Select(x => x.Symbol));
         Assert.Equal(10m, r.Rows[0].Shares);
         Assert.Equal(3000m, r.Rows[0].TotalCost);
         Assert.Equal(300m, r.Rows[0].AverageCost);
         Assert.Equal(50.5m, r.Rows[1].Shares);
         Assert.Null(r.Rows[1].AverageCost);
-        Assert.True(r.Rows[2].IsCash);
-        Assert.Null(r.Rows[2].Shares);
+        Assert.Equal(HoldingKinds.Cash, r.Rows[2].EffectiveKind);
+        Assert.Equal(HoldingKinds.Fixed, r.Rows[3].EffectiveKind);
+        Assert.Equal(5000m, r.Rows[3].Shares);
+        Assert.Equal(new DateOnly(2027, 5, 14), r.Rows[3].Maturity);
+        Assert.True(r.Rows[4].IsCash);
+        Assert.Null(r.Rows[4].Shares);
+        Assert.Equal(2090m, r.Rows[4].Value);
+    }
+
+    [Fact]
+    public void Schwab_ira_export_with_asset_type_cds_and_cash()
+    {
+        var r = Sample("schwab-ira-positions.csv");
+        Assert.Equal("Schwab", r.Format);
+        Assert.Equal(["KO", "ZZTEST", "SPY", "12345ABC7", "98765XYZ3", "CASH"], r.Rows.Select(x => x.Symbol));
+        Assert.Equal([HoldingKinds.Stock, HoldingKinds.Stock, HoldingKinds.Stock, HoldingKinds.Fixed, HoldingKinds.Fixed, HoldingKinds.Cash],
+            r.Rows.Select(x => x.EffectiveKind));
+        var cd = r.Rows[3];
+        Assert.Equal(10000m, cd.Shares);
+        Assert.Equal(100.12m, cd.Price);
+        Assert.Equal(10012m, cd.Value);
+        Assert.Equal(10000m, cd.TotalCost);
+        Assert.Equal(4.15m, cd.Rate);
+        Assert.Equal(new DateOnly(2027, 3, 15), cd.Maturity);
+        Assert.Equal(3.9m, r.Rows[4].Rate);
+        Assert.Equal(new DateOnly(2028, 1, 20), r.Rows[4].Maturity);
+        Assert.Equal(2136m, r.Rows[5].Value);
+        Assert.Equal(70m, r.Rows[0].Price);
+
+        // Review: everything ticked; the private company that doesn't quote is kept as Other at the file's price.
+        var known = new HashSet<string> { "KO", "SPY" };
+        var rev = StockImportReview.Review(r.Rows, known, hasToken: true, today: new DateOnly(2026, 12, 6));
+        Assert.All(rev, x => Assert.True(x.Include));
+        Assert.Equal(HoldingKinds.Other, rev[1].Kind);
+        Assert.Equal(12.5m, rev[1].Price);
+        Assert.Equal(StockImportReview.NoQuoteFlag, rev[1].Flag);
+        Assert.Equal(1m, rev[3].CostPerShare);   // per $1 of face
+        Assert.Null(rev[3].Flag);
+        Assert.Equal(2136m, rev[5].Shares);      // cash: the amount
+        Assert.Null(rev[5].Flag);
     }
 
     [Fact]
@@ -241,8 +289,17 @@ public class HoldingsCsvTests
     {
         var r = Sample("vanguard-positions.csv");
         Assert.Equal("Vanguard", r.Format);
-        Assert.Equal(["VMFXX", "VTI", "VTIAX"], r.Rows.Select(x => x.Symbol));
+        Assert.Equal(["VMFXX", "VTI", "VTIAX", ""], r.Rows.Select(x => x.Symbol));
         Assert.True(r.Rows[0].IsCash);
+        Assert.Equal(HoldingKinds.Fixed, r.Rows[3].EffectiveKind);
+        Assert.Equal(5000m, r.Rows[3].Shares);
+        Assert.Equal(99.95m, r.Rows[3].Price);
+        Assert.Equal(new DateOnly(2027, 6, 30), r.Rows[3].Maturity);
+        var rev = StockImportReview.Review(r.Rows, null, hasToken: false, today: new DateOnly(2026, 12, 6));
+        Assert.StartsWith("FI-", rev[3].Symbol);   // no CUSIP: keyed by the description
+        Assert.True(rev[3].Include);
+        Assert.Equal(1250.12m, rev[0].Shares);
+        Assert.True(rev[0].Include);
         Assert.Equal(40m, r.Rows[1].Shares);
         Assert.Null(r.Rows[1].AverageCost);
         Assert.Contains(r.Warnings, w => w.Contains("cost basis"));
@@ -295,5 +352,133 @@ public class HoldingsCsvTests
         Assert.True(rows[2].IsCash);
         Assert.Empty(HoldingsCsv.ParseScreenshotReply("I can't read this picture."));
         Assert.Empty(HoldingsCsv.ParseScreenshotReply("[not json"));
+    }
+
+    [Fact]
+    public void Screenshot_reply_with_kinds_cash_and_cds()
+    {
+        var reply = "[{\"symbol\":\"VTSAX\",\"kind\":\"stock\",\"shares\":10,\"price\":120.5,\"currentValue\":1205}," +
+                    "{\"symbol\":null,\"name\":\"Cash & Cash Investments\",\"kind\":\"cash\",\"currentValue\":\"$2,000\"}," +
+                    "{\"symbol\":\"06051GKL2\",\"name\":\"BANK OF AMERICA NA CD 4.50000% 03/15/2027\",\"kind\":\"fixed\",\"shares\":10000,\"price\":99.85}," +
+                    "{\"symbol\":\"\",\"name\":\"EXAMPLE BANK CD 3.5% DUE 01/02/2028\",\"kind\":\"fixed\",\"shares\":5000,\"currentValue\":4990,\"maturity\":\"2028-01-02\",\"rate\":3.5}]";
+        var rows = HoldingsCsv.ParseScreenshotReply(reply);
+        Assert.Equal(["VTSAX", "CASH", "06051GKL2", ""], rows.Select(r => r.Symbol));
+        Assert.Equal(HoldingKinds.Cash, rows[1].EffectiveKind);
+        Assert.Equal(2000m, rows[1].Value);
+        Assert.Equal(new DateOnly(2027, 3, 15), rows[2].Maturity);
+        Assert.Equal(4.5m, rows[2].Rate);
+        Assert.Equal(new DateOnly(2028, 1, 2), rows[3].Maturity);
+
+        var rev = StockImportReview.Review(rows, new HashSet<string>(), hasToken: true, today: new DateOnly(2026, 12, 6));
+        Assert.Equal(HoldingKinds.Other, rev[0].Kind);     // VTSAX doesn't quote: kept at its price
+        Assert.True(rev[0].Include);
+        Assert.Equal(2000m, rev[1].Shares);
+        Assert.Equal(9985m, rev[2].Value);
+        Assert.Equal(99.8m, rev[3].Price);                 // % of par from the value
+        Assert.All(rev, r => Assert.True(r.Include));
+    }
+}
+
+public class HoldingKindsTests
+{
+    [Theory]
+    [InlineData("06051GKL2", true)]
+    [InlineData("912797GB7", true)]
+    [InlineData("AAPL", false)]
+    [InlineData("GOOGLEXYZ", false)]
+    [InlineData("06051GKL", false)]
+    public void Cusips(string s, bool ok) => Assert.Equal(ok, HoldingKinds.IsCusip(s));
+
+    [Theory]
+    [InlineData("BANK OF AMERICA NA CD 4.50000% 03/15/2027", 4.5, "2027-03-15")]
+    [InlineData("BANK OF CHINA LI 4.15%27CD FDIC INS DUE 03/15/27US", 4.15, "2027-03-15")]
+    [InlineData("US TREASURY NOTE 3.875% DUE 11/30/2029", 3.875, "2029-11-30")]
+    public void Terms_from_descriptions(string desc, double rate, string date)
+    {
+        var (r, m) = HoldingKinds.ParseTerms(desc);
+        Assert.Equal((decimal)rate, r);
+        Assert.Equal(DateOnly.Parse(date), m);
+        Assert.True(HoldingKinds.LooksFixed(desc));
+    }
+
+    [Fact]
+    public void Plain_fund_names_dont_look_fixed()
+    {
+        Assert.False(HoldingKinds.LooksFixed("ISHARES 0-3 MONTH TREASURY BOND ETF"));
+        Assert.False(HoldingKinds.LooksFixed("APPLE INC"));
+    }
+
+    [Fact]
+    public void Keys_are_stable_and_merge_reimports()
+    {
+        Assert.Equal("CASH", HoldingKinds.KeyFor("cash", "Cash & Cash Investments", "--"));
+        Assert.Equal("SPAXX", HoldingKinds.KeyFor("cash", "SPAXX", "HELD IN MONEY MARKET"));
+        Assert.Equal("06051GKL2", HoldingKinds.KeyFor("fixed", "06051GKL2", "anything"));
+        var a = HoldingKinds.KeyFor("fixed", "", "FirstBank CD 4.25% 06/30/2027");
+        Assert.Equal(a, HoldingKinds.KeyFor("fixed", null, "  FIRSTBANK  CD 4.25% 06/30/2027 "));
+        Assert.StartsWith("FI-", a);
+        Assert.True(StockImportReview.IsValidSymbol(a));
+        Assert.StartsWith("CASH-", HoldingKinds.KeyFor("cash", "", "Savings at credit union"));
+        Assert.Equal("AAPL", HoldingKinds.KeyFor("stock", "aapl", null));
+    }
+
+    [Fact]
+    public void Maturity_notes()
+    {
+        var today = new DateOnly(2026, 12, 6);
+        Assert.Equal("Matures in 30 days", HoldingKinds.MaturityNote(today.AddDays(30), today));
+        Assert.Equal("Matures today", HoldingKinds.MaturityNote(today, today));
+        Assert.Equal(HoldingKinds.MaturedFlag, HoldingKinds.MaturityNote(today.AddDays(-1), today));
+        Assert.Null(HoldingKinds.MaturityNote(null, today));
+        var all = new[]
+        {
+            new Maturity("B", null, today.AddDays(90), 90, 1m), new Maturity("A", null, today.AddDays(10), 10, 1m),
+            new Maturity("C", null, today.AddDays(-3), -3, 1m),
+        };
+        Assert.Equal(["C", "A"], HoldingKinds.Upcoming(all, 60).Select(m => m.Symbol));
+    }
+
+    [Fact]
+    public void Kinds_normalize()
+    {
+        Assert.Equal(HoldingKinds.Stock, HoldingKinds.Normalize(null));
+        Assert.Equal(HoldingKinds.Fixed, HoldingKinds.Normalize("Fixed Income"));
+        Assert.Equal(HoldingKinds.Fixed, HoldingKinds.Normalize("CD"));
+        Assert.Equal(HoldingKinds.Cash, HoldingKinds.Normalize("Money market"));
+        Assert.Equal(HoldingKinds.Other, HoldingKinds.Normalize("mutual fund"));
+    }
+
+    [Fact]
+    public void Manual_kinds_in_the_math()
+    {
+        static PriceInput? Quotes(string s) => s == "AAA" ? new PriceInput(110m, 100m) : null;
+        var holdings = new HoldingInput[]
+        {
+            new("AAA", 10m, 100m),                                        // 1100, +100 today
+            new("CASH", 900m, null, HoldingKinds.Cash),                    // 900
+            new("06051GKL2", 1000m, 1m, HoldingKinds.Fixed, 99.5m),        // 995, gain -5
+            new("VTSAX", 2m, null, HoldingKinds.Other, 102.5m),            // 205
+            new("NOPRICE", 3m, null, HoldingKinds.Other),                  // unpriced
+        };
+        var p = StockMath.Portfolio(holdings, Quotes);
+        Assert.Equal(3200m, p.Value);
+        Assert.Equal(100m, p.DayChange);                                   // manual kinds don't move
+        Assert.Equal(4, p.Priced);
+        Assert.Equal(1, p.Unpriced);
+        var cd = p.Holdings[2];
+        Assert.Equal(995m, cd.Value);
+        Assert.Equal(-5m, cd.Gain);
+        Assert.Equal(0m, cd.DayChange);
+        Assert.Equal(HoldingKinds.Fixed, cd.Kind);
+        Assert.Empty(StockMath.Movers(p.Holdings, 3, gainers: false));
+        var a = StockMath.Allocate(p);
+        Assert.Equal(900m, a.Cash);
+        Assert.Equal(995m, a.Fixed);
+        Assert.Equal(900m / 3200m * 100m, a.CashPercent);
+
+        // Sparkline: manual values held flat on top of the stock closes.
+        var d1 = new DateOnly(2026, 11, 2);
+        var closes = new Dictionary<string, IReadOnlyList<(DateOnly, decimal)>> { ["AAA"] = [(d1, 100m), (d1.AddDays(1), 110m)] };
+        Assert.Equal([(d1, 3100m), (d1.AddDays(1), 3200m)], StockMath.ValueSeries(holdings, closes));
     }
 }

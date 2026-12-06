@@ -1,0 +1,10 @@
+"Positions for account Roth Contributory IRA ...999 as of 04:05 PM ET, 2026/12/06"
+
+"Symbol","Description","Price","Qty (Quantity)","Price Chng $ (Price Change $)","Price Chng % (Price Change %)","Mkt Val (Market Value)","Day Chng $ (Day Change $)","Day Chng % (Day Change %)","Cost Basis","Gain $ (Gain/Loss $)","Gain % (Gain/Loss %)","Ratings","Reinvest?","Reinvest Capital Gains?","% of Acct (% of Account)","Asset Type",
+"KO","COCA COLA CO","$70.00","20","$0.35","0.5%","$1,400.00","$7.00","0.5%","$1,200.00","$200.00","16.67%","B","Yes","N/A","5.6%","Equity",
+"ZZTEST","EXAMPLE PRIVATE CO CLASS A","$12.50","40","$0.00","0%","$500.00","$0.00","0%","$400.00","$100.00","25%","--","No","N/A","2%","Equity",
+"SPY","SPDR S&P 500 ETF","$600.00","5","-$3.00","-0.5%","$3,000.00","-$15.00","-0.5%","$2,500.00","$500.00","20%","--","Yes","N/A","12%","ETFs & Closed End Funds",
+"12345ABC7","EXAMPLE BANK NA 4.15%27CD FDIC INS DUE 03/15/27US","$100.12","10,000","$0.00","0%","$10,012.00","$0.00","0%","$10,000.00","$12.00","0.12%","--","--","--","40%","Fixed Income",
+"98765XYZ3","SAMPLE SVGS BK, UTAH 3.9%28CD FDIC INS DUE 01/20/28US","$99.40","8,000","$0.00","0%","$7,952.00","$0.00","0%","$8,000.00","-$48.00","-0.6%","--","--","--","31.8%","Fixed Income",
+"Cash & Cash Investments","--","--","--","--","--","$2,136.00","$0.00","0%","--","--","--","--","--","--","8.6%","Cash and Money Market",
+"Positions Total","","--","--","--","--","$25,000.00","-$8.00","-0.03%","$22,100.00","$764.00","3.46%","--","--","--","--","--",
