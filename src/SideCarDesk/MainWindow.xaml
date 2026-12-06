@@ -3,6 +3,7 @@
     x:Class="SideCarDesk.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:pages="using:SideCarDesk.Pages"
     Title="SideCar">
 
     <Grid Background="{StaticResource DeskBackground}">
@@ -289,8 +290,10 @@
         </Grid>
 
         <!-- Chat with the assistant: docked on the right, beside whatever page is open -->
+        <!-- Pictures can be pasted (Ctrl+V), dropped (files or a browser image) or attached; links and text dropped go into the box. -->
         <Grid x:Name="ChatPage" Grid.Row="1" Visibility="Collapsed" HorizontalAlignment="Right" Width="460" Padding="16,4,16,16"
-              Background="{StaticResource PanelBackground}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1,0,0,0">
+              Background="{StaticResource PanelBackground}" BorderBrush="{StaticResource PanelBorder}" BorderThickness="1,0,0,0"
+              AllowDrop="True">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
@@ -313,6 +316,8 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -325,13 +330,24 @@
                     <TextBlock x:Name="VoiceState" Foreground="{StaticResource AccentText}" VerticalAlignment="Center" />
                     <Button Content="Stop" Click="VoiceStop_Click" />
                 </StackPanel>
-                <TextBox x:Name="ChatInput" Grid.Row="1" PlaceholderText="Ask SideCar…" AcceptsReturn="True" TextWrapping="Wrap"
-                         MaxHeight="160" KeyDown="ChatInput_KeyDown" />
-                <Button x:Name="MicButton" Grid.Row="1" Grid.Column="1" Click="Mic_Click" VerticalAlignment="Bottom"
+                <!-- Pictures waiting to go with the next message -->
+                <ScrollViewer x:Name="AttachTrayScroll" Grid.Row="1" Grid.ColumnSpan="4" Visibility="Collapsed"
+                              HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled">
+                    <StackPanel x:Name="AttachTray" Orientation="Horizontal" Spacing="8" Padding="0,0,0,4" />
+                </ScrollViewer>
+                <TextBox x:Name="ChatInput" Grid.Row="2" PlaceholderText="Ask SideCar… (paste or drop pictures and links)" AcceptsReturn="True" TextWrapping="Wrap"
+                         MaxHeight="160" KeyDown="ChatInput_KeyDown" Paste="ChatInput_Paste" TextChanged="ChatInput_TextChanged" />
+                <Button x:Name="AttachButton" Grid.Row="2" Grid.Column="1" Click="Attach_Click" VerticalAlignment="Bottom"
+                        ToolTipService.ToolTip="Attach pictures" AutomationProperties.Name="Attach pictures">
+                    <FontIcon Glyph="&#xE723;" FontSize="16" />
+                </Button>
+                <Button x:Name="MicButton" Grid.Row="2" Grid.Column="2" Click="Mic_Click" VerticalAlignment="Bottom"
                         ToolTipService.ToolTip="Talk (replies are spoken)" AutomationProperties.Name="Talk">
                     <FontIcon x:Name="MicIcon" Glyph="&#xE720;" FontSize="16" />
                 </Button>
-                <Button x:Name="SendButton" Grid.Row="1" Grid.Column="2" Content="Send" Click="Send_Click" Style="{StaticResource AccentButtonStyle}" VerticalAlignment="Bottom" MinWidth="70" />
+                <Button x:Name="SendButton" Grid.Row="2" Grid.Column="3" Content="Send" Click="Send_Click" Style="{StaticResource AccentButtonStyle}" VerticalAlignment="Bottom" MinWidth="70" />
+                <!-- Quick share actions when the message has a link or pictures -->
+                <pages:WrapPanel x:Name="ShareRow" Grid.Row="3" Grid.ColumnSpan="4" Visibility="Collapsed" Gap="6" />
             </Grid>
         </Grid>
 

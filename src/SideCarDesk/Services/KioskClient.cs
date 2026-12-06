@@ -22,6 +22,9 @@ public sealed class KioskClient : IDisposable
 {
     private readonly Pairing _pairing;
     private readonly HttpClient _http;
+    /// <summary>The same connection with a long timeout, for answers the agent has to write (/api/ask, share actions).</summary>
+    private readonly HttpClient _slow;
+    private readonly SocketsHttpHandler _handler;
     private readonly SemaphoreSlim _probe = new(1, 1);
     private string? _base;
 
@@ -37,8 +40,11 @@ public sealed class KioskClient : IDisposable
             ConnectTimeout = TimeSpan.FromSeconds(5),
             SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, cert, _, _) => IsKiosk(cert) },
         };
-        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
+        _handler = handler;
+        _http = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(30) };
         _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", pairing.Key);
+        _slow = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(150) };
+        _slow.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", pairing.Key);
     }
 
     private bool IsKiosk(X509Certificate? cert) =>
@@ -118,7 +124,7 @@ public sealed class KioskClient : IDisposable
     /// address once, then reports the kiosk offline. The caller disposes the response.
     /// </summary>
     private async Task<HttpResponseMessage> SendCoreAsync(Func<string, HttpRequestMessage> make, CancellationToken ct,
-        HttpCompletionOption read = HttpCompletionOption.ResponseContentRead)
+        HttpCompletionOption read = HttpCompletionOption.ResponseContentRead, bool slow = false)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -126,7 +132,7 @@ public sealed class KioskClient : IDisposable
             try
             {
                 using var req = make(_base!);
-                return await _http.SendAsync(req, read, ct);
+                return await (slow ? _slow : _http).SendAsync(req, read, ct);
             }
             catch (HttpRequestException) when (attempt == 0) { _base = null; }
             catch (TaskCanceledException) when (attempt == 0 && !ct.IsCancellationRequested) { _base = null; }
@@ -183,14 +189,36 @@ public sealed class KioskClient : IDisposable
     /// A request whose answer must be live (no read cache, no outbox), for note sync. Returns the status and
     /// JSON body; throws <see cref="KioskOfflineException"/> when the kiosk can't be reached.
     /// </summary>
-    public async Task<(int Status, JsonNode? Body)> SendLiveAsync(HttpMethod method, string path, Func<HttpContent>? content = null, CancellationToken ct = default)
+    public async Task<(int Status, JsonNode? Body)> SendLiveAsync(HttpMethod method, string path, Func<HttpContent>? content = null, CancellationToken ct = default,
+        bool slow = false)
     {
-        using var r = await SendCoreAsync(b => new HttpRequestMessage(method, b + path) { Content = content?.Invoke() }, ct);
+        using var r = await SendCoreAsync(b => new HttpRequestMessage(method, b + path) { Content = content?.Invoke() }, ct, slow: slow);
         if (r.StatusCode == HttpStatusCode.Unauthorized) throw new UnauthorizedAccessException("The kiosk no longer accepts this pairing (it was reset).");
         var text = await r.Content.ReadAsStringAsync(ct);
         JsonNode? node = null;
         try { node = text.Length > 0 ? JsonNode.Parse(text) : null; } catch (JsonException) { }
         return ((int)r.StatusCode, node);
+    }
+
+    /// <summary>
+    /// Uploads one picture (a JPEG from <see cref="ImageAttachments"/>) to POST /api/attachments and returns its id
+    /// ("att_..."). Throws <see cref="KioskOfflineException"/> when the kiosk can't be reached, and
+    /// InvalidOperationException with a readable reason when it refuses (an older kiosk without the endpoint: 404).
+    /// </summary>
+    public async Task<string> UploadAttachmentAsync(string file, CancellationToken ct = default)
+    {
+        var bytes = await File.ReadAllBytesAsync(file, ct);
+        var (status, body) = await SendLiveAsync(HttpMethod.Post, $"/api/attachments?name={Uri.EscapeDataString(Path.GetFileName(file))}", () =>
+        {
+            var c = new ByteArrayContent(bytes);
+            c.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
+            return c;
+        }, ct, slow: true);
+        if (status == 404) throw new InvalidOperationException("The kiosk can't take pictures yet: it needs the update that adds picture uploads.");
+        if (status == 413) throw new InvalidOperationException("That picture is too big for the kiosk (15 MB at most).");
+        if (status is < 200 or > 299) throw new InvalidOperationException(ErrorIn(body) ?? $"The kiosk refused the picture (HTTP {status})");
+        return body?["id"] is JsonValue v && v.TryGetValue<string>(out var id) && id.Length > 0 ? id
+            : throw new InvalidOperationException("The kiosk didn't return an id for the picture.");
     }
 
     // ---- Writes: sent once (Idempotency-Key), queued in the outbox when the kiosk is out of reach ----
@@ -202,9 +230,15 @@ public sealed class KioskClient : IDisposable
     /// retry runs once on the kiosk. If the kiosk can't be reached and <paramref name="queue"/> is set it stays
     /// in the outbox (Queued) and is sent when the kiosk is back; a 4xx refusal isn't retried.
     /// </summary>
-    public async Task<PostResult> PostAsync(string path, JsonNode? body, string label, bool queue = true, CancellationToken ct = default)
+    /// <remarks>
+    /// <paramref name="files"/> are pictures to upload first (their ids join the body's "attachments"); when the kiosk
+    /// is out of reach they wait on disk with the queued write. <paramref name="slow"/> allows a long answer.
+    /// </remarks>
+    public async Task<PostResult> PostAsync(string path, JsonNode? body, string label, bool queue = true, CancellationToken ct = default,
+        IReadOnlyList<string>? files = null, bool slow = false)
     {
-        var item = new OutboxItem(Guid.NewGuid().ToString("N"), path, body?.ToJsonString() ?? "{}", DateTime.Now, label);
+        var item = new OutboxItem(Guid.NewGuid().ToString("N"), path, body?.ToJsonString() ?? "{}", DateTime.Now, label,
+            files is { Count: > 0 } ? [.. files] : null, slow);
         if (queue) Outbox.Add(item);
         var result = await SendItemAsync(item, ct);
         if (queue && !result.Queued) Outbox.Remove(item.Key);
@@ -213,19 +247,44 @@ public sealed class KioskClient : IDisposable
 
     private async Task<PostResult> SendItemAsync(OutboxItem item, CancellationToken ct)
     {
+        string[]? uploaded = null;
         try
         {
+            if (item.Files is { Length: > 0 } files)
+            {
+                // Upload the pictures, then keep their ids in the waiting item so a later retry doesn't upload again.
+                var ids = new List<string>();
+                try
+                {
+                    foreach (var f in files.Where(File.Exists)) ids.Add(await UploadAttachmentAsync(f, ct));
+                }
+                catch (InvalidOperationException ex) { return new PostResult(false, null, ex.Message, false); }
+                var json = JsonNode.Parse(item.Body) as JsonObject ?? [];
+                var list = json["attachments"] as JsonArray ?? [];
+                foreach (var id in ids) list.Add(id);
+                json["attachments"] = list;
+                item = item with { Body = json.ToJsonString(), Files = null };
+                Outbox.Replace(item);
+                uploaded = files;
+            }
             using var r = await SendCoreAsync(b =>
             {
                 var req = new HttpRequestMessage(HttpMethod.Post, b + item.Path) { Content = new StringContent(item.Body, Encoding.UTF8, "application/json") };
                 req.Headers.Add("Idempotency-Key", item.Key);
                 return req;
-            }, ct);
+            }, ct, slow: item.Slow);
             var text = await r.Content.ReadAsStringAsync(ct);
             JsonNode? node = null;
             try { node = text.Length > 0 ? JsonNode.Parse(text) : null; } catch (JsonException) { }
-            if (r.IsSuccessStatusCode) return new PostResult(true, node, ErrorIn(node), false);
-            return new PostResult(false, node, ErrorFrom(text) ?? $"The kiosk refused it (HTTP {(int)r.StatusCode})", false);
+            if (r.IsSuccessStatusCode)
+            {
+                if (ErrorIn(node) is null) ImageAttachments.Delete(uploaded);
+                return new PostResult(true, node, ErrorIn(node), false);
+            }
+            // A 404 with no reason means the kiosk doesn't have this endpoint yet (it hasn't been updated).
+            var fallback = r.StatusCode == HttpStatusCode.NotFound ? "The kiosk doesn't support this yet (it needs an update)."
+                : $"The kiosk refused it (HTTP {(int)r.StatusCode})";
+            return new PostResult(false, node, ErrorFrom(text) ?? fallback, false);
         }
         catch (KioskOfflineException) { return new PostResult(false, null, null, true); }
     }
@@ -246,6 +305,7 @@ public sealed class KioskClient : IDisposable
                 var r = await SendItemAsync(item, CancellationToken.None);
                 if (r.Queued) return;
                 Outbox.Remove(item.Key);
+                if (!r.Ok || r.Error is not null) ImageAttachments.Delete(item.Files); // refused: its pictures go too
                 Sent?.Invoke(item, r);
             }
         }
@@ -272,7 +332,12 @@ public sealed class KioskClient : IDisposable
         return new ChatConnection(ws);
     }
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose()
+    {
+        _http.Dispose();
+        _slow.Dispose();
+        _handler.Dispose();
+    }
 }
 
 public sealed class KioskOfflineException() : Exception("Can't reach the kiosk");
@@ -307,7 +372,13 @@ public sealed class ChatConnection : IAsyncDisposable
         _ = Task.Run(ReceiveLoopAsync);
     }
 
-    public Task SendChatAsync(string text) => SendAsync(new JsonObject { ["type"] = "chat", ["text"] = text });
+    /// <summary>A chat message; <paramref name="attachments"/> are ids from /api/attachments (the text may be empty then).</summary>
+    public Task SendChatAsync(string text, IReadOnlyList<string>? attachments = null)
+    {
+        var msg = new JsonObject { ["type"] = "chat", ["text"] = text };
+        if (attachments is { Count: > 0 }) msg["attachments"] = new JsonArray([.. attachments.Select(a => (JsonNode)a)]);
+        return SendAsync(msg);
+    }
 
     /// <summary>New chat: the kiosk ends the agent's conversation so the next message starts fresh.</summary>
     public Task EndConversationAsync() => SendAsync(new JsonObject { ["type"] = "end_conversation" });

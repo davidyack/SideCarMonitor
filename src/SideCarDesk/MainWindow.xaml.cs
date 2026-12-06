@@ -60,6 +60,7 @@ public sealed partial class MainWindow : Window
         _tray.QuitRequested += Quit;
         AppWindow.Closing += (_, e) => { if (_quitting) return; e.Cancel = true; HideToTray(); };
         StartWithWindowsItem.IsChecked = StartWithWindows;
+        SetUpAttachments();
 
         if (PairingStore.Load() is { } pairing) StartWith(pairing);
         else ShowPairing();
@@ -199,6 +200,8 @@ public sealed partial class MainWindow : Window
         SetLinkLine("Connecting…", "MutedText");
         _refreshTimer.Start();
         StartAlerts();
+        CleanUpAttachments(_client);
+        ShowShareRow();
         _ = _client.FlushOutboxAsync();
         _ = RefreshAsync();
         // "--page <tile>" opens a page at start (e.g. --page Mail).
@@ -617,9 +620,10 @@ public sealed partial class MainWindow : Window
     private async void Send_Click(object sender, RoutedEventArgs e)
     {
         var text = ChatInput.Text.Trim();
-        if (text.Length == 0 || _client is null || !SendButton.IsEnabled) return;
+        if ((text.Length == 0 && _pending.Count == 0) || _client is null || !SendButton.IsEnabled) return;
+        if (_preparing > 0) { Say("Still preparing a picture, one moment.", error: false); return; }
         ChatInput.Text = "";
-        await AskAsync(text);
+        await AskAsync(text, TakePending());
     }
 
     /// <summary>
@@ -627,27 +631,45 @@ public sealed partial class MainWindow : Window
     /// can't be reached the message is queued (the outbox sends it to /api/ask later and the reply lands here).
     /// Returns the reply text, or null on an error or when queued.
     /// </summary>
-    private async Task<string?> AskAsync(string text)
+    private async Task<string?> AskAsync(string text, IReadOnlyList<PendingImage>? images = null)
     {
         if (_client is null) return null;
-        AddBubble(text, fromUser: true);
+        images ??= [];
+        AddBubble(text, fromUser: true, images);
         SendButton.IsEnabled = false;
         StartReply();
         var done = _replyDone = new TaskCompletionSource<string?>();
         try
         {
+            // Pictures go up first (POST /api/attachments); the message then carries their ids.
+            var ids = new List<string>();
+            if (images.Count > 0 && _replyTools is not null) _replyTools.Text = images.Count == 1 ? "Sending the picture…" : $"Sending {images.Count} pictures…";
+            foreach (var img in images) ids.Add(await _client.UploadAttachmentAsync(img.File));
+            if (images.Count > 0 && _replyTools is not null) _replyTools.Text = "Thinking…";
             if (_chat is not { IsOpen: true })
             {
                 if (_chat is not null) await _chat.DisposeAsync();
                 _chat = await _client.OpenChatAsync();
                 _ = ReadChatAsync(_chat);
             }
-            await _chat.SendChatAsync(text);
+            await _chat.SendChatAsync(text, ids);
+            ImageAttachments.Delete(images.Select(i => i.File));
         }
         catch (KioskOfflineException)
         {
-            _ = _client.PostAsync("/api/ask", new JsonObject { ["text"] = text }, "Chat message");
-            EndReply("The kiosk is out of reach. Your message is saved and will be answered here when it's back.");
+            // Queued for /api/ask; the downscaled pictures wait on disk and are uploaded when the kiosk is back.
+            _ = _client.PostAsync("/api/ask", new JsonObject { ["text"] = text }, "Chat message", files: images.Select(i => i.File).ToList(), slow: true);
+            EndReply(images.Count > 0
+                ? "The kiosk is out of reach. Your message and pictures are saved and will be sent and answered here when it's back."
+                : "The kiosk is out of reach. Your message is saved and will be answered here when it's back.");
+            return null;
+        }
+        catch (InvalidOperationException ex) when (images.Count > 0)
+        {
+            // The kiosk refused a picture (e.g. it hasn't been updated to take them): give the message back to try again.
+            EndReply($"Couldn't send the pictures: {ex.Message}");
+            RestorePending(images);
+            if (ChatInput.Text.Length == 0) ChatInput.Text = text;
             return null;
         }
         catch (Exception ex)
@@ -814,7 +836,7 @@ public sealed partial class MainWindow : Window
         ScrollChatToEnd();
     }
 
-    private (TextBlock Text, TextBlock? Tools) AddBubble(string text, bool fromUser)
+    private (TextBlock Text, TextBlock? Tools) AddBubble(string text, bool fromUser, IReadOnlyList<PendingImage>? images = null)
     {
         var body = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = 15 };
         TextBlock? tools = null;
@@ -823,6 +845,11 @@ public sealed partial class MainWindow : Window
         {
             tools = new TextBlock { FontSize = 12, Foreground = (Brush)Application.Current.Resources["MutedText"], Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap };
             content.Children.Add(tools);
+        }
+        if (images is { Count: > 0 })
+        {
+            content.Children.Add(BubblePictures(images));
+            if (text.Length == 0) body.Visibility = Visibility.Collapsed;
         }
         content.Children.Add(body);
         ChatList.Children.Add(new Border
