@@ -268,63 +268,17 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
         BriefCard(vm)
     }
 
-    if (isWide()) {
-        // Tablet: like the kiosk, every tile on one screen. Rows share the height; tiles share each row by weight.
-        // Portrait has less width, so it uses more, shorter rows.
-        val config = androidx.compose.ui.platform.LocalConfiguration.current
-        val rows: List<List<Pair<Float, @Composable (Modifier) -> Unit>>> = if (config.screenWidthDp > config.screenHeightDp) listOf(
-            listOf(1.4f to clockTile, 1f to weatherTile, 1.4f to camerasTile, 1f to houseTile),
-            listOfNotNull(1.4f to todoTile, 1f to activityTile, workStreamTile?.let { 1f to it }, 1f to linkedInTile, stocksTile?.let { 0.8f to it }, 1f to xTile),
-            listOfNotNull(mailTile?.let { 1f to it }, ideasTile?.let { 1f to it }, 1f to notesTile, 1f to carTile, 0.7f to settingsTile),
-        ) else listOf(
-            listOf(1.2f to clockTile, 1f to weatherTile),
-            listOf(1.4f to camerasTile, 1f to houseTile),
-            listOf(1.4f to todoTile, 1f to activityTile),
-            listOfNotNull(workStreamTile?.let { 1f to it }, 1f to linkedInTile, stocksTile?.let { 1f to it }, 1f to xTile, 1f to carTile),
-            listOfNotNull(mailTile?.let { 1f to it }, ideasTile?.let { 1f to it }, 1f to notesTile, 0.7f to settingsTile),
-        )
-        Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.heightIn(max = 360.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) { banners() }
-            rows.forEach { row ->
-                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    row.forEach { (w, tile) -> tile(Modifier.weight(w).fillMaxHeight()) }
-                }
-            }
-        }
-        return
-    }
-
-    Column(Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        banners()
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            clockTile(Modifier.weight(1f).aspectRatio(1f))
-            weatherTile(Modifier.weight(1f).aspectRatio(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            camerasTile(Modifier.weight(2f).height(150.dp))
-            houseTile(Modifier.weight(1f).height(150.dp))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            activityTile(Modifier.weight(1f).aspectRatio(1f))
-            xTile(Modifier.weight(1f).aspectRatio(1f))
-            carTile(Modifier.weight(1f).aspectRatio(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            todoTile(Modifier.weight(1.4f).height(130.dp))
-            linkedInTile(Modifier.weight(1f).height(130.dp))
-            settingsTile(Modifier.weight(0.8f).height(130.dp))
-        }
-        if (workStreamTile != null || stocksTile != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            workStreamTile?.invoke(Modifier.weight(1f).height(110.dp))
-            stocksTile?.invoke(Modifier.weight(1f).height(110.dp))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            mailTile?.invoke(Modifier.weight(1f).height(110.dp))
-            ideasTile?.invoke(Modifier.weight(1f).height(110.dp))
-            notesTile(Modifier.weight(1f).height(110.dp))
-        }
-    }
+    // Placed by the arrangeable grid (HomeGrid.kt): order, size and hidden per tile, saved per device and orientation.
+    // Tiles that are off right now (null) are left out without losing their saved spot.
+    HomeGrid(
+        listOfNotNull(
+            "clock" to clockTile, "weather" to weatherTile, "cameras" to camerasTile, "house" to houseTile,
+            "activity" to activityTile, "todo" to todoTile, "x" to xTile, "linkedin" to linkedInTile, "car" to carTile,
+            workStreamTile?.let { "workstream" to it }, stocksTile?.let { "stocks" to it },
+            mailTile?.let { "mail" to it }, ideasTile?.let { "ideas" to it }, "notes" to notesTile, "settings" to settingsTile,
+        ),
+        banners,
+    )
 }
 
 @Composable
@@ -346,11 +300,21 @@ fun Tile(
     ) {
         if (content != null) { content(); return@Box }
         val wide = isWide()
-        if (icon != null) Icon(icon, null, Modifier.size(if (wide) 52.dp else 40.dp).align(Alignment.TopStart), tint = Color.White)
-        if (value.isNotEmpty()) Text(value, Modifier.align(Alignment.TopEnd), fontSize = if (wide) 40.sp else 28.sp, color = Color.White)
+        // On the home grid a bigger tile shows more: larger value, more detail lines (LocalHomeTileSize, HomeGrid.kt).
+        val size = LocalHomeTileSize.current
+        val large = size == TileSize.Large
+        val roomy = size == TileSize.Wide || size == TileSize.Tall || large
+        val smallPhone = size == TileSize.Small && !wide
+        val iconSize = when { large -> if (wide) 68.dp else 56.dp; wide -> 52.dp; else -> 40.dp }
+        val valueSize = when { large -> if (wide) 60.sp else 48.sp; roomy -> if (wide) 48.sp else 36.sp; wide -> 40.sp; else -> 28.sp }
+        val detailLines = when (size) { TileSize.Large, TileSize.Tall -> 4; TileSize.Wide -> 2; else -> if (wide) 2 else 1 }
+        if (icon != null) Icon(icon, null, Modifier.size(iconSize).align(Alignment.TopStart), tint = Color.White)
+        if (value.isNotEmpty()) Text(value, Modifier.align(Alignment.TopEnd), fontSize = valueSize, color = Color.White, maxLines = 1)
         Column(Modifier.align(Alignment.BottomStart)) {
-            if (detail.isNotEmpty()) Text(detail, fontSize = if (wide) 15.sp else 13.sp, color = Color.White.copy(alpha = 0.85f), maxLines = if (wide) 2 else 1, overflow = TextOverflow.Ellipsis)
-            Text(label, fontSize = if (wide) 22.sp else 18.sp, color = Color.White)
+            if (detail.isNotEmpty()) Text(detail, fontSize = if (large) (if (wide) 18.sp else 16.sp) else if (wide) 15.sp else 13.sp,
+                color = Color.White.copy(alpha = 0.85f), maxLines = detailLines, overflow = TextOverflow.Ellipsis)
+            Text(label, fontSize = if (large && wide) 26.sp else if (wide) 22.sp else if (smallPhone) 16.sp else 18.sp, color = Color.White,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -521,6 +485,8 @@ fun SettingsScreen(state: UiState, onScan: () -> Unit, onUnpair: () -> Unit, onB
     Column(Modifier.fillMaxSize()) {
         PageHeader("Settings", onBack)
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Same as long-pressing a home tile: Home opens in edit mode (this device and orientation only).
+            BigButton("Edit home tiles", Icons.Filled.Home, SideCarColors.Teal) { homeEditRequested = true; onBack() }
             Text(if (state.connected) "Connected to the kiosk ${state.connectionLabel}" else "Not connected", fontSize = 16.sp)
             BigButton("Pair again (scan QR)", Icons.Filled.QrCodeScanner, SideCarColors.Cobalt, onScan)
             BigButton("Unpair this phone", Icons.Filled.Close, SideCarColors.Steel, onUnpair)

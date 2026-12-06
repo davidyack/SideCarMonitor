@@ -65,26 +65,27 @@ fun TileSwitcherButton(beforeOpen: () -> Unit = {}) {
     IconButton(onClick = { beforeOpen(); open() }, modifier = Modifier.size(56.dp)) { Icon(Icons.Filled.GridView, "Switch tiles") }
 }
 
-private data class SwitchTile(val screen: Screen, val label: String, val icon: ImageVector?, val color: Color)
+/** A page in the switcher; [id] is its home tile id (`HomeLayout`), null for Home itself. */
+internal data class SwitchTile(val screen: Screen, val label: String, val icon: ImageVector?, val color: Color, val id: String? = null)
 
-// Same order as the home screen.
-private val switchTiles = listOf(
+// Home first; the tiles are shown in the order the user arranged them on this device (hidden ones left out).
+internal val switchTiles = listOf(
     SwitchTile(Screen.Home, "Home", Icons.Filled.Apps, SideCarColors.Steel),
-    SwitchTile(Screen.Day, "Day", Icons.Filled.CalendarMonth, SideCarColors.Panel),
-    SwitchTile(Screen.Weather, "Weather", Icons.Filled.Thermostat, SideCarColors.Amber),
-    SwitchTile(Screen.Cameras, "Cameras", Icons.Filled.Videocam, SideCarColors.Cobalt),
-    SwitchTile(Screen.House, "House", Icons.Filled.Home, SideCarColors.Teal),
-    SwitchTile(Screen.Activity, "Activity", Icons.Filled.Notifications, SideCarColors.Crimson),
-    SwitchTile(Screen.X, "X", null, Color(0xFF2F3640)),
-    SwitchTile(Screen.Car, "Car", Icons.Filled.DirectionsCar, Color(0xFF1B5E20)),
-    SwitchTile(Screen.Week, "To-do", Icons.Filled.Checklist, SideCarColors.Emerald),
-    SwitchTile(Screen.LinkedIn, "LinkedIn", Icons.Filled.Groups, Color(0xFF0A66C2)),
-    SwitchTile(Screen.Stocks, "Stocks", Icons.AutoMirrored.Filled.ShowChart, SideCarColors.Emerald),
-    SwitchTile(Screen.Mail, "Mail", Icons.Filled.Email, SideCarColors.Cobalt),
-    SwitchTile(Screen.Ideas, "Ideas", Icons.Filled.Lightbulb, SideCarColors.Mauve),
-    SwitchTile(Screen.WorkStream, "Workstream", Icons.Filled.Inbox, SideCarColors.Crimson),
-    SwitchTile(Screen.Notes, "Notes", Icons.Filled.EditNote, Color(0xFF6A00FF)),
-    SwitchTile(Screen.Settings, "Settings", Icons.Filled.Settings, SideCarColors.Steel),
+    SwitchTile(Screen.Day, "Day", Icons.Filled.CalendarMonth, SideCarColors.Panel, "clock"),
+    SwitchTile(Screen.Weather, "Weather", Icons.Filled.Thermostat, SideCarColors.Amber, "weather"),
+    SwitchTile(Screen.Cameras, "Cameras", Icons.Filled.Videocam, SideCarColors.Cobalt, "cameras"),
+    SwitchTile(Screen.House, "House", Icons.Filled.Home, SideCarColors.Teal, "house"),
+    SwitchTile(Screen.Activity, "Activity", Icons.Filled.Notifications, SideCarColors.Crimson, "activity"),
+    SwitchTile(Screen.X, "X", null, Color(0xFF2F3640), "x"),
+    SwitchTile(Screen.Car, "Car", Icons.Filled.DirectionsCar, Color(0xFF1B5E20), "car"),
+    SwitchTile(Screen.Week, "To-do", Icons.Filled.Checklist, SideCarColors.Emerald, "todo"),
+    SwitchTile(Screen.LinkedIn, "LinkedIn", Icons.Filled.Groups, Color(0xFF0A66C2), "linkedin"),
+    SwitchTile(Screen.Stocks, "Stocks", Icons.AutoMirrored.Filled.ShowChart, SideCarColors.Emerald, "stocks"),
+    SwitchTile(Screen.Mail, "Mail", Icons.Filled.Email, SideCarColors.Cobalt, "mail"),
+    SwitchTile(Screen.Ideas, "Ideas", Icons.Filled.Lightbulb, SideCarColors.Mauve, "ideas"),
+    SwitchTile(Screen.WorkStream, "Workstream", Icons.Filled.Inbox, SideCarColors.Crimson, "workstream"),
+    SwitchTile(Screen.Notes, "Notes", Icons.Filled.EditNote, Color(0xFF6A00FF), "notes"),
+    SwitchTile(Screen.Settings, "Settings", Icons.Filled.Settings, SideCarColors.Steel, "settings"),
 )
 
 /** The page a screen belongs to in the switcher (the to-do lists live under To-do). */
@@ -94,9 +95,13 @@ fun switcherPage(screen: Screen): Screen = if (screen == Screen.Tasks) Screen.We
 @Composable
 fun TileSwitcherSheet(current: Screen, recent: List<Screen>, onDismiss: () -> Unit, onPick: (Screen) -> Unit) {
     val here = switcherPage(current)
-    val recents = recent.map(::switcherPage).filter { it != here && it != Screen.Home }.distinct().take(3)
+    // The user's home order for this screen size, hidden tiles left out.
+    val order = homeTileOrder()
+    val shown = switchTiles.filter { it.id in order }.map { it.screen }.toSet()
+    val recents = recent.map(::switcherPage).filter { it != here && it in shown }.distinct().take(3)
+    val inOrder = switchTiles.filter { it.id == null } + order.mapNotNull { id -> switchTiles.firstOrNull { it.id == id } }
     val ordered = recents.mapNotNull { r -> switchTiles.firstOrNull { it.screen == r } } +
-        switchTiles.filter { it.screen !in recents }
+        inOrder.filter { it.screen !in recents }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = SideCarColors.Background, contentColor = Color.White) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).navigationBarsPadding(),
