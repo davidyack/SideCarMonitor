@@ -138,6 +138,39 @@ public partial class App : Application
             return;
         }
 
+        // Context.dev MCP, for checking (works whether or not assistant.contextDev is on):
+        // "--contextdev-tools <out.json>" lists the tools; "--contextdev-call <tool> <args.json> <out.json>" makes one call.
+        if (cl.Contains("--contextdev-tools", StringComparer.OrdinalIgnoreCase) || cl.Contains("--contextdev-call", StringComparer.OrdinalIgnoreCase))
+        {
+            _ = Task.Run(async () =>
+            {
+                var json = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
+                try
+                {
+                    var mcp = Services.ContextDevMcp.Create() ?? throw new InvalidOperationException("No context-dev-key.txt");
+                    if (cl.Contains("--contextdev-call", StringComparer.OrdinalIgnoreCase))
+                    {
+                        var rest = cl.SkipWhile(x => !x.Equals("--contextdev-call", StringComparison.OrdinalIgnoreCase)).Skip(1).ToList();
+                        var args = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(rest[1]))!.AsObject();
+                        var result = await mcp.CallToolAsync(rest[0], args);
+                        File.WriteAllText(rest[2], result?.ToJsonString(json) ?? "null");
+                        Services.ContextDevMcp.Log($"cli {rest[0]}", result?["isError"]?.GetValue<bool>() != true);
+                    }
+                    else
+                    {
+                        var outPath = cl.SkipWhile(a => !a.Equals("--contextdev-tools", StringComparison.OrdinalIgnoreCase)).Skip(1).FirstOrDefault()
+                                      ?? Path.Combine(Path.GetTempPath(), "contextdev-tools.json");
+                        var tools = await mcp.ListToolsAsync();
+                        File.WriteAllText(outPath, tools.ToJsonString(json));
+                        Services.ContextDevMcp.Log($"cli tools/list ({tools.Count} tools)", true);
+                    }
+                }
+                catch (Exception ex) { Services.ContextDevMcp.Log("cli", false, $"{ex.GetType().Name}: {ex.Message}"); }
+                Environment.Exit(0);
+            });
+            return;
+        }
+
         // "--mail-count": Inbox messages per day for the last 30 days (and the folder totals) to mail-count.txt, for checking catch-up.
         if (cl.Contains("--mail-count", StringComparer.OrdinalIgnoreCase))
         {

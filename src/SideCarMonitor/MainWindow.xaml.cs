@@ -738,6 +738,17 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) { return new { error = ex.Message }; }
     }
 
+    // ---- Context.dev MCP (assistant.contextDev; the key stays in the kiosk) ----
+    private ContextDevMcp? _contextDev;
+
+    private Task<object?> ContextDevAsync(AgentHost.ToolCall call)
+    {
+        if (_contextDev is null)
+            return Task.FromResult<object?>(new { error = "Context.dev isn't set up (no context-dev-key.txt)." });
+        var userText = _agent?.TurnText(call.Turn); // read on the UI thread
+        return Task.Run(() => _contextDev.HandleAsync(call, userText));
+    }
+
     // ---- Flights (Duffel, read-only) ----
     private FlightSearch? _flights;
 
@@ -1348,6 +1359,8 @@ public sealed partial class MainWindow : Window
         _voice = new VoiceService(a, credential);
         _judge = EventJudge.Create(a, credential);
         _webSearch = WebSearch.Create(a, credential);
+        _contextDev = ContextDevMcp.Create(a.ContextDevMcp);
+        if (_contextDev is not null) _contextDev.Enabled = a.ContextDev;
         if (_judge is not null) _judge.Interests = a.Interests;
         if (a.MeetingPrepMinutes > 0)
         {
@@ -1370,7 +1383,10 @@ public sealed partial class MainWindow : Window
         if (_agent is not null && File.Exists(profilePath))
         {
             var pmc = new PmCollabMcp(a.PmCollabMcp);
-            _ideas = new IdeaRadar(_agent, File.ReadAllText(profilePath)) { Tasks = _taskService, PmCollab = pmc.SignedIn ? pmc : null };
+            _ideas = new IdeaRadar(_agent, File.ReadAllText(profilePath))
+            {
+                Tasks = _taskService, PmCollab = pmc.SignedIn ? pmc : null, UseContextDev = _contextDev is { Enabled: true },
+            };
             _ideas.Changed += () => DispatcherQueue.TryEnqueue(() =>
             {
                 UpdateIdeasTile();
@@ -1427,6 +1443,7 @@ public sealed partial class MainWindow : Window
                 ArgInt(call, "hours", 24, 0, 220), ArgInt(call, "days", 3, 0, 10), ArgInt(call, "pastHours", 0, 0, 24))),
             "flight_search" => FlightSearchAsync(call),
             "web_search" => WebSearchAsync(call),
+            "context_tools" or "context_call" => ContextDevAsync(call),
             _ when call.Name.StartsWith("reminder_") => Task.FromResult<object?>(_reminders?.Handle(call, _agent?.TurnText(call.Turn)) ?? new { error = "Reminders aren't available." }),
             _ when call.Name.StartsWith("calendar_") => _calendarTools is null
                 ? Task.FromResult<object?>(new { error = "Calendars aren't set up." })
