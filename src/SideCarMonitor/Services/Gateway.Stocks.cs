@@ -187,6 +187,12 @@ public sealed partial class Gateway
     /// <summary>Rows for review: symbols checked against Tradier (quotes only) when the kiosk has a token.</summary>
     private async Task<object> ReviewJson(string format, IReadOnlyList<ImportedHolding> rows, IReadOnlyList<string> warnings, CancellationToken ct)
     {
+        var (reviewed, isChecked, problem) = await ReviewRows(rows, ct);
+        return ReviewBody(format, reviewed, problem is null ? warnings : warnings.Append(problem).ToList(), isChecked);
+    }
+
+    private async Task<(IReadOnlyList<ReviewedHolding> Rows, bool Checked, string? Problem)> ReviewRows(IReadOnlyList<ImportedHolding> rows, CancellationToken ct)
+    {
         var s = Stocks!;
         HashSet<string>? known = null;
         string? checkProblem = null;
@@ -199,16 +205,31 @@ public sealed partial class Gateway
             }
             catch (Tradier.TradierException ex) { checkProblem = $"Couldn't check the symbols: {ex.Message}"; }
         }
-        var reviewed = StockImportReview.Review(rows, known, s.HasToken);
-        return new
+        return (StockImportReview.Review(rows, known, s.HasToken), known is not null, checkProblem);
+    }
+
+    private static object ReviewBody(string format, IReadOnlyList<ReviewedHolding> reviewed, IReadOnlyList<string> warnings, bool isChecked, object? pictures = null) => new
+    {
+        ok = true, format, warnings, @checked = isChecked,
+        rows = reviewed.Select(r => new
         {
-            ok = true, format, warnings = checkProblem is null ? warnings : warnings.Append(checkProblem).ToList(), @checked = known is not null,
-            rows = reviewed.Select(r => new
-            {
-                symbol = r.Symbol, description = r.Description, shares = r.Shares, costPerShare = r.CostPerShare, totalCost = r.TotalCost,
-                isCash = r.IsCash, account = r.Account, known = r.Known, include = r.Include, flag = r.Flag,
-            }),
-        };
+            symbol = r.Symbol, description = r.Description, shares = r.Shares, costPerShare = r.CostPerShare, totalCost = r.TotalCost,
+            isCash = r.IsCash, account = r.Account, known = r.Known, include = r.Include, flag = r.Flag, picture = r.Picture,
+        }),
+        pictures,
+    };
+
+    /// <summary>A review row the device sends back (its current, possibly edited review) to merge more pictures into.</summary>
+    private static ReviewedHolding? ReviewedFrom(JsonNode? n)
+    {
+        if (n is not JsonObject o) return null;
+        bool? B(string k) => o[k] is JsonValue v && v.TryGetValue<bool>(out var x) ? x : null;
+        var picture = o["picture"] is JsonValue pv && pv.TryGetValue<int>(out var pi) && pi is >= 0 and <= 1000 ? pi : 0;
+        var sym = StockMath.NormalizeSymbol(Str(o, "symbol"));
+        if (sym.Length > 15) sym = sym[..15];
+        string? Cut(string k, int max) => Str(o, k) is { } t ? (t.Length > max ? t[..max] : t) : null;
+        return new ReviewedHolding(sym, Cut("description", 200), Dec(o, "shares"), Dec(o, "costPerShare"), Dec(o, "totalCost"),
+            B("isCash") ?? false, Cut("account", 100), B("known"), B("include") ?? false, Cut("flag", 120), picture);
     }
 
     private void MapStocks(WebApplication app)
@@ -401,25 +422,80 @@ public sealed partial class Gateway
             return Results.Json(await ReviewJson(result.Format, result.Rows, result.Warnings, ct));
         });
 
-        // A screenshot already uploaded to /api/attachments: {attachment}. Read by the kiosk's Vision, same prompt as the kiosk page.
+        // Screenshots already uploaded to /api/attachments: {attachment} (one, the original form) or {attachments: [..]} (up to
+        // 10, read one at a time by the kiosk's Vision with the kiosk page's prompt). `existing` is the device's current
+        // review (rows as shown, possibly edited, each with its `picture`); the new pictures are merged into it by
+        // StockImportReview (repeats from overlapping screenshots dropped, the same symbol with different shares kept and
+        // flagged), numbered from `firstPicture` (default: one after the highest picture in `existing`). Phone and desk
+        // send one picture per request so they can show "Reading picture 2 of 4"; each answer is the whole merged review
+        // plus `pictures: [{attachment, picture, read, added, duplicates, error?}]`, so one bad picture doesn't fail the rest.
         app.MapPost("/api/stocks/import/image", async (HttpRequest req, CancellationToken ct) =>
         {
             if (Stocks is null) return Refuse("Stocks is turned off on the kiosk", 404);
             var (b, err) = await ReadBody(req);
             if (b is null) return err!;
-            var att = Str(b, "attachment");
-            if (!Attachments.IsValidId(att)) return Refuse("Not an attachment id");
-            if (Attachments.Load(att) is not { } image) return Refuse("That picture isn't on the kiosk any more; send it again", 404);
+            var legacy = b["attachments"] is null;
+            var ids = legacy
+                ? [Str(b, "attachment") ?? ""]
+                : (b["attachments"] as JsonArray ?? []).Select(n => n is JsonValue v && v.TryGetValue<string>(out var x) ? x.Trim() : "").ToList();
+            if (ids.Count == 0) return Refuse("No pictures to read");
+            if (ids.Count > 10) return Refuse("That's more than 10 pictures; send them in smaller groups");
+            if (ids.Any(id => !Attachments.IsValidId(id))) return Refuse("Not an attachment id");
+            if (legacy && Attachments.Load(ids[0]) is null) return Refuse("That picture isn't on the kiosk any more; send it again", 404);
             if (StocksVision?.Invoke() is not { } vision) return Refuse("Reading screenshots needs the assistant set up on the kiosk", 503);
-            string reply;
-            try { reply = await vision.PromptAsync(image.Data, image.Mime, StocksService.ScreenshotPrompt, ct); }
-            catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or TaskCanceledException or Azure.Identity.AuthenticationFailedException)
+
+            IReadOnlyList<ReviewedHolding> merged = b["existing"] is JsonArray ex
+                ? ex.Take(500).Select(ReviewedFrom).OfType<ReviewedHolding>().ToList()
+                : [];
+            var picture = b["firstPicture"] is JsonValue fv && fv.TryGetValue<int>(out var fp) && fp is >= 1 and <= 1000
+                ? fp : merged.Select(r => r.Picture).DefaultIfEmpty(0).Max() + 1;
+            var warnings = new List<string>();
+            var results = new List<object>();
+            var isChecked = merged.Count == 0 || merged.Any(r => r.Known is not null);
+            string? firstError = null;
+            var multi = !legacy || merged.Count > 0;
+            foreach (var id in ids)
             {
-                return Refuse($"Couldn't read the screenshot: {ex.Message}", 502);
+                var label = multi ? $"Picture {picture}" : "The picture";
+                string? error = null;
+                IReadOnlyList<ReviewedHolding> read = [];
+                if (Attachments.Load(id) is not { } image) error = "it isn't on the kiosk any more; send it again";
+                else
+                {
+                    try
+                    {
+                        var reply = await vision.PromptAsync(image.Data, image.Mime, StocksService.ScreenshotPrompt, ct);
+                        var (rows, chk, problem) = await ReviewRows(HoldingsCsv.ParseScreenshotReply(reply), ct);
+                        read = rows;
+                        if (rows.Count > 0) isChecked = merged.Count == 0 ? chk : isChecked && chk;
+                        if (problem is not null && !warnings.Contains(problem)) warnings.Add(problem);
+                        if (rows.Count == 0) warnings.Add(multi ? $"{label}: no holdings could be read. Try a sharper or tighter screenshot."
+                            : "No holdings could be read from the picture. Try a sharper or tighter screenshot.");
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                    catch (Exception e) when (e is InvalidOperationException or HttpRequestException or TaskCanceledException or Azure.Identity.AuthenticationFailedException)
+                    {
+                        error = e.Message;
+                    }
+                }
+                if (error is not null)
+                {
+                    firstError ??= error;
+                    warnings.Add($"{label} couldn't be read: {error}");
+                    results.Add(new { attachment = id, picture, read = 0, added = 0, duplicates = 0, error });
+                }
+                else
+                {
+                    var before = merged.Count;
+                    merged = StockImportReview.MergePicture(merged, read, multi ? picture : 0, out var dups);
+                    results.Add(new { attachment = id, picture, read = read.Count, added = merged.Count - before, duplicates = dups, error = (string?)null });
+                }
+                picture++;
             }
-            var rows = HoldingsCsv.ParseScreenshotReply(reply);
-            return Results.Json(await ReviewJson("Screenshot", rows,
-                rows.Count == 0 ? ["No holdings could be read from the picture. Try a sharper or tighter screenshot."] : [], ct));
+            // The original single-picture form keeps its old answer: a picture that couldn't be read is a refusal.
+            if (legacy && firstError is not null) return Refuse($"Couldn't read the screenshot: {firstError}", 502);
+            var pictureCount = merged.Select(r => r.Picture).Where(p => p > 0).Distinct().Count();
+            return Results.Json(ReviewBody(pictureCount > 1 ? $"Screenshots ({pictureCount})" : "Screenshot", merged, warnings, isChecked, results));
         });
     }
 }

@@ -28,7 +28,7 @@ public sealed partial class StocksPage : UserControl
     private static double Font(string key) => Res<double>(key);
     private static readonly CultureInfo Us = CultureInfo.GetCultureInfo("en-US");
 
-    private enum View { Overview, Portfolio, Holding, AddPortfolio, RenamePortfolio, HoldingForm, Review }
+    private enum View { Overview, Portfolio, Holding, AddPortfolio, RenamePortfolio, HoldingForm, Review, Screenshots }
 
     private StocksService? _svc;
     private Func<Vision?> _vision = () => null;
@@ -54,6 +54,10 @@ public sealed partial class StocksPage : UserControl
     private string _reviewNewName = "";
     private IReadOnlyDictionary<string, Tradier.Quote>? _reviewQuotes;
     private bool _reviewChecked;
+    // Screenshots waiting to be read (a long holdings list takes several), and where they go.
+    private readonly List<(byte[] Jpeg, string Name)> _shots = [];
+    private string? _shotsTarget;
+    private bool _shotsAdding;              // adding to the review on screen instead of starting one
 
     private sealed class ReviewRow
     {
@@ -64,6 +68,9 @@ public sealed partial class StocksPage : UserControl
         public string? Description;
         public bool IsCash;
         public string? Account;
+        public int Picture;                 // the screenshot it came from (0 = CSV or added by hand)
+        public bool Twice;                  // the same symbol with different shares in another screenshot
+        public bool Fresh = true;           // not yet through a symbol check (only those get unticked when they don't quote)
     }
 
     private readonly TextBlock _title = new() { FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
@@ -143,6 +150,10 @@ public sealed partial class StocksPage : UserControl
             case View.Holding or View.RenamePortfolio: Go(View.Portfolio); break;
             case View.HoldingForm: Go(_editing is not null && _symbol is not null ? View.Holding : _pid is not null && _svc?.Find(_pid) is not null ? View.Portfolio : View.Overview); break;
             case View.Review: Go(_reviewTarget is not null && _svc?.Find(_reviewTarget) is not null ? View.Portfolio : View.Overview); break;
+            case View.Screenshots:
+                _shots.Clear();
+                Go(_shotsAdding ? View.Review : _shotsTarget is not null && _svc?.Find(_shotsTarget) is not null ? View.Portfolio : View.Overview);
+                break;
             default: Go(View.Overview); break;
         }
     }
@@ -169,6 +180,7 @@ public sealed partial class StocksPage : UserControl
             case View.RenamePortfolio: RenderRename(); break;
             case View.HoldingForm: RenderHoldingForm(); break;
             case View.Review: RenderReview(); break;
+            case View.Screenshots: RenderScreenshots(); break;
         }
         _scroll.ChangeView(null, top ? 0 : offset, null, disableAnimation: true);
     }
@@ -771,6 +783,24 @@ public sealed partial class StocksPage : UserControl
         }
     }
 
+    private async Task<IReadOnlyList<Windows.Storage.StorageFile>> PickManyAsync(params string[] types)
+    {
+        var picker = new Windows.Storage.Pickers.FileOpenPicker
+        {
+            ViewMode = Windows.Storage.Pickers.PickerViewMode.Thumbnail,
+            SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.PicturesLibrary,
+        };
+        foreach (var t in types) picker.FileTypeFilter.Add(t);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, _hwnd());
+        try { return await picker.PickMultipleFilesAsync(); }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+        {
+            _note = "Couldn't open the file picker.";
+            Render(top: true);
+            return [];
+        }
+    }
+
     /// <param name="target">The portfolio to add to, or null for a new one named from the Add portfolio box.</param>
     private async Task ImportCsvAsync(string? target)
     {
@@ -787,11 +817,22 @@ public sealed partial class StocksPage : UserControl
         StartReview(target, result.Rows, $"{file.Name} ({result.Format})", result.Warnings);
     }
 
+    private const int MaxShots = 10;
+
+    /// <summary>From screenshot / Paste screenshot: the picture(s) go on the list of screenshots to read (a long list takes several).</summary>
     private async Task ImportScreenshotAsync(string? target, bool paste)
     {
-        if (_vision() is not { } vision) { _note = "Reading screenshots needs the assistant set up (assistant.foundryProject in settings)."; Render(top: true); return; }
-        byte[]? jpeg = null;
-        var source = "pasted screenshot";
+        if (_vision() is null) { _note = "Reading screenshots needs the assistant set up (assistant.foundryProject in settings)."; Render(top: true); return; }
+        _shots.Clear();
+        _shotsTarget = target;
+        _shotsAdding = false;
+        if (await AddShotsAsync(paste)) Go(View.Screenshots);
+    }
+
+    /// <summary>Adds picked (several at once) or pasted pictures to the list. False when nothing was added.</summary>
+    private async Task<bool> AddShotsAsync(bool paste)
+    {
+        var added = 0;
         try
         {
             if (paste)
@@ -801,49 +842,202 @@ public sealed partial class StocksPage : UserControl
                 {
                     var reference = await content.GetBitmapAsync();
                     using var stream = await reference.OpenReadAsync();
-                    jpeg = await ToJpegAsync(stream);
+                    if (_shots.Count < MaxShots) { _shots.Add((await ToJpegAsync(stream), "pasted screenshot")); added++; }
                 }
-                else if (content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)
-                         && (await content.GetStorageItemsAsync()).OfType<Windows.Storage.StorageFile>().FirstOrDefault() is { } f)
+                else if (content.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems))
                 {
-                    using var stream = await f.OpenReadAsync();
-                    jpeg = await ToJpegAsync(stream);
-                    source = f.Name;
+                    foreach (var f in (await content.GetStorageItemsAsync()).OfType<Windows.Storage.StorageFile>())
+                    {
+                        if (_shots.Count >= MaxShots) break;
+                        using var stream = await f.OpenReadAsync();
+                        _shots.Add((await ToJpegAsync(stream), f.Name));
+                        added++;
+                    }
                 }
-                if (jpeg is null) { _note = "There's no picture on the clipboard. Copy a screenshot first (Win+Shift+S), or use From screenshot."; Render(top: true); return; }
+                if (added == 0 && _shots.Count < MaxShots)
+                {
+                    _note = "There's no picture on the clipboard. Copy a screenshot first (Win+Shift+S), or use From screenshot.";
+                    Render(top: true);
+                    return false;
+                }
             }
             else
             {
-                var file = await PickAsync(".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp");
-                if (file is null) return;
-                using var stream = await file.OpenReadAsync();
-                jpeg = await ToJpegAsync(stream);
-                source = file.Name;
+                foreach (var file in await PickManyAsync(".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"))
+                {
+                    if (_shots.Count >= MaxShots) break;
+                    using var stream = await file.OpenReadAsync();
+                    _shots.Add((await ToJpegAsync(stream), file.Name));
+                    added++;
+                }
             }
         }
         catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or IOException or UnauthorizedAccessException or ArgumentException)
         {
             _note = "Couldn't open that picture.";
             Render(top: true);
-            return;
+            return added > 0;
         }
+        _note = _shots.Count >= MaxShots ? $"That's the most at once ({MaxShots}); read these, then Add more screenshots on the review." : "";
+        return added > 0;
+    }
 
-        _busy = true;
-        _note = "Reading the screenshot…";
-        Render(top: true);
-        string reply;
-        try { reply = await Task.Run(() => vision.PromptAsync(jpeg, "image/jpeg", StocksService.ScreenshotPrompt)); }
-        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or TaskCanceledException or Azure.Identity.AuthenticationFailedException)
+    private void RenderScreenshots()
+    {
+        _title.Text = _shotsAdding ? "Add screenshots" : "Screenshots to read";
+        _subtitle.Text = _shotsAdding
+            ? $"Adding to the review of {_review.Count} row{(_review.Count == 1 ? "" : "s")} · repeats are dropped"
+            : "One per screen of your holdings list · overlaps are fine, repeats are dropped";
+
+        if (_shots.Count > 0)
         {
-            _busy = false;
-            _note = $"Couldn't read the screenshot: {ex.Message}";
+            var thumbs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Res<double>("Gap") };
+            var height = Res<double>("TouchTarget") * 3;
+            for (var i = 0; i < _shots.Count; i++)
+            {
+                var index = i;
+                var image = new Image { Height = height, MaxWidth = height * 1.6, Stretch = Stretch.Uniform };
+                _ = LoadThumbAsync(image, _shots[i].Jpeg, (int)height);
+                var cell = new Grid();
+                cell.Children.Add(new Border { Child = image, Background = Res<Brush>("PanelBackground"), CornerRadius = Res<CornerRadius>("SmallCorner"), Padding = new Thickness(4) });
+                var remove = Btn("", "", "AlertBrush", () => { if (!_busy && index < _shots.Count) { _shots.RemoveAt(index); Render(top: false); } });
+                AutomationProperties.SetName(remove, $"Remove picture {index + 1}");
+                remove.HorizontalAlignment = HorizontalAlignment.Right;
+                remove.VerticalAlignment = VerticalAlignment.Top;
+                remove.IsEnabled = !_busy;
+                cell.Children.Add(remove);
+                var label = new StackPanel { Spacing = 4, MaxWidth = height * 1.6 + 8 };
+                label.Children.Add(cell);
+                label.Children.Add(new TextBlock
+                {
+                    Text = $"{index + 1}. {_shots[i].Name}", FontSize = Font("FontCaption"), Foreground = Res<Brush>("MutedText"),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                });
+                thumbs.Children.Add(label);
+            }
+            _body.Children.Add(HScroll(thumbs));
+        }
+        else _body.Children.Add(Caption("No pictures yet: add a screenshot of each part of your holdings list.", "MutedText"));
+
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var full = _shots.Count >= MaxShots;
+        var add = Btn("", _shots.Count == 0 ? "Add screenshot" : "Add another screenshot", "TileSteel", async () => { if (await AddShotsAsync(false)) Render(top: false); });
+        var paste = Btn("", _shots.Count == 0 ? "Paste screenshot" : "Paste another", "TileSteel", async () => { if (await AddShotsAsync(true)) Render(top: false); });
+        add.IsEnabled = paste.IsEnabled = !_busy && !full;
+        row.Children.Add(add);
+        row.Children.Add(paste);
+        _body.Children.Add(HScroll(row));
+
+        var go = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var read = Btn("", _shots.Count == 1 ? "Read 1 picture" : $"Read {_shots.Count} pictures", "TileEmerald", ReadShotsAsync);
+        read.IsEnabled = _shots.Count > 0 && !_busy;
+        go.Children.Add(read);
+        var cancel = Btn("", _shotsAdding ? "Back to review" : "Cancel", "PanelBorder", Back);
+        cancel.IsEnabled = !_busy;
+        go.Children.Add(cancel);
+        _body.Children.Add(go);
+    }
+
+    private static async Task LoadThumbAsync(Image image, byte[] jpeg, int height)
+    {
+        try
+        {
+            using var ms = new InMemoryRandomAccessStream();
+            using (var writer = new DataWriter(ms.GetOutputStreamAt(0)))
+            {
+                writer.WriteBytes(jpeg);
+                await writer.StoreAsync();
+                await writer.FlushAsync();
+                writer.DetachStream();
+            }
+            ms.Seek(0);
+            var bmp = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage { DecodePixelHeight = Math.Max(64, height) };
+            await bmp.SetSourceAsync(ms);
+            image.Source = bmp;
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or ArgumentException) { }
+    }
+
+    /// <summary>Reads the queued pictures one at a time (the kiosk's Vision is sequential) and merges them into the review.</summary>
+    private async Task ReadShotsAsync()
+    {
+        if (_busy || _shots.Count == 0) return;
+        if (_vision() is not { } vision) { _note = "Reading screenshots needs the assistant set up (assistant.foundryProject in settings)."; Render(top: true); return; }
+        var rows = _shotsAdding ? _review : [];
+        var picture = (_shotsAdding ? _review.Select(r => r.Picture).DefaultIfEmpty(0).Max() : 0) + 1;
+        var warnings = new List<string>();
+        var duplicates = 0;
+        var shots = _shots.ToList();
+        _busy = true;
+        for (var i = 0; i < shots.Count; i++, picture++)
+        {
+            _note = shots.Count == 1 ? "Reading the screenshot…" : $"Reading picture {i + 1} of {shots.Count}…";
             Render(top: true);
-            return;
+            var jpeg = shots[i].Jpeg;
+            string reply;
+            try { reply = await Task.Run(() => vision.PromptAsync(jpeg, "image/jpeg", StocksService.ScreenshotPrompt)); }
+            catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or TaskCanceledException or Azure.Identity.AuthenticationFailedException)
+            {
+                warnings.Add(shots.Count == 1 && !_shotsAdding ? $"Couldn't read the screenshot: {ex.Message}" : $"Picture {picture} ({shots[i].Name}) couldn't be read: {ex.Message}");
+                continue;
+            }
+            var read = HoldingsCsv.ParseScreenshotReply(reply);
+            if (read.Count == 0)
+            {
+                warnings.Add(shots.Count == 1 && !_shotsAdding ? "No holdings could be read from the picture. Try a sharper or tighter screenshot."
+                    : $"Picture {picture} ({shots[i].Name}): no holdings could be read. Try a sharper or tighter screenshot.");
+                continue;
+            }
+            duplicates += MergeShot(rows, read, picture);
         }
         _busy = false;
-        var rows = HoldingsCsv.ParseScreenshotReply(reply);
-        StartReview(target, rows, source, rows.Count == 0 ? ["No holdings could be read from the picture. Try a sharper or tighter screenshot."] : []);
+        if (duplicates > 0) warnings.Add($"{duplicates} repeated row{(duplicates == 1 ? " was" : "s were")} dropped (the screenshots overlap).");
+        if (_shotsAdding)
+        {
+            _shots.Clear();
+            _note = string.Join(" ", warnings);
+            _reviewChecked = false;
+            Go(View.Review);
+            _ = CheckReviewAsync();
+            return;
+        }
+        // Nothing read at all: stay on the pictures so you can swap one out and try again.
+        if (rows.Count == 0) { _note = string.Join(" ", warnings); Go(View.Screenshots); return; }
+        _shots.Clear();
+        var source = shots.Count == 1 ? shots[0].Name : $"{shots.Count} screenshots";
+        StartReview(_shotsTarget, [], source, warnings);
+        _review = rows;
+        Render(top: true);
+        _ = CheckReviewAsync();
     }
+
+    /// <summary>Adds one picture's rows to the review by StockImportReview's merge rules. Returns how many repeats were dropped.</summary>
+    private static int MergeShot(List<ReviewRow> review, IReadOnlyList<ImportedHolding> read, int picture)
+    {
+        var plan = StockImportReview.PlanPicture(
+            review.Select(r => new ImportRowKey(r.Symbol, HoldingsCsv.Number(r.Shares), HoldingsCsv.Number(r.Cost), r.Account, r.Description)).ToList(),
+            read.Select(r => new ImportRowKey(r.Symbol, r.Shares, r.AverageCost, r.Account, r.Description)).ToList());
+        foreach (var j in plan.TwiceExisting) if (!review[j].IsCash) review[j].Twice = true;
+        foreach (var i in plan.Add)
+        {
+            var row = NewReviewRow(read[i]);
+            row.Picture = picture;
+            if (plan.TwiceIncoming.Contains(i) && !row.IsCash) { row.Twice = true; row.Include = false; }
+            review.Add(row);
+        }
+        return plan.Duplicates;
+    }
+
+    private static ReviewRow NewReviewRow(ImportedHolding r) => new()
+    {
+        Include = !r.IsCash && r.Shares is > 0,
+        Symbol = r.Symbol,
+        Shares = r.Shares is { } s ? Shares(s) : "",
+        Cost = r.AverageCost is { } c ? c.ToString("0.######", CultureInfo.InvariantCulture) : "",
+        Description = r.Description,
+        IsCash = r.IsCash,
+        Account = r.Account,
+    };
 
     /// <summary>Re-encodes any picture as a JPEG no bigger than 2400 px on the long side (what Vision reads best).</summary>
     private static async Task<byte[]> ToJpegAsync(IRandomAccessStream input)
@@ -875,16 +1069,7 @@ public sealed partial class StocksPage : UserControl
         _reviewSource = source;
         _reviewQuotes = null;
         _reviewChecked = false;
-        _review = rows.Select(r => new ReviewRow
-        {
-            Include = !r.IsCash && r.Shares is > 0,
-            Symbol = r.Symbol,
-            Shares = r.Shares is { } s ? Shares(s) : "",
-            Cost = r.AverageCost is { } c ? c.ToString("0.######", CultureInfo.InvariantCulture) : "",
-            Description = r.Description,
-            IsCash = r.IsCash,
-            Account = r.Account,
-        }).ToList();
+        _review = rows.Select(NewReviewRow).ToList();
         _note = string.Join(" ", warnings);
         Go(View.Review);
         _ = CheckReviewAsync();
@@ -898,10 +1083,13 @@ public sealed partial class StocksPage : UserControl
         try { _reviewQuotes = await Task.Run(() => _svc.CheckSymbolsAsync(symbols)); }
         catch (Tradier.TradierException ex) { _reviewQuotes = null; _note = $"Couldn't check the symbols: {ex.Message}"; }
         _reviewChecked = true;
-        // Untick symbols that don't quote (the first time only; you can tick them back).
+        // Untick symbols that don't quote (new rows only, once; you can tick them back).
         if (_reviewQuotes is { } q)
             foreach (var r in _review)
-                if (r.Include && !q.ContainsKey(StockMath.NormalizeSymbol(r.Symbol))) r.Include = false;
+            {
+                if (r.Fresh && r.Include && !q.ContainsKey(StockMath.NormalizeSymbol(r.Symbol))) r.Include = false;
+                r.Fresh = false;
+            }
         if (_view == View.Review) Render(top: false);
     }
 
@@ -911,6 +1099,7 @@ public sealed partial class StocksPage : UserControl
         var shares = HoldingsCsv.Number(r.Shares);
         if (r.IsCash) return "Cash / money market";
         if (sym.Length == 0) return "No symbol";
+        if (r.Twice) return StockImportReview.TwiceFlag;
         if (shares is not > 0) return "No shares";
         if (!_reviewChecked) return "Checking…";
         if (_reviewQuotes is null) return _svc?.HasToken == true ? "Not checked" : "Not checked (no token)";
@@ -945,6 +1134,14 @@ public sealed partial class StocksPage : UserControl
         tools.Children.Add(Btn("", "Untick all", "PanelBorder", () => { foreach (var r in _review) r.Include = false; Render(top: false); }));
         tools.Children.Add(Btn("", "Check symbols again", "PanelBorder", () => { _reviewChecked = false; Render(top: false); _ = CheckReviewAsync(); }));
         tools.Children.Add(Btn("", "Add a row", "PanelBorder", () => { _review.Add(new ReviewRow { Include = true }); Render(top: false); }));
+        tools.Children.Add(Btn("", "Add more screenshots", "PanelBorder", () =>
+        {
+            if (_vision() is null) { _note = "Reading screenshots needs the assistant set up (assistant.foundryProject in settings)."; Render(top: true); return; }
+            _shots.Clear();
+            _shotsAdding = true;
+            _note = "";
+            Go(View.Screenshots);
+        }));
         _body.Children.Add(HScroll(tools));
 
         var head = new Grid { ColumnSpacing = 10 };
@@ -958,6 +1155,7 @@ public sealed partial class StocksPage : UserControl
         }
         _body.Children.Add(head);
 
+        var manyPictures = _review.Select(r => r.Picture).Where(p => p > 0).Distinct().Count() > 1;
         foreach (var r in _review)
         {
             var grid = new Grid { ColumnSpacing = 10 };
@@ -987,7 +1185,8 @@ public sealed partial class StocksPage : UserControl
             var flag = Flag(r);
             if (flag is not null) info.Children.Add(Text("⚠ " + flag, "FontCaption", flag is "No cost basis" or "Checking…" ? "MutedText" : "TileAmber"));
             var desc = _reviewQuotes?.GetValueOrDefault(StockMath.NormalizeSymbol(r.Symbol))?.Description ?? r.Description;
-            var extra = string.Join(" · ", new[] { desc, r.Account }.Where(s => !string.IsNullOrWhiteSpace(s)));
+            var pictureNote = r.Picture > 0 && manyPictures ? $"Picture {r.Picture}" : null;
+            var extra = string.Join(" · ", new[] { desc, r.Account, pictureNote }.Where(s => !string.IsNullOrWhiteSpace(s)));
             if (extra.Length > 0) info.Children.Add(new TextBlock { Text = extra, FontSize = Font("FontCaption"), Foreground = Res<Brush>("MutedText"), TextTrimming = TextTrimming.CharacterEllipsis });
             Grid.SetColumn(info, 4);
             grid.Children.Add(info);
