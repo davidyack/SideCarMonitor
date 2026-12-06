@@ -97,15 +97,26 @@ public static class MonitorSignals
         return Cum(f) / Cum(1);
     }
 
-    /// <summary>The regular session's progress at an Eastern time (09:30-16:00): null before the open, 1 after the close.</summary>
-    public static double? SessionFraction(TimeOnly eastern)
+    public static readonly TimeOnly RegularOpen = new(9, 30), RegularClose = new(16, 0);
+
+    /// <summary>
+    /// The regular session's progress at an Eastern time (09:30 to the close): null before the open, 1 after the close.
+    /// <paramref name="close"/> is the day's close from the market calendar (13:00 on an early-close day); null or
+    /// unusable = 16:00.
+    /// </summary>
+    public static double? SessionFraction(TimeOnly eastern, TimeOnly? close = null)
     {
-        var open = new TimeOnly(9, 30);
-        var close = new TimeOnly(16, 0);
+        var open = RegularOpen;
+        var end = close is { } c && c > open.AddMinutes(30) ? c : RegularClose;
         if (eastern < open) return null;
-        if (eastern >= close) return 1;
-        return (eastern - open).TotalMinutes / (close - open).TotalMinutes;
+        if (eastern >= end) return 1;
+        return (eastern - open).TotalMinutes / (end - open).TotalMinutes;
     }
+
+    /// <summary>A calendar close time like "13:00" (Tradier's open.end), or null.</summary>
+    public static TimeOnly? ParseClose(string? hhmm) =>
+        TimeOnly.TryParseExact(hhmm?.Trim(), ["HH:mm", "H:mm", "HH:mm:ss"], System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out var t) ? t : null;
 
     /// <summary>The wake-ups for one symbol now. Empty when nothing is unusual for this stock (or there's too little history).</summary>
     public static List<WakeSignal> Evaluate(MonitorInput input, double sensitivity = 1.0)
@@ -281,7 +292,153 @@ public static class MonitorRules
             || f.StartsWith("424B", StringComparison.Ordinal);
     }
 
-    /// <summary>Insider and routine forms don't need their own turn: they're batched into the next look at the name.</summary>
-    public static bool IsBatchedForm(string form) =>
-        form.Trim().ToUpperInvariant() is "3" or "4" or "4/A" or "5" or "144" or "SC 13G" or "SC 13G/A" or "SCHEDULE 13G" or "SCHEDULE 13G/A" or "DEFA14A" or "424B2" or "424B3";
+    /// <summary>Insider and routine forms (and their amendments, "/A") don't need their own turn: they're batched into
+    /// the next look at the name.</summary>
+    public static bool IsBatchedForm(string form)
+    {
+        var f = form.Trim().ToUpperInvariant();
+        if (f.EndsWith("/A", StringComparison.Ordinal)) f = f[..^2].TrimEnd();
+        return f is "3" or "4" or "5" or "144" or "SC 13G" or "SCHEDULE 13G" or "DEFA14A" or "424B2" or "424B3";
+    }
+
+    /// <summary>A booked follow-up must be at least this far ahead ("now" or a past time would run at once and could loop).</summary>
+    public static readonly TimeSpan FollowUpMinAhead = TimeSpan.FromHours(1);
+
+    /// <summary>How many follow-ups one monitor turn may book: a follow-up turn one (so follow-ups can't fan out), others two.</summary>
+    public static int FollowUpsPerTurn(bool fromFollowUp) => fromFollowUp ? 1 : 2;
+
+    /// <summary>
+    /// The position monitor's own check on a follow-up a monitor turn wants to book (on top of the scheduler's rules):
+    /// at least <see cref="FollowUpMinAhead"/> ahead, and at most <see cref="FollowUpsPerTurn"/> per turn. Null = fine.
+    /// <paramref name="when"/> null (unreadable) is left to the scheduler, which explains the format.
+    /// </summary>
+    public static string? CheckFollowUpBooking(DateTime? when, DateTime now, int bookedThisTurn, bool fromFollowUp)
+    {
+        if (bookedThisTurn >= FollowUpsPerTurn(fromFollowUp))
+            return fromFollowUp
+                ? "This follow-up already booked its one next follow-up; put anything else in the position file's next check or key dates."
+                : $"This look already booked {FollowUpsPerTurn(false)} follow-ups; put anything else in the position file's key dates.";
+        if (when is { } w && w < now + FollowUpMinAhead)
+            return "Follow-ups must be at least an hour ahead (a check for now belongs in this look). Pick a later time, e.g. the day after the event.";
+        return null;
+    }
+}
+
+/// <summary>One piece of position-monitor work waiting in its queue (persisted in the monitor's state file).</summary>
+public sealed class MonitorWork
+{
+    public string Id { get; set; } = "";
+    /// <summary>signal, event, followup, setup, sweep, weekly, portfolio.</summary>
+    public string Kind { get; set; } = "";
+    public List<string> Symbols { get; set; } = [];
+    public List<string> Reasons { get; set; } = [];
+    public bool Urgent { get; set; }
+    public DateTime Created { get; set; }
+    /// <summary>Set when the budget pushed it to a later day.</summary>
+    public DateTime? DeferredAt { get; set; }
+    public int Attempts { get; set; }
+}
+
+/// <summary>A routine filing (Form 4, 144...) waiting to ride along with the next look at its symbol or the sweep.</summary>
+public sealed record PendingNote(string Symbol, string Reason, DateTime Added);
+
+/// <summary>
+/// The position monitor's queue rules (unit tested): one item per kind and symbol (new reasons join it), a scheduled
+/// sweep / portfolio note merges with any earlier one still waiting (yesterday's deferred sweep and today's become one
+/// look, not two stale duplicates), routine filings waiting in <see cref="PendingNote"/>s join the next look at their
+/// symbol, and the queue is capped (the least important, oldest work goes first).
+/// </summary>
+public static class MonitorQueue
+{
+    public const int MaxItems = 60;
+    public const int MaxReasons = 40;
+    public const int MaxPending = 120;
+    public static readonly TimeSpan PendingMaxAge = TimeSpan.FromDays(7);
+
+    private static bool IsLook(string kind) => kind is "signal" or "event" or "followup";
+
+    /// <summary>
+    /// Adds work (merging as above) and returns the item it landed in. Pending notes for the item's symbols are moved
+    /// into its reasons. The queue is trimmed to <see cref="MaxItems"/> afterwards.
+    /// </summary>
+    public static MonitorWork Add(List<MonitorWork> queue, string kind, IEnumerable<string> symbols, IEnumerable<string> reasons, bool urgent,
+        DateTime now, List<PendingNote>? pending = null)
+    {
+        var syms = symbols.Distinct().ToList();
+        var why = reasons.Where(r => r.Trim().Length > 0).Distinct().ToList();
+        MonitorWork? existing = null;
+        if (kind is "sweep" or "portfolio")
+            existing = queue.FirstOrDefault(w => w.Kind == kind);
+        else if (syms.Count == 1 && (IsLook(kind) || kind is "setup" or "weekly"))
+            existing = queue.FirstOrDefault(w => w.Symbols.Count == 1 && w.Symbols[0] == syms[0] && (w.Kind == kind || (IsLook(w.Kind) && IsLook(kind))));
+
+        MonitorWork item;
+        if (existing is null)
+        {
+            item = new MonitorWork { Id = Guid.NewGuid().ToString("N")[..8], Kind = kind, Symbols = syms, Reasons = why, Urgent = urgent, Created = now };
+            queue.Add(item);
+        }
+        else
+        {
+            item = existing;
+            if (kind is "sweep" or "portfolio" && (item.Created.Date < now.Date || item.DeferredAt is not null))
+            {
+                // An earlier sweep / note still waiting (usually deferred by the budget): today's replaces it, keeping
+                // whatever extra it carried, so one current look runs instead of a stale one plus today's.
+                var from = (item.DeferredAt ?? item.Created).ToString("ddd MMM d", System.Globalization.CultureInfo.InvariantCulture);
+                var carried = item.Reasons.Where(r => !why.Contains(r) && !r.StartsWith("Also covers the ", StringComparison.Ordinal)).ToList();
+                item.Reasons = [.. why, .. carried];
+                if (item.Created.Date < now.Date) item.Reasons.Add($"Also covers the {kind} waiting since {from} (it was deferred).");
+                item.Symbols = syms.Count > 0 ? syms : item.Symbols;
+                item.Created = now;
+                item.DeferredAt = null;
+                item.Attempts = 0;
+            }
+            else
+            {
+                foreach (var r in why) if (!item.Reasons.Contains(r)) item.Reasons.Add(r);
+                foreach (var s in syms) if (!item.Symbols.Contains(s)) item.Symbols.Add(s);
+            }
+            item.Urgent |= urgent;
+            if (urgent) item.DeferredAt = null; // an urgent wake can use the reserve today
+            // A signal outranks an event or follow-up in the same item.
+            if (MonitorRules.Rank(kind, false) < MonitorRules.Rank(item.Kind, false)) item.Kind = kind;
+        }
+        if (pending is not null)
+            foreach (var note in TakePending(pending, item.Symbols.Contains))
+                if (!item.Reasons.Contains(note)) item.Reasons.Add(note);
+        if (item.Reasons.Count > MaxReasons) item.Reasons.RemoveRange(1, item.Reasons.Count - MaxReasons); // keep the first (the main reason) and the newest
+        Trim(queue);
+        return item;
+    }
+
+    /// <summary>Caps the queue: drops non-urgent work first, the least important kind first, oldest first. Returns what was dropped.</summary>
+    public static List<MonitorWork> Trim(List<MonitorWork> queue, int max = MaxItems)
+    {
+        var dropped = new List<MonitorWork>();
+        while (queue.Count > Math.Max(0, max))
+        {
+            var victim = queue.OrderBy(w => w.Urgent).ThenByDescending(w => MonitorRules.Rank(w.Kind, false)).ThenBy(w => w.Created).First();
+            queue.Remove(victim);
+            dropped.Add(victim);
+        }
+        return dropped;
+    }
+
+    /// <summary>Keeps routine-filing notes for later: de-duplicated, at most a week old and <see cref="MaxPending"/> in all.</summary>
+    public static void AddPending(List<PendingNote> pending, string symbol, IEnumerable<string> reasons, DateTime now)
+    {
+        pending.RemoveAll(p => now - p.Added > PendingMaxAge);
+        foreach (var r in reasons)
+            if (r.Trim().Length > 0 && !pending.Any(p => p.Symbol == symbol && p.Reason == r)) pending.Add(new PendingNote(symbol, r, now));
+        if (pending.Count > MaxPending) pending.RemoveRange(0, pending.Count - MaxPending);
+    }
+
+    /// <summary>Removes and returns ("SYMBOL: reason") the notes whose symbol matches.</summary>
+    public static List<string> TakePending(List<PendingNote> pending, Func<string, bool> symbol)
+    {
+        var taken = pending.Where(p => symbol(p.Symbol)).ToList();
+        pending.RemoveAll(taken.Contains);
+        return taken.Select(p => $"{p.Symbol}: {p.Reason}").ToList();
+    }
 }

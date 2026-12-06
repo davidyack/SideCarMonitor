@@ -70,6 +70,12 @@ public sealed class StockTools
         catch (Tradier.TradierException ex) { return new { error = ex.Message }; }
         catch (SecEdgar.SecException ex) { return new { error = ex.Message }; }
         catch (ArgumentException ex) { return new { error = ex.Message }; }
+        // One bad answer (a dropped connection, broken JSON, a timeout) is an error for this call, not a crash.
+        catch (Exception ex) when (ex is IOException or JsonException or HttpRequestException or TaskCanceledException
+                                       or InvalidOperationException or FormatException)
+        {
+            return new { error = $"That lookup failed ({ex.GetType().Name}); try again later or use another source." };
+        }
     }
 
     // ---- stocks_positions ----
@@ -325,8 +331,12 @@ public sealed class StockTools
             }).ToList();
         double? sensitivity = a["sensitivity"] is JsonValue sv && (sv.TryGetValue<double>(out var sd) || (sv.TryGetValue<string>(out var ss) && double.TryParse(ss, CultureInfo.InvariantCulture, out sd))) ? sd : null;
         var user = userText is not null && !turn.StartsWith(PositionMonitor.TurnPrefix, StringComparison.Ordinal);
-        var update = new PositionFiles.Update(S(a, "thesis"), S(a, "whatMatters"), S(a, "whatWouldChange"), dates, S(a, "levels"),
-            sensitivity, S(a, "sensitivityWhy"), S(a, "reviewed"), S(a, "nextCheck"), S(a, "log"), user ? "user chat" : null,
+        // The agent's text never carries an account total (the store masks on read too, as a backstop for older files).
+        var sensitive = _files.Sensitive?.Invoke() ?? [];
+        string? Masked(string? s) => s is null || sensitive.Count == 0 ? s : MonitorPrivacy.Redact(s, sensitive);
+        if (dates is not null && sensitive.Count > 0) foreach (var d in dates) d.What = MonitorPrivacy.Redact(d.What, sensitive);
+        var update = new PositionFiles.Update(Masked(S(a, "thesis")), Masked(S(a, "whatMatters")), Masked(S(a, "whatWouldChange")), dates, Masked(S(a, "levels")),
+            sensitivity, Masked(S(a, "sensitivityWhy")), Masked(S(a, "reviewed")), Masked(S(a, "nextCheck")), Masked(S(a, "log")), user ? "user chat" : null,
             MarkReviewed: !user);
         List<string> changed = [];
         var file = _files.Edit(symbol, f =>

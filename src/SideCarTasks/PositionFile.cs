@@ -143,6 +143,34 @@ public static class PositionFiles
         return true;
     }
 
+    /// <summary>
+    /// Masks the account totals (<see cref="MonitorPrivacy"/>) in everything the agent wrote: thesis, what matters, what
+    /// would change, key dates, levels, sensitivity reason, what was reviewed, next check and the log. The user's own
+    /// notes are left as written. Returns true when anything changed.
+    /// </summary>
+    public static bool Redact(PositionFile f, IEnumerable<decimal> sensitive)
+    {
+        var amounts = sensitive.ToList();
+        if (amounts.Count == 0) return false;
+        var changed = false;
+        string R(string s)
+        {
+            var r = MonitorPrivacy.Redact(s, amounts);
+            if (r != s) changed = true;
+            return r;
+        }
+        f.Thesis = R(f.Thesis);
+        f.WhatMatters = R(f.WhatMatters);
+        f.WhatWouldChange = R(f.WhatWouldChange);
+        f.Levels = R(f.Levels);
+        f.SensitivityWhy = R(f.SensitivityWhy);
+        f.Reviewed = R(f.Reviewed);
+        f.NextCheck = R(f.NextCheck);
+        foreach (var d in f.KeyDates) d.What = R(d.What);
+        foreach (var l in f.Log) l.Summary = R(l.Summary);
+        return changed;
+    }
+
     /// <summary>Text cleaned of control characters, trimmed and cut to <paramref name="max"/>.</summary>
     public static string Clean(string? s, int max)
     {

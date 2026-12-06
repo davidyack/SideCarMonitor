@@ -19,7 +19,11 @@ public sealed partial class MainWindow
     private void StartPositionMonitor()
     {
         if (_stocks is not { } stocks) return;
-        _positionFiles = new PositionFileStore(_settings.Stocks.MonitorSensitivity);
+        _positionFiles = new PositionFileStore(_settings.Stocks.MonitorSensitivity)
+        {
+            // Agent-written text in position files is masked for the account totals before anything shows or serves it.
+            Sensitive = () => PositionMonitor.SensitiveAmounts(stocks),
+        };
         _sec = new SecEdgar();
         _stockTools = new StockTools(stocks, _sec, _positionFiles);
         _positionFiles.Changed += _ => DispatcherQueue.TryEnqueue(() =>
@@ -39,6 +43,8 @@ public sealed partial class MainWindow
                 s.IsMonitored = stocks.IsMonitored;
                 s.MonitorFollowUpDue = _positionMonitor.FollowUpDue;
             }
+            // Vets the follow-ups monitor turns book (at least an hour ahead, capped per turn) before the scheduler sees them.
+            _agent.ToolGuard = _positionMonitor.GuardTool;
             if (_settings.Stocks.MonitorEnabled) _positionMonitor.Start();
         }
         StocksView.PositionFiles = _positionFiles;
