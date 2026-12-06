@@ -97,6 +97,7 @@ public sealed partial class MainWindow : Window
         RebuildShownEvents();
         StartHouseEvents();
         StartWorkStream();
+        StartStocks();
         UpdateActivitySummary();
 
         _clock = DispatcherQueue.CreateTimer();
@@ -1277,6 +1278,7 @@ public sealed partial class MainWindow : Window
         XView.Visibility = Visibility.Collapsed;
         IdeasView.Visibility = Visibility.Collapsed;
         WorkStreamView.Visibility = Visibility.Collapsed;
+        StocksView.Visibility = Visibility.Collapsed;
         MailView.Visibility = Visibility.Collapsed;
         if (NotesView.Visibility == Visibility.Visible) { NotesView.Hide(); NotesView.Visibility = Visibility.Collapsed; }
     }
@@ -1455,6 +1457,7 @@ public sealed partial class MainWindow : Window
         XView.Visibility = Visibility.Collapsed;
         IdeasView.Visibility = Visibility.Collapsed;
         WorkStreamView.Visibility = Visibility.Collapsed;
+        StocksView.Visibility = Visibility.Collapsed;
         MailView.Visibility = Visibility.Collapsed;
         CalendarView.Visibility = Visibility.Collapsed;
         LinkedInView.Visibility = Visibility.Collapsed;

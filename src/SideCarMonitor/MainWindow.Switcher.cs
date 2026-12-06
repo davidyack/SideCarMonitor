@@ -26,10 +26,14 @@ public sealed partial class MainWindow
         new("x", "X", "\U0001D54F", "TileInk", TextIcon: true),
         new("ideas", "Ideas", "", "TileMauve"),
         new("workstream", "Workstream", "\uE8FD", "TileCrimson"),
+        new("stocks", "Stocks", "\uE9D2", "TileEmerald"),
         new("mail", "Mail", "", "TileCobalt"),
         new("notes", "Notes", "", "TileMauve"),
         new("calendar", "Day", "", "TileSteel"),
     ];
+
+    /// <summary>Two rows of tiles, however many there are.</summary>
+    private static int SwitcherColumns => (SwitchTiles.Length + 1) / 2;
 
     private readonly List<string> _recentPages = [];
     private Button? _switcherButton;
@@ -63,7 +67,7 @@ public sealed partial class MainWindow
         Assistant.TilesRequested += OpenSwitcher; // the chat panel covers the button, so its header has a Tiles button
 
         _switcherTiles = new Grid { ColumnSpacing = Res<double>("Gap"), RowSpacing = Res<double>("Gap") };
-        for (var c = 0; c < 6; c++) _switcherTiles.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (var c = 0; c < SwitcherColumns; c++) _switcherTiles.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         for (var r = 0; r < 2; r++) _switcherTiles.RowDefinitions.Add(new RowDefinition { Height = new GridLength(Res<double>("TouchTarget") * 2.4) });
 
         var title = new TextBlock { Text = "Go to", FontSize = Res<double>("FontTitle"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
@@ -114,7 +118,7 @@ public sealed partial class MainWindow
     [
         ("activity", ActivityView), ("weather", WeatherPage), ("tasks", TasksPageView), ("house", HouseView),
         ("linkedin", LinkedInView), ("x", XView), ("ideas", IdeasView), ("mail", MailView), ("notes", NotesView),
-        ("calendar", CalendarView), ("workstream", WorkStreamView),
+        ("calendar", CalendarView), ("workstream", WorkStreamView), ("stocks", StocksView),
     ];
 
     /// <summary>The page showing now (the top-most visible page; Cameras when nothing covers it).</summary>
@@ -151,8 +155,8 @@ public sealed partial class MainWindow
         {
             var t = ordered[i];
             var tile = MakeSwitchTile(t, isCurrent: t.Key == current, isRecent: i < recent.Count);
-            Grid.SetColumn(tile, i % 6);
-            Grid.SetRow(tile, i / 6);
+            Grid.SetColumn(tile, i % SwitcherColumns);
+            Grid.SetRow(tile, i / SwitcherColumns);
             _switcherTiles.Children.Add(tile);
         }
 
@@ -231,6 +235,7 @@ public sealed partial class MainWindow
             case "x": XTile_Click(this, args); break;
             case "ideas": IdeasTile_Click(this, args); break;
             case "workstream": ShowWorkStream(); break;
+            case "stocks": ShowStocks(); break;
             case "mail": MailTile_Click(this, args); break;
             case "notes": NotesTile_Click(this, args); break;
             case "calendar": ShowCalendar(); break;

@@ -18,6 +18,13 @@
     "quietFrom": 22,
     "quietUntil": 7
   },
+  "stocks": {
+    // Stocks tile: read-only Tradier market data. Token: %APPDATA%\\SideCarMonitor\\tradier-token.txt
+    // (line 1 the token, optional line 2 "live" (default) or "sandbox"). Portfolios: portfolios.json in the same folder.
+    "enabled": true,
+    "refreshSeconds": 60,          // while the market is open; 5 min pre/post, 15 min closed
+    "bigMovePercent": 5            // used from milestone 2 (alerts)
+  },
   "maxEvents": 200,
   "assistant": {
     // Voice assistant (mic button, lower right). Uses your Entra sign-in (Azure CLI login).
