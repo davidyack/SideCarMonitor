@@ -87,6 +87,8 @@ Follow the Context.dev pattern exactly: the agent never reaches the network itse
 
 ## Milestone 3: gateway, then phone/tablet, then desk (check in between each)
 
+**Done (built, not yet run end to end):** gateway `GET /api/workstream`, `POST /api/workstream/{id}/action` and `workstream` in `/api/summary` (`Services/Gateway.WorkStream.cs`); phone/tablet tile, `ui/WorkStreamScreen.kt`, `SideCarClient.workStream`/`workStreamAction` (live, never queued) and the tile switcher entry; desk `Pages/WorkStreamPage.cs`, home tile and rail entry. Kiosk, desk and phone build; `dotnet test` passes. Still to do: try it on a real phone, tablet and desk PC against the running kiosk (list, filters, approve with option, reject, out-of-reach message). Skipped as optional (ask the user): the phone "Workstream" notification channel and desk `Alerts` for new decisions/incidents.
+
 **Gateway** (`src/SideCarMonitor/Services/Gateway.cs`, next to `/api/ideas` around line 510):
 - `GET /api/workstream` returns `{connected, problem, lastRead, dashboard:false, items:[card.ToJson()...]}`. It serves the cached list when offline.
 - `POST /api/workstream/{id}/action` with `{action, option?, note?}` calls `ActAsync(..., actor: "phone"|"desk")` and returns `{ok, error?}`.
