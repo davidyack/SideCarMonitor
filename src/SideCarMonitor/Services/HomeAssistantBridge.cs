@@ -137,7 +137,7 @@ public sealed class HomeAssistantBridge : IDisposable
         if (PausedReason is { } paused)
             return Blocked(entry, $"Home control is paused ({paused}). Only the user can resume it, on the kiosk.");
 
-        if (turn.StartsWith("review-", StringComparison.Ordinal) || userText is null)
+        if (AgentHost.IsBackgroundTurn(turn) || userText is null)
             return Blocked(entry, "Background tasks can't control the home; only a direct request from the user can.");
 
         var what = $"{tool} {args.ToJsonString()}";

@@ -213,6 +213,27 @@ var reminderTools = new[]
 };
 string[] reminderToolNames = ["reminder_add", "reminder_list", "reminder_done"];
 
+// ---- Scheduled jobs: work YOU do later ("check X on Sunday", "every morning look at ..."); the kiosk runs them -----
+var scheduleTools = new[]
+{
+    HostTool("schedule_task",
+        [Description("Schedules work for YOU to do later, on your own, when the user asks you to do something at a later time or regularly ('check the weather for my drive Monday night, do that Sunday afternoon', 'every weekday at 7 look at ...'). At that time the kiosk runs it as a background task with read-only tools and sends the result to the user's Workstream (CoWorkStream). Only when the user asks in this conversation.")]
+        async ([Description("When to run, local time, e.g. 2026-12-13 15:00. Work it out from the current date (list_scheduled or calendar_events return it): afternoon = 3:00 PM, morning = 9:00 AM, evening = 6:00 PM unless said.")] string when,
+               [Description("What to do when it runs, written for future you: the exact question, places, dates and times (absolute, not 'tomorrow'), and what a useful answer contains, e.g. 'Check the forecast for driving from home to Boulder on Monday Dec 14, leaving about 6 PM and returning about 10 PM: snow, ice, wind, temperatures; say whether it's a problem.'")] string instructions,
+               [Description("Repeat: empty for once, or hourly, daily, weekdays, monthly, weekly:sun or weekly:mon,thu (nothing more often than hourly)")] string? repeat = null,
+               [Description("Where the result goes: workstream (default), workstream+phone (also a phone notification) or workstream+speak (also spoken on the kiosk)")] string? deliver = null,
+               [Description("Short title for the job, e.g. 'Weather for Monday-night drive to Boulder'")] string? title = null) =>
+            await AskHostAsync("schedule_task", new { when, instructions, repeat, deliver, title }, 15)),
+    HostTool("list_scheduled",
+        [Description("The jobs you've scheduled for yourself (ids, next run, repeat, last result), and the current date and time.")]
+        async () => await AskHostAsync("list_scheduled", null, 15)),
+    HostTool("cancel_scheduled",
+        [Description("Cancels one of your scheduled jobs, only when the user asks.")]
+        async ([Description("Job id from list_scheduled, like job_0123456789ab")] string id) =>
+            await AskHostAsync("cancel_scheduled", new { id }, 15)),
+};
+string[] scheduleToolNames = ["schedule_task", "list_scheduled", "cancel_scheduled"];
+
 // ---- Flights: read-only search (never books or pays) -----
 var flightTools = new[]
 {
@@ -498,6 +519,17 @@ var template = new CreateSessionOptions
             not a calendar entry): it keeps bugging the user until they act on it. Get the current time from reminder_list or
             calendar tools if you need it; "tomorrow" or a weekday without a time means 9:00 AM. Confirm back what you set
             and when, e.g. "OK, I'll remind you at 3:30 to call the vet." For "every ..." pass repeat.
+            Reminders are for nudging the USER to do something.
+
+            Scheduled jobs: when the user asks YOU to do something later or regularly ("check the weather for my drive to
+            Boulder Monday night, do that Sunday afternoon", "every weekday morning look at ...", "on Friday see if ..."), call
+            schedule_task. Don't make a to-do or a reminder for it, and don't do it now instead. Get the current date first
+            (list_scheduled returns it), turn relative days into absolute dates, and write instructions that will still make
+            sense on their own later (exact dates, times, places, what a good answer covers). Afternoon = 3:00 PM, morning =
+            9:00 AM unless said. Pass deliver=workstream+phone if they want it on their phone, workstream+speak if they want it
+            said on the kiosk. Then confirm back what you'll do, when, and where the result goes, e.g. "OK, Sunday at 3 PM I'll
+            check the weather for your Monday-night drive to Boulder and put it in your Workstream." Use list_scheduled for
+            "what have you got scheduled?" and cancel_scheduled when they call one off. Jobs only run while the kiosk is on.
 
             Flights: the user flies United out of Denver (DEN) and prefers a reclining exit-row seat (the rear exit row, e.g.
             row 21 on United 737s; the front exit row doesn't recline). Use flight_search for flight questions and for travel
@@ -533,8 +565,8 @@ var template = new CreateSessionOptions
     // Only our own host-answered tools. No built-in tools (shell, files) until we decide on them together.
     Tools = new SessionToolOptions
     {
-        AvailableTools = ["get_local_weather", "get_weather_forecast", .. memoryToolNames, .. taskToolNames, .. homeToolNames, .. calendarToolNames, .. reminderToolNames, .. flightToolNames, .. webToolNames, .. decideToolNames, .. contextToolNames, .. visionToolNames],
-        Definitions = [weatherTool, forecastTool, .. memoryTools, .. taskTools, .. homeTools, .. calendarTools, .. reminderTools, .. flightTools, .. webTools, .. decideTools, .. contextTools, .. visionTools],
+        AvailableTools = ["get_local_weather", "get_weather_forecast", .. memoryToolNames, .. taskToolNames, .. homeToolNames, .. calendarToolNames, .. reminderToolNames, .. scheduleToolNames, .. flightToolNames, .. webToolNames, .. decideToolNames, .. contextToolNames, .. visionToolNames],
+        Definitions = [weatherTool, forecastTool, .. memoryTools, .. taskTools, .. homeTools, .. calendarTools, .. reminderTools, .. scheduleTools, .. flightTools, .. webTools, .. decideTools, .. contextTools, .. visionTools],
     },
     Permissions = new SessionPermissionOptions
     {

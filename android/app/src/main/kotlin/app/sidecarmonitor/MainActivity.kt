@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
         app.sidecarmonitor.reminders.Reminders.schedule(this)
         app.sidecarmonitor.reminders.WeatherAlerts.schedule(this)
+        app.sidecarmonitor.reminders.ScheduledResults.schedule(this)
         if (savedInstanceState == null) handleShare(intent)
         setContent {
             SideCarTheme {
@@ -180,7 +181,7 @@ class MainActivity : ComponentActivity() {
                                     Screen.Mail -> app.sidecarmonitor.ui.MailScreen(vm) { screen = Screen.Home }
                                     Screen.Car -> app.sidecarmonitor.ui.CarScreen(vm) { screen = Screen.Home }
                                     Screen.LinkedIn -> LinkedInScreen(vm) { screen = Screen.Home }
-                                    Screen.Settings -> SettingsScreen(state, onScan = ::scan, onUnpair = vm::unpair) { screen = Screen.Home }
+                                    Screen.Settings -> SettingsScreen(state, vm, onScan = ::scan, onUnpair = vm::unpair) { screen = Screen.Home }
                                     else -> {}
                                 }
                             }

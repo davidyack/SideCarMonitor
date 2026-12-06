@@ -842,6 +842,7 @@ public sealed partial class Gateway : IAsyncDisposable
         MapShare(app);
         MapChats(app);
         MapWorkStream(app);
+        MapScheduled(app);
         MapStocks(app);
         // What the phone's home tiles show: unread signal and the newest one per feed, and the house at a glance.
         app.MapGet("/api/summary", async () =>

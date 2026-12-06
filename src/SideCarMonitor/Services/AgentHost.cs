@@ -261,8 +261,16 @@ public sealed class AgentHost : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Turn id prefixes of the background turns the kiosk starts itself (reviews, briefs, ideas, LinkedIn, X replies,
+    /// mail, meeting prep, share analysis, LinkedIn post analysis, scheduled jobs). Tools treat these as not the user.
+    /// </summary>
+    public static readonly string[] BackgroundPrefixes = ["review-", "brief-", "idea-", "li-", "xr-", "mail-", "prep-", "share-", "lp-", "sched-"];
+
+    public static bool IsBackgroundTurn(string turn) => BackgroundPrefixes.Any(p => turn.StartsWith(p, StringComparison.Ordinal));
+
     /// <summary>What the user said to start this turn, or null for background turns the kiosk started itself.</summary>
-    public string? TurnText(string turn) => _turnText.TryGetValue(turn, out var t) ? t : null;
+    public string? TurnText(string turn) => !IsBackgroundTurn(turn) && _turnText.TryGetValue(turn, out var t) ? t : null;
 
     /// <param name="fromUser">False for turns the kiosk starts itself (e.g. to-do reviews).</param>
     /// <param name="userText">What the user actually said, when <paramref name="text"/> carries more (e.g. what an attached

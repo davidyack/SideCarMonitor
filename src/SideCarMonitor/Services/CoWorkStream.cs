@@ -296,6 +296,120 @@ public sealed class CoWorkStream : IDisposable
         return null;
     }
 
+    // ---- Publishing a card through MCP (record_*), so the SSE stream fires ----
+    // Streamable HTTP like ContextDevMcp: initialize once per process, keep the Mcp-Session-Id it hands back, send the
+    // 2025 Accept header, read a JSON or SSE reply. The token goes only in the Authorization header.
+
+    private readonly SemaphoreSlim _mcpGate = new(1, 1);
+    private string? _mcpSession;
+    private int _mcpNextId;
+
+    /// <summary>The publish tools SideCar may call.</summary>
+    public static readonly HashSet<string> PublishTools = ["record_decision", "record_prepared", "record_signal", "record_draft", "record_incident"];
+
+    /// <summary>
+    /// Publishes one card (record_prepared, record_decision, ...). Returns null when CoWorkStream took it, else a short
+    /// reason (not running, wizard not finished, refused). Never retried here: a publish isn't idempotent.
+    /// </summary>
+    public async Task<string?> PublishAsync(string tool, JsonObject args)
+    {
+        if (!PublishTools.Contains(tool)) return $"{tool} isn't a publish tool";
+        if (Token() is not { Length: > 0 } token) return "CoWorkStream isn't set up on the kiosk (no token)";
+        try
+        {
+            var result = await McpWithSessionAsync(token, () => McpRpcAsync(token, "tools/call", new JsonObject { ["name"] = tool, ["arguments"] = args }));
+            if (result?["isError"] is JsonValue e && e.TryGetValue<bool>(out var isError) && isError)
+            {
+                var text = string.Join(" ", (result["content"] as JsonArray ?? []).Select(c => c?["text"]?.GetValue<string>()).Where(t => t is not null));
+                return "CoWorkStream refused it: " + (text.Length > 200 ? text[..200] + "…" : text);
+            }
+            _ = RefreshAsync();
+            return null;
+        }
+        catch (McpException ex) { return ex.Message; }
+        catch (HttpRequestException) { return $"CoWorkStream isn't running at {_base}"; }
+        catch (TaskCanceledException) { return "CoWorkStream didn't answer in time"; }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return $"CoWorkStream sent an answer SideCar couldn't read ({ex.GetType().Name})"; }
+    }
+
+    private async Task<JsonNode?> McpWithSessionAsync(string token, Func<Task<JsonNode?>> work)
+    {
+        await EnsureMcpSessionAsync(token);
+        try { return await work(); }
+        catch (McpException ex) when (ex.Status is 404 || ex.Status is 400 && ex.Message.Contains("session", StringComparison.OrdinalIgnoreCase))
+        {
+            _mcpSession = null; // the server restarted: a new session, then once more
+            await EnsureMcpSessionAsync(token);
+            return await work();
+        }
+    }
+
+    private async Task EnsureMcpSessionAsync(string token)
+    {
+        if (_mcpSession is not null) return;
+        await _mcpGate.WaitAsync();
+        try
+        {
+            if (_mcpSession is not null) return;
+            await McpRpcAsync(token, "initialize", new JsonObject
+            {
+                ["protocolVersion"] = "2025-06-18", ["capabilities"] = new JsonObject(),
+                ["clientInfo"] = new JsonObject { ["name"] = "sidecar", ["version"] = "1.0" },
+            });
+            await McpRpcAsync(token, "notifications/initialized", null, notification: true);
+            _mcpSession ??= ""; // a stateless server sends no session id
+        }
+        finally { _mcpGate.Release(); }
+    }
+
+    private async Task<JsonNode?> McpRpcAsync(string token, string method, JsonObject? @params, bool notification = false)
+    {
+        var msg = new JsonObject { ["jsonrpc"] = "2.0", ["method"] = method };
+        if (@params is not null) msg["params"] = @params;
+        if (!notification) msg["id"] = Interlocked.Increment(ref _mcpNextId);
+        using var req = new HttpRequestMessage(HttpMethod.Post, new Uri(_base, "mcp")) { Content = new StringContent(msg.ToJsonString(), Encoding.UTF8, "application/json") };
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        req.Headers.Accept.ParseAdd("application/json");
+        req.Headers.Accept.ParseAdd("text/event-stream");
+        if (!string.IsNullOrEmpty(_mcpSession)) req.Headers.Add("Mcp-Session-Id", _mcpSession);
+        if (method != "initialize") req.Headers.Add("MCP-Protocol-Version", "2025-06-18");
+        using var res = await _http.SendAsync(req, _stop.Token);
+        if (res.Headers.TryGetValues("Mcp-Session-Id", out var sid)) _mcpSession = sid.FirstOrDefault();
+        var text = await res.Content.ReadAsStringAsync(_stop.Token);
+        if (res.StatusCode == HttpStatusCode.PreconditionFailed) throw new McpException(412, $"Finish CoWorkStream's first-run wizard at {_base}");
+        if (res.StatusCode == HttpStatusCode.Unauthorized) throw new McpException(401, "CoWorkStream refused the token (restart coworkstream?)");
+        if (!res.IsSuccessStatusCode)
+            throw new McpException((int)res.StatusCode, $"CoWorkStream answered HTTP {(int)res.StatusCode} to {method}" + (text.Contains("session", StringComparison.OrdinalIgnoreCase) ? " (session)" : ""));
+        if (notification || text.Length == 0) return null;
+        if (res.Content.Headers.ContentType?.MediaType == "text/event-stream") text = SseResponse(text, msg["id"]?.GetValue<int>());
+        var node = JsonNode.Parse(text);
+        if (node?["error"] is { } err) throw new McpException(0, $"CoWorkStream: {err["message"]}");
+        return node?["result"];
+    }
+
+    /// <summary>The JSON-RPC response inside an SSE reply (an event's data may span several lines).</summary>
+    private static string SseResponse(string sse, int? id)
+    {
+        foreach (var evt in sse.Replace("\r\n", "\n").Split("\n\n"))
+        {
+            var data = string.Join("\n", evt.Split('\n').Where(l => l.StartsWith("data:", StringComparison.Ordinal)).Select(l => l[5..].TrimStart()));
+            if (!data.StartsWith('{')) continue;
+            try
+            {
+                var n = JsonNode.Parse(data);
+                if ((n?["result"] is not null || n?["error"] is not null) && (id is null || n?["id"]?.ToJsonString().Trim('"') == id.ToString()))
+                    return data;
+            }
+            catch (JsonException) { }
+        }
+        throw new McpException(0, "CoWorkStream's event stream had no answer");
+    }
+
+    private sealed class McpException(int status, string message) : Exception(message)
+    {
+        public int Status { get; } = status;
+    }
+
     // ---- Last good list, shown while the server is down ----
 
     private void LoadCache()

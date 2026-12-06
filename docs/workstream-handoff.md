@@ -71,7 +71,7 @@ Follow the Context.dev pattern exactly: the agent never reaches the network itse
 - **Kiosk side**: dispatch them in `MainWindow.xaml.cs` beside `"context_tools" or "context_call" => ContextDevAsync(call)` (around line 1567), handled by a new `Services/CoWorkStreamTools.cs`.
   - Reading and acting reuse `CoWorkStream` (REST): `Cards`, `ActAsync(..., actor: "chat")`.
   - Publishing goes through CoWorkStream's `/mcp` (`record_*`), so the SSE stream fires.
-  - Put a small MCP client in `CoWorkStream.cs`: initialize once per process, keep `Mcp-Session-Id` if returned, send the 2025 Accept header, read JSON or SSE replies. `ContextDevMcp.cs` already handles both reply types; copy its approach.
+  - **Done:** the MCP client in `CoWorkStream.cs` (`PublishAsync(tool, args)`: initialize once per process, keeps `Mcp-Session-Id`, 2025 Accept header, JSON or SSE replies, re-initializes once on a lost session, `record_*` only). Scheduled jobs (`Services/ScheduledJobs.cs`) already publish their results through it as `record_prepared` / `record_decision`. Built, not yet run against a live CoWorkStream.
   - Always pass `attribution: "SideCar > <turn kind>"`.
 - **Guards** (as in `ContextDevMcp.cs`, `IsBackgroundTurn` around line 113):
   - Background turns (`review-`, `brief-`, `idea-`, `li-`, `xr-`, `mail-`, `prep-`, `share-`, `lp-`, or no user text) may only list, read and publish `signal`/`prepared`.
