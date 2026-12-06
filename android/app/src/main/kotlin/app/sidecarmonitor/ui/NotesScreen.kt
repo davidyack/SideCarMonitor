@@ -91,10 +91,24 @@ fun NotesScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val store = remember { NoteStore(context) }
     var version by remember { mutableIntStateOf(0) } // bumped after every change, to redraw the tree
-    var openPath by rememberSaveable { mutableStateOf<String?>(null) }
+    // Notes reopens where you left off: the last open note (found by path, else by id), else the last folder opened.
+    val prefs = remember { context.getSharedPreferences("notes", android.content.Context.MODE_PRIVATE) }
+    val expanded = rememberSaveable(saver = listSaver()) { lastFolders(store, prefs).toMutableStateList() }
+    var openPath by rememberSaveable { mutableStateOf(lastNote(store, prefs)?.path) }
     var showTree by rememberSaveable { mutableStateOf(true) }
     var message by remember { mutableStateOf<String?>(null) }
-    val expanded = rememberSaveable(saver = listSaver()) { mutableListOf<String>().toMutableStateList() }
+    LaunchedEffect(openPath) { rememberOpen(store, prefs, openPath) }
+    LaunchedEffect(Unit) {
+        // A folder you open becomes "the last folder"; the open folders are kept too, so the tree looks the same next time.
+        var before = expanded.toList()
+        androidx.compose.runtime.snapshotFlow { expanded.toList() }.collect { now ->
+            val added = now.lastOrNull { it !in before }
+            before = now
+            val edit = prefs.edit().putStringSet("expanded", now.mapNotNull { relativeTo(store, File(it)) }.toSet())
+            if (added != null) relativeTo(store, File(added))?.let { edit.putString("lastFolder", it) }
+            edit.apply()
+        }
+    }
     val twoPane = isTwoPane()
     val refresh: () -> Unit = { version++; NoteSync.syncSoon(context) }
     val syncStatus by NoteSync.status.collectAsState()
@@ -141,6 +155,50 @@ fun NotesScreen(onBack: () -> Unit) {
         } else if (openPath == null) tree(Modifier.fillMaxSize())
         else editor(Modifier.fillMaxSize())
     }
+}
+
+/** A path inside the notes folder ("Work/Plans.md"), or null outside it. */
+private fun relativeTo(store: NoteStore, f: File): String? {
+    val root = store.root.canonicalPath
+    val p = runCatching { f.canonicalPath }.getOrNull() ?: return null
+    return if (p.startsWith(root + File.separator)) p.substring(root.length + 1) else null
+}
+
+/** The note that was open last time: by its saved path, else found again by its id (moved or renamed elsewhere). */
+private fun lastNote(store: NoteStore, prefs: android.content.SharedPreferences): File? {
+    val path = prefs.getString("lastNotePath", null) ?: return null
+    val id = prefs.getString("lastNote", null)
+    val byPath = File(store.root, path)
+    if (byPath.isFile && (id == null || runCatching { store.read(byPath).id }.getOrNull() == id)) return byPath
+    if (id == null) return null
+    return runCatching { store.allNotes().map { it.file }.firstOrNull { f -> runCatching { store.read(f).id }.getOrNull() == id } }.getOrNull()
+}
+
+/** The folders to show open: the ones open last time, plus the last folder (or the last note's folder) and its parents. */
+private fun lastFolders(store: NoteStore, prefs: android.content.SharedPreferences): List<String> {
+    val out = prefs.getStringSet("expanded", emptySet()).orEmpty().map { File(store.root, it) }.filter { it.isDirectory }.map { it.path }.toMutableList()
+    val focus = lastNote(store, prefs)?.parentFile ?: prefs.getString("lastFolder", null)?.let { File(store.root, it) }
+    var d = focus
+    while (d != null && d.isDirectory && d.path.length > store.root.path.length) { if (d.path !in out) out.add(d.path); d = d.parentFile }
+    return out
+}
+
+/** Saves the open note (its id and path) and its folder; no note open keeps the folder as where to come back to. */
+private fun rememberOpen(store: NoteStore, prefs: android.content.SharedPreferences, openPath: String?) {
+    val edit = prefs.edit()
+    if (openPath == null) edit.remove("lastNote").remove("lastNotePath")
+    else {
+        val f = File(openPath)
+        val rel = relativeTo(store, f)
+        if (rel == null) edit.remove("lastNote").remove("lastNotePath")
+        else {
+            val id = runCatching { store.read(f) }.getOrNull()?.takeIf { !it.idIsNew }?.id
+            edit.putString("lastNotePath", rel)
+            if (id != null) edit.putString("lastNote", id) else edit.remove("lastNote")
+            f.parentFile?.let { relativeTo(store, it) }.let { if (it != null) edit.putString("lastFolder", it) else edit.remove("lastFolder") }
+        }
+    }
+    edit.apply()
 }
 
 private fun listSaver() = androidx.compose.runtime.saveable.listSaver<SnapshotStateList<String>, String>(

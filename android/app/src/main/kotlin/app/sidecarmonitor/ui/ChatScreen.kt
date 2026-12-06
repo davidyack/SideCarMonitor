@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
@@ -55,6 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -90,8 +93,12 @@ fun ChatScreen(
     onClose: () -> Unit,
     onApprove: (String) -> Unit = {},
     onDiscard: (String) -> Unit = {},
-    onAddImages: (List<android.net.Uri>) -> Unit = {},
+    /** Open the photo picker / the camera. The launchers live in MainActivity so their answer is never lost. */
+    onPickPhotos: () -> Unit = {},
+    onTakePhoto: () -> Unit = {},
     onRemoveImage: (String) -> Unit = {},
+    /** The picture problem line above the box has been shown long enough. */
+    onAttachErrorSeen: () -> Unit = {},
     onDraftTaken: () -> Unit = {},
     /** Cloud | Local for this chat. */
     onLocal: (Boolean) -> Unit = {},
@@ -108,18 +115,9 @@ fun ChatScreen(
     LaunchedEffect(state.chatDraft) {
         state.chatDraft?.let { draft -> input = if (input.isBlank()) draft else "$input\n$draft"; onDraftTaken() }
     }
-    val context = androidx.compose.ui.platform.LocalContext.current
     var attachMenu by remember { mutableStateOf(false) }
-    var cameraUri by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    val room = (app.sidecarmonitor.data.Attachments.MAX_COUNT - state.pendingImages.size).coerceAtLeast(1)
-    val pickPhotos = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(app.sidecarmonitor.data.Attachments.MAX_COUNT)) { uris ->
-        if (uris.isNotEmpty()) onAddImages(uris.take(room))
-    }
-    val takePhoto = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.TakePicture()) { ok ->
-        val uri = cameraUri
-        if (ok && uri != null) onAddImages(listOf(android.net.Uri.parse(uri)))
-    }
+    // A picture that couldn't be added: shown above the box for a few seconds.
+    LaunchedEffect(state.attachError) { if (state.attachError != null) { kotlinx.coroutines.delay(8_000); onAttachErrorSeen() } }
     val listState = rememberLazyListState()
     val busy = state.assistant == AssistantState.Thinking || state.assistant == AssistantState.Speaking || state.assistant == AssistantState.Connecting
     val waiting = busy && (state.lines.lastOrNull()?.fromUser != false) // thinking, nothing streamed yet
@@ -146,6 +144,7 @@ fun ChatScreen(
             IconButton(onClick = onNewChat, Modifier.size(56.dp), enabled = state.lines.isNotEmpty()) {
                 Icon(Icons.Filled.Add, "New chat", Modifier.size(28.dp))
             }
+            TileSwitcherButton() // a tile closes the chat and goes there
         }
         ModelToggle(state.chatLocal, state.localModel, onLocal, Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 6.dp))
 
@@ -194,8 +193,10 @@ fun ChatScreen(
                             }
                         }
                     }
-                    line.error -> Text("\u26A0 ${line.text}", Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xFF3A1D22))
-                        .padding(horizontal = 12.dp, vertical = 8.dp), fontSize = 14.sp, color = Color(0xFFFF9AA2))
+                    line.error -> CopyOnLongPress(line.text) {
+                        Text("\u26A0 ${line.text}", Modifier.clip(RoundedCornerShape(12.dp)).background(Color(0xFF3A1D22))
+                            .padding(horizontal = 12.dp, vertical = 8.dp), fontSize = 14.sp, color = Color(0xFFFF9AA2))
+                    }
                     else -> AgentMessage(line)
                 }
             }
@@ -204,6 +205,16 @@ fun ChatScreen(
         }
 
         // Composer, or the voice panel
+        if (!state.voiceMode && state.attaching > 0)
+            Text(if (state.attaching == 1) "Adding the picture…" else "Adding ${state.attaching} pictures…",
+                Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp), fontSize = 13.sp, color = SideCarColors.Muted)
+        state.attachError?.let { err ->
+            Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF3A1D22))
+                .clickable { onAttachErrorSeen() }.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("⚠ $err", Modifier.weight(1f), fontSize = 14.sp, color = Color(0xFFFF9AA2))
+                Text("✕", fontSize = 16.sp, color = Color(0xFFFF9AA2), modifier = Modifier.padding(start = 8.dp))
+            }
+        }
         if (!state.voiceMode && state.pendingImages.isNotEmpty())
             androidx.compose.foundation.lazy.LazyRow(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -219,21 +230,11 @@ fun ChatScreen(
                     androidx.compose.material3.DropdownMenuItem(
                         text = { Text("Take a photo", fontSize = 17.sp) }, modifier = Modifier.heightIn(min = 56.dp),
                         leadingIcon = { Icon(Icons.Filled.PhotoCamera, null) },
-                        onClick = {
-                            attachMenu = false
-                            val file = app.sidecarmonitor.data.Attachments.cameraFile(context)
-                            val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file)
-                            cameraUri = uri.toString()
-                            runCatching { takePhoto.launch(uri) }
-                        })
+                        onClick = { attachMenu = false; onTakePhoto() })
                     androidx.compose.material3.DropdownMenuItem(
                         text = { Text("Choose from gallery", fontSize = 17.sp) }, modifier = Modifier.heightIn(min = 56.dp),
                         leadingIcon = { Icon(Icons.Filled.PhotoLibrary, null) },
-                        onClick = {
-                            attachMenu = false
-                            pickPhotos.launch(androidx.activity.result.PickVisualMediaRequest(
-                                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        })
+                        onClick = { attachMenu = false; onPickPhotos() })
                 }
             }
             TextField(
@@ -264,9 +265,44 @@ private fun RoundButton(icon: androidx.compose.ui.graphics.vector.ImageVector, l
 @Composable
 private fun UserMessage(text: String) {
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-        Text(text, Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp)).background(UserBubble)
-            .padding(horizontal = 14.dp, vertical = 10.dp), fontSize = 16.sp, color = Color.White)
+        CopyOnLongPress(text) {
+            Text(text, Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp)).background(UserBubble)
+                .padding(horizontal = 14.dp, vertical = 10.dp), fontSize = 16.sp, color = Color.White)
+        }
     }
+}
+
+/** Long-press a message for Copy (the plain text, without markdown). Links inside still open with a tap. */
+@Composable
+private fun CopyOnLongPress(text: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    Box(modifier.pointerInput(text) {
+        detectTapGestures(onLongPress = { haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); menu = true })
+    }) {
+        content()
+        androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            androidx.compose.material3.DropdownMenuItem(text = { Text("Copy", fontSize = 17.sp) }, modifier = Modifier.heightIn(min = 56.dp),
+                leadingIcon = { Icon(Icons.Filled.ContentCopy, null) },
+                onClick = { menu = false; copyToClipboard(context, text) })
+        }
+    }
+}
+
+private fun copyToClipboard(context: android.content.Context, text: String) {
+    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java) ?: return
+    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("SideCar", text))
+    // Android 13+ shows its own "Copied" confirmation.
+    if (android.os.Build.VERSION.SDK_INT < 33) android.widget.Toast.makeText(context, "Copied", android.widget.Toast.LENGTH_SHORT).show()
+}
+
+/** A reply as plain text for the clipboard: no **bold**, `code` marks or # headings; [label](url) becomes "label (url)". */
+internal fun plainText(markdown: String): String = markdown.trim().lines().joinToString("\n") { raw ->
+    raw.replace(Regex("^\\s*#+\\s*"), "")
+        .replace(Regex("\\*\\*(.+?)\\*\\*"), "$1")
+        .replace(Regex("`([^`]+)`"), "$1")
+        .replace(Regex("\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)"), "$1 ($2)")
 }
 
 @Composable
@@ -279,7 +315,7 @@ private fun AgentMessage(line: ChatLine) {
                 Text(tool, fontSize = 12.sp, color = SideCarColors.Muted)
             }
         }
-        if (line.text.isNotBlank()) Markdown(line.text)
+        if (line.text.isNotBlank()) CopyOnLongPress(plainText(line.text)) { Markdown(line.text) }
         if (line.local && (line.text.isNotBlank() || line.tools.isNotEmpty())) LocalBadge()
     }
 }
