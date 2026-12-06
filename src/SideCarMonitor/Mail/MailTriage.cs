@@ -58,7 +58,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         public bool Extended { get; set; }
         /// <summary>Sorted by the catch-up (its digests are per day of mail).</summary>
         public bool CatchUp { get; set; }
-        /// <summary>The digest (one per run) this message is in.</summary>
+        /// <summary>The digest this message is in (runs add to the latest open digest up to ~50 messages).</summary>
         public string Digest { get; set; } = "";
         public DateTimeOffset At { get; set; }
     }
@@ -78,6 +78,8 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         public string Title { get; set; } = "";
         /// <summary>Message ids in the order the digest numbers them (M1 = first).</summary>
         public List<string> Order { get; set; } = [];
+        /// <summary>Someone started listening (kiosk Play, or the phone/desk fetched the audio): new mail starts a new digest.</summary>
+        public bool Played { get; set; }
     }
 
     public sealed class State
@@ -98,7 +100,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         public int CatchUpBatches { get; set; }
         public int CatchUpCount { get; set; }
 
-        /// <summary>One digest per run: the spoken rundown of that run's mail, played and archived as a set.</summary>
+        /// <summary>Spoken rundowns of about 50 sorted messages each (runs fill the latest open one), played and archived as a set.</summary>
         public List<Digest> Digests { get; set; } = [];
     }
 
@@ -114,7 +116,8 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
 
     public bool IsDue(DateTime now) => Data.LastRun is not { } last || now - last.LocalDateTime >= TimeSpan.FromHours(1);
 
-    public const int CatchUpBatch = 100;
+    /// <summary>Messages per catch-up batch (one digest each).</summary>
+    public const int CatchUpBatch = 50;
     private const string Select = "&$select=id,subject,from,toRecipients,ccRecipients,receivedDateTime,flag,bodyPreview,body,webLink,internetMessageHeaders";
     private volatile bool _stopCatchUp;
 
@@ -147,7 +150,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         finally { Busy = false; CatchingUp = false; Progress = ""; _gate.Release(); Changed?.Invoke(); }
     }
 
-    /// <summary>New mail since the last pass: sort, summarize, one digest.</summary>
+    /// <summary>New mail since the last pass: sort, summarize, add to the latest open digest (or new ones past ~50 messages).</summary>
     private async Task NewMailPassAsync(CancellationToken ct)
     {
         // Since the last run (a little overlap), or the last 24 hours the first time. Catch-up covers everything before.
@@ -175,8 +178,8 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         var toSummarize = Data.Items.Where(i => !i.CatchUp && i.Summary.Length == 0 && _bodies.ContainsKey(i.Id) && i.Outcome != "Inbox").ToList();
         if (toSummarize.Count > 0) Report($"Summarizing {toSummarize.Count} messages\u2026");
         await SummarizeAsync(toSummarize);
-        var forDigest = Data.Items.Where(i => !i.CatchUp && i.Digest.Length == 0 && i.Outcome != "Inbox").ToList();
-        var digest = forDigest.Count > 0 ? MakeDigest(forDigest, "") : null;
+        var forDigest = Data.Items.Where(i => !i.CatchUp && i.Digest.Length == 0 && i.Outcome != "Inbox").OrderBy(i => i.Received).ToList();
+        var digests = AddToDigests(forDigest);
         Data.Items.RemoveAll(i => i.At < DateTimeOffset.Now.AddDays(-14));
         Data.Digests.RemoveAll(d => d.At < DateTimeOffset.Now.AddDays(-14));
         Data.LastRun = DateTimeOffset.Now;
@@ -184,11 +187,35 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         Save();
         SystemEvents.Report(Data.Trial ? "Mail triage (trial)" : "Mail triage", Data.LastResult);
         Changed?.Invoke();
-        if (digest is not null) await WriteDigestAsync(digest);
+        foreach (var d in digests) await WriteDigestAsync(d);
     }
 
     /// <summary>
-    /// Catch-up: every unread Inbox message from before the regular runs began, oldest first, up to 100 per batch with one
+    /// Packs a run's sorted messages (oldest first) into digests: they join the latest open regular digest while it stays
+    /// at about 50 (at most 60, see MailDigestRules) as long as nobody has started listening to it; the rest start new
+    /// digests. Returns the digests to (re)write: a joined digest's text and audio are rewritten over all its messages,
+    /// so the [M3 M7] line tags stay consistent.
+    /// </summary>
+    private List<Digest> AddToDigests(List<Item> items)
+    {
+        if (items.Count == 0) return [];
+        var latest = Data.Digests.Where(d => !d.Archived && d.Title.Length == 0).OrderByDescending(d => d.At).FirstOrDefault();
+        var open = latest is { Played: false } && latest.Status != "writing" && PlaybackMemory.Get($"mail:{latest.Id}") is null ? latest : null;
+        var (toOpen, sizes) = SideCarTasks.MailDigestRules.Plan(open is null ? null : Data.Items.Count(i => i.Digest == open.Id), items.Count);
+        var result = new List<Digest>();
+        if (open is not null && toOpen > 0)
+        {
+            foreach (var i in items.Take(toOpen)) { i.Digest = open.Id; open.ItemIds.Add(i.Id); }
+            open.Sorted += toOpen; open.At = DateTimeOffset.Now; open.Status = "writing";
+            result.Add(open);
+        }
+        var next = toOpen;
+        foreach (var size in sizes) { result.Add(MakeDigest(items.GetRange(next, size), "")); next += size; }
+        return result;
+    }
+
+    /// <summary>
+    /// Catch-up: every unread Inbox message from before the regular runs began, oldest first, up to 50 per batch with one
     /// digest per batch, until none are left or Stop. New mail is still checked every hour in between.
     /// </summary>
     private async Task CatchUpAsync(CancellationToken ct)
@@ -229,7 +256,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
             var toSummarize = caught.Where(i => i.Summary.Length == 0 && _bodies.ContainsKey(i.Id) && i.Outcome != "Inbox").ToList();
             if (toSummarize.Count > 0) Report($"Catch-up: summarizing {toSummarize.Count} messages\u2026 ({Data.CatchUpCount} of ~{Data.CatchUpTotal})");
             await SummarizeAsync(toSummarize);
-            // One digest per batch (up to 100 messages).
+            // One digest per batch (up to 50 messages).
             var moved = caught.Where(i => i.Outcome != "Inbox" && i.Digest.Length == 0).ToList();
             if (moved.Count > 0)
             {
@@ -246,9 +273,11 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
 
     private Digest MakeDigest(List<Item> items, string title)
     {
+        var id = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
+        for (var n = 2; Data.Digests.Any(d => d.Id == id); n++) id = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + $"-{n}"; // several in one run
         var g = new Digest
         {
-            Id = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"), At = DateTimeOffset.Now, Title = title, ItemIds = items.Select(i => i.Id).ToList(),
+            Id = id, At = DateTimeOffset.Now, Title = title, ItemIds = items.Select(i => i.Id).ToList(),
             Status = "writing", Sorted = items.Count,
         };
         foreach (var i in items) i.Digest = g.Id;
@@ -452,7 +481,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         return null;
     }
 
-    // ---- Digests: one spoken rundown per run, played and archived as a set ----
+    // ---- Digests: spoken rundowns of ~50 messages (runs fill the latest open one), played and archived as a set ----
 
     private static readonly string AudioFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarMonitor");
 
@@ -463,6 +492,13 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
     public List<Digest> OpenDigests() => Data.Digests.Where(d => !d.Archived).OrderByDescending(d => d.At).ToList();
 
     public List<Item> ItemsOf(Digest d) => Data.Items.Where(i => i.Digest == d.Id).OrderByDescending(i => i.Received).ToList();
+
+    /// <summary>Someone started listening: later mail goes into a new digest instead of rewriting this one.</summary>
+    public void MarkPlayed(string id)
+    {
+        if (Data.Digests.FirstOrDefault(d => d.Id == id) is not { Played: false } d) return;
+        d.Played = true; Save();
+    }
 
     public void Archive(string id, bool archived = true)
     {
@@ -507,7 +543,8 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
             Report(d.Title.Length > 0 ? $"Writing the {d.Title} digest\u2026" : "Writing the digest\u2026");
             var order = Folders.ToList();
             var items = ItemsOf(d).Where(i => i.Outcome != "Inbox").OrderBy(i => order.IndexOf(i.Outcome)).ToList();
-            d.Order = items.Select(i => i.Id).ToList();
+            // Set with the new text only: if writing fails, the old text keeps the numbering it was written with.
+            var newOrder = items.Select(i => i.Id).ToList();
             string Line(Item i, int n) => $"M{n} [{i.Outcome}] From {i.From}: {i.Subject}\n  {(i.Summary.Length > 0 ? i.Summary : "(no summary)")}";
             var prompt =
                 "Write the mail digest for one batch of an executive's email, from the summaries below. It's read on screen and " +
@@ -530,6 +567,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
             var text = (await agent.AskAsync(prompt, "mail-", TimeSpan.FromMinutes(4))).Trim();
             var blocks = text.Replace("\r", "").Split("\n\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
             d.Text = string.Join("\n\n", blocks);
+            d.Order = newOrder;
             Save(); Changed?.Invoke();
             if (Voice is not null)
             {

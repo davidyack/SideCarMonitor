@@ -96,7 +96,7 @@ public sealed partial class MailPage : UserControl
         var d = _mail.Data;
         _subtitle.Text = (d.Trial ? "TRIAL: nothing is moved yet · " : "") +
                          (_mail.Busy ? (_mail.Progress.Length > 0 ? _mail.Progress : "Sorting new mail\u2026") : d.LastRun is { } at ? $"Checked {at:h:mm tt} · {d.LastResult}" : "Not run yet") +
-                         " · CTC, hourly · one digest per run · " + _mail.CatchUpStatus;
+                         " · CTC, hourly · digests of about 50 · " + _mail.CatchUpStatus;
         if (_note.Length > 0)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -318,6 +318,7 @@ public sealed partial class MailPage : UserControl
     {
         if (_mail is null || !_mail.AudioReady(g)) return;
         StopPlayer();
+        _mail.MarkPlayed(g.Id);
         var key = $"mail:{g.Id}";
         _player = new Windows.Media.Playback.MediaPlayer { Source = Windows.Media.Core.MediaSource.CreateFromUri(new Uri(_mail.AudioPath(g))) };
         _player.MediaEnded += (_, _) => DispatcherQueue.TryEnqueue(() => { StopPlayer(); Render(); });

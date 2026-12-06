@@ -46,7 +46,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /**
- * Mail: one digest per hourly triage run (CTC → "#  SideCar"). Each digest reads as text, plays as audio, and is archived
+ * Mail: digests of about 50 sorted messages from the hourly triage runs (CTC → "#  SideCar"). Each digest reads as text, plays as audio, and is archived
  * as a whole set. Tap a line to open its message (a merged line lists its messages).
  */
 @Composable

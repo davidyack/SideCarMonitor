@@ -96,7 +96,7 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
     val weather = state.status?.weather
     val cams = state.status?.cameras.orEmpty()
     val activity = state.status?.activity.orEmpty()
-    val activeNow = activity.firstOrNull { it.active }
+    val activeNow = activity.firstOrNull { it.active && it.worth }
     // Next meeting (both calendars) for the clock tile: amber from 15 minutes before.
     var meetings by remember { mutableStateOf<List<app.sidecarmonitor.data.MeetingInfo>>(emptyList()) }
     LaunchedEffect(state.connected) {
@@ -168,8 +168,8 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
         Tile(if (activeNow != null) SideCarColors.Alert else SideCarColors.Crimson, m,
             onClick = { onOpen(Screen.Activity) }, icon = Icons.Filled.Notifications,
             // Cleared items stay in History but don't count here.
-            value = activity.count { !it.cleared }.toString(),
-            detail = activeNow?.let { "${it.kind} at ${it.camera}" } ?: activity.firstOrNull { !it.cleared }?.let { "Last: ${it.kind}" } ?: "Nothing new",
+            value = activity.count { !it.cleared && it.worth }.toString(),
+            detail = activeNow?.let { "${it.kind} at ${it.camera}" } ?: activity.firstOrNull { !it.cleared && it.worth }?.let { "Last: ${it.kind}" } ?: "Nothing new",
             label = "Activity")
     }
     val xTile: @Composable (Modifier) -> Unit = { m ->
@@ -365,9 +365,15 @@ private fun ActivityList(state: UiState, eventSnapshot: suspend (String, Int) ->
     Column(Modifier.fillMaxSize()) {
         PageHeader("Activity", onBack)
         val all = state.status?.activity.orEmpty()
-        val items = (if (history) all else all.filter { !it.cleared }).filter {
+        // By default only what's worth a look (the kiosk decides: "worth"); routine events behind Show all, remembered on this phone.
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val prefs = remember { context.getSharedPreferences("activity", android.content.Context.MODE_PRIVATE) }
+        var showAll by remember { mutableStateOf(prefs.getBoolean("showAll", false)) }
+        val filtered = (if (history) all else all.filter { !it.cleared }).filter {
             when (filter) { "camera" -> it.source == "camera"; "door" -> it.source == "door"; "house" -> it.source in listOf("house", "sidecar"); "weather" -> it.source == "weather"; "system" -> it.source in listOf("system", "sidecar"); else -> true }
         }
+        val routine = filtered.count { !it.worth }
+        val items = if (showAll) filtered else filtered.filter { it.worth }
         Row(Modifier.padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("all" to "All", "camera" to "Cameras", "door" to "Doors", "house" to "House", "weather" to "Weather", "system" to "System").forEach { (k, label) ->
                 Text(label, Modifier.background(if (filter == k) SideCarColors.Cobalt else SideCarColors.Panel).clickable { setFilter(k) }
@@ -379,10 +385,15 @@ private fun ActivityList(state: UiState, eventSnapshot: suspend (String, Int) ->
                 .padding(horizontal = 16.dp, vertical = 10.dp), fontSize = 15.sp)
             Text(if (history) "History: on" else "History", Modifier.background(if (history) SideCarColors.Amber else SideCarColors.Panel)
                 .clickable { setHistory(!history) }.padding(horizontal = 16.dp, vertical = 10.dp), fontSize = 15.sp)
+            if (routine > 0 || showAll) Text(if (showAll) "Hide routine ($routine)" else "Show all ($routine)",
+                Modifier.background(if (showAll) SideCarColors.Amber else SideCarColors.Panel)
+                    .clickable { showAll = !showAll; prefs.edit().putBoolean("showAll", showAll).apply() }
+                    .padding(horizontal = 16.dp, vertical = 10.dp), fontSize = 15.sp)
             val hidden = all.count { it.cleared }
             if (hidden > 0) Text("$hidden cleared", Modifier.padding(top = 10.dp), color = SideCarColors.Muted, fontSize = 13.sp)
         }
-        if (items.isEmpty()) Text(if (all.isEmpty()) "No activity yet" else "All clear", Modifier.padding(16.dp), color = SideCarColors.Muted)
+        if (items.isEmpty()) Text(if (all.isEmpty()) "No activity yet" else if (routine > 0 && !showAll) "Nothing worth a look" else "All clear",
+            Modifier.padding(16.dp), color = SideCarColors.Muted)
         LazyColumn(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items(items, key = { it.id.ifBlank { it.start + it.camera } }) { a ->
                 Row(Modifier.fillMaxWidth().background(if (a.active || a.alert) SideCarColors.Crimson else if (a.id == selectedId) SideCarColors.PanelBorder else SideCarColors.Panel)

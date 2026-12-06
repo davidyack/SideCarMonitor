@@ -86,6 +86,7 @@ public sealed partial class MainWindow : Window
 
         SystemEvents.Reported += OnSystemEvent;
         TrackTouches();
+        MotionEvent.WatchesFor = i => i >= 0 && i < _cameraConfigs.Count ? _cameraConfigs[i].Watches : null;
         LoadSavedEvents();
         ActivityView.Initialize(_events);
         ActivityView.HomeRequested += ShowHome;
@@ -1946,12 +1947,14 @@ public sealed partial class MainWindow : Window
         CamerasTileValue.Text = _tiles.Count == 0 ? "Set up" : $"{live}/{_tiles.Count}";
         CamerasTileDetail.Text = _tiles.Count == 0 ? "" : "live";
 
-        var today = _events.Count(e => e.Start.Date == DateTime.Today && !e.Cleared);
-        var active = _events.FirstOrDefault(e => e.IsActive);
+        // Counts what Activity shows by default (worth a look); routine events don't light the tile.
+        var today = _events.Count(e => e.Start.Date == DateTime.Today && !e.Cleared && e.Worth);
+        var active = _events.FirstOrDefault(e => e.IsActive && e.Worth);
+        var last = _events.FirstOrDefault(e => !e.Cleared && e.Worth);
         ActivityTileValue.Text = today.ToString();
         ActivityTileDetail.Text = active is not null ? $"{active.Label} at {active.CameraName}"
-                                : _events.Count > 0 ? $"Last: {_events[0].Label}, {_events[0].TimeText}"
-                                : "Nothing today";
+                                : last is not null ? $"Last: {last.Label}, {last.TimeText}"
+                                : "Nothing worth a look";
         ActivityTile.Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources[
             active is not null ? "AlertBrush" : "TileCrimson"];
     }
@@ -2086,11 +2089,12 @@ public sealed partial class MainWindow : Window
         weather = _tempest is null ? null : LocalWeatherForAgent(),
         weatherSummary = $"{WeatherTileValue.Text} {WeatherTileDetail.Text}".Trim(),
         cameras = _cameraConfigs.Select((c, i) => new { index = i, name = c.Name, live = i < _tiles.Count && _tiles[i].IsPlaying, battery = c.StreamOnMotionOnly }),
-        activity = _events.Take(80).Select(e => new
+        // The newest 80, plus older events worth a look (so routine ones can't push them out); worth = shown by default.
+        activity = _events.Where((e, i) => i < 80 || e.Worth).Take(160).Select(e => new
         {
             id = e.Id, camera = e.CameraName, kind = e.Label, start = e.Start, active = e.IsActive, duration = e.DurationText,
             ai = e.VerdictText, attention = e.Verdict?.AttentionLabel ?? (e.Alert ? (e.Source == "weather" ? "Weather alert" : "Look now") : ""),
-            alert = e.Alert, source = e.Source, cleared = e.Cleared, detail = e.Detail,
+            alert = e.Alert, worth = e.Worth, source = e.Source, cleared = e.Cleared, detail = e.Detail,
             snapshots = e.Snapshots.ToArray(),
         }),
     };

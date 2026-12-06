@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <UserControl
     x:Class="SideCarMonitor.Controls.ActivityPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -52,6 +52,14 @@
             <!-- Feed -->
             <Border Background="{StaticResource PanelBackground}" CornerRadius="{StaticResource Corner}">
                 <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <!-- Routine events (expected motion, daytime doors you used, recoveries) hide behind this. -->
+                    <Button x:Name="ShowAllButton" Grid.Row="1" Click="ShowAll_Click" HorizontalAlignment="Stretch" Margin="{StaticResource PanelPadding}"
+                            FontSize="{StaticResource FontBody}" Height="{StaticResource TouchTarget}" Padding="{StaticResource PanelPadding}"
+                            CornerRadius="{StaticResource SmallCorner}" Visibility="Collapsed" />
                     <ListView x:Name="FeedList" SelectionMode="Single" IsItemClickEnabled="True" ItemClick="FeedList_ItemClick">
                         <ListView.ItemContainerStyle>
                             <Style TargetType="ListViewItem">
