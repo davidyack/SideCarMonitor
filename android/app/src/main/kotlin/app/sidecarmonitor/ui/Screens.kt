@@ -332,7 +332,10 @@ fun Tile(
             .background(color)
             .then(if (backdrop != null) Modifier.clipToBounds().paint(
                 androidx.compose.ui.graphics.painter.BitmapPainter(backdrop), sizeToIntrinsics = false,
-                contentScale = ContentScale.Crop, alpha = 0.3f) else Modifier)
+                contentScale = ContentScale.Crop) else Modifier)
+            // The picture shows at full strength; a dark gradient keeps the text at the top and bottom readable.
+            .then(if (backdrop != null) Modifier.background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                0f to Color.Black.copy(alpha = 0.45f), 0.35f to Color.Transparent, 0.55f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.75f))) else Modifier)
             .then(if (accent != null) Modifier.border(3.dp, accent) else Modifier)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(14.dp),
@@ -348,7 +351,9 @@ fun Tile(
         val valueSize = when { large -> if (wide) 60.sp else 48.sp; roomy -> if (wide) 48.sp else 36.sp; wide -> 40.sp; else -> 28.sp }
         val detailLines = when (size) { TileSize.Large, TileSize.Tall -> 4; TileSize.Wide -> 2; else -> if (wide) 2 else 1 }
         if (icon != null) Icon(icon, null, Modifier.size(iconSize).align(Alignment.TopStart), tint = Color.White)
-        if (value.isNotEmpty()) Text(value, Modifier.align(Alignment.TopEnd), fontSize = valueSize, color = Color.White, maxLines = 1)
+        // Longer values (e.g. "▼1.1%") shrink so they don't run under the icon on small tiles.
+        val fitted = if (value.length > 3 && !roomy) valueSize * (3.6f / value.length).coerceIn(0.55f, 1f) else valueSize
+        if (value.isNotEmpty()) Text(value, Modifier.align(Alignment.TopEnd), fontSize = fitted, color = Color.White, maxLines = 1, softWrap = false)
         Column(Modifier.align(Alignment.BottomStart)) {
             if (detail.isNotEmpty()) Text(detail, fontSize = if (large) (if (wide) 18.sp else 16.sp) else if (wide) 15.sp else 13.sp,
                 color = Color.White.copy(alpha = 0.85f), maxLines = detailLines, overflow = TextOverflow.Ellipsis)

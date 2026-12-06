@@ -327,13 +327,24 @@
                 </Grid>
             </Button>
 
-            <!-- Cameras (live); the latest camera event while it's under 10 minutes old (faint picture, amber edge if worth a look) -->
+            <!-- Cameras (live); the latest camera event while it's under 10 minutes old (its picture, amber edge if worth a look) -->
             <Button Grid.Column="2" Style="{StaticResource MetroTile}"
                     Background="{StaticResource TileCobalt}" Padding="{StaticResource TilePadding}"
                     Click="CamerasTile_Click" AutomationProperties.Name="Cameras">
                 <Grid>
                     <Grid x:Name="CamerasTileBackdrop" Visibility="Collapsed" IsHitTestVisible="False">
-                        <Image x:Name="CamerasTileImage" Stretch="UniformToFill" Opacity="0.3" />
+                        <Image x:Name="CamerasTileImage" Stretch="UniformToFill" />
+                        <!-- Full-strength picture; a dark gradient keeps the tile text readable -->
+                        <Rectangle>
+                            <Rectangle.Fill>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                    <GradientStop Color="#73000000" Offset="0" />
+                                    <GradientStop Color="#00000000" Offset="0.35" />
+                                    <GradientStop Color="#00000000" Offset="0.55" />
+                                    <GradientStop Color="#BF000000" Offset="1" />
+                                </LinearGradientBrush>
+                            </Rectangle.Fill>
+                        </Rectangle>
                         <Border x:Name="CamerasTileAccent" BorderBrush="{StaticResource TileAmber}" Visibility="Collapsed" />
                     </Grid>
                     <FontIcon Glyph="&#xE714;" FontSize="{StaticResource FontTileIcon}"
