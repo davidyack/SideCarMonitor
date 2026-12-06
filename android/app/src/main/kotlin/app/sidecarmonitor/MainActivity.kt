@@ -79,7 +79,20 @@ class MainActivity : ComponentActivity() {
                     if (page != Screen.Home) { recentScreens.remove(page); recentScreens.add(0, page); if (recentScreens.size > 8) recentScreens.removeAt(recentScreens.lastIndex) }
                 }
 
-                val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                // Chat pictures. The launchers live here, not in the chat, so the answer still arrives when the chat was
+                // closed, moved (docked/full screen) or the app was recreated while the picker or camera was open.
+                var cameraUri by rememberSaveable { mutableStateOf<String?>(null) }
+                var switcherFromChat by rememberSaveable { mutableStateOf(false) }
+                val pickPhotos = rememberLauncherForActivityResult(
+                    ActivityResultContracts.PickMultipleVisualMedia(app.sidecarmonitor.data.Attachments.MAX_COUNT)) { uris ->
+                    vm.addImages(uris)
+                }
+                val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+                    val uri = cameraUri
+                    if (ok && uri != null) vm.addImages(listOf(android.net.Uri.parse(uri)))
+                    cameraUri = null
+                }
+                val micPermission =rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
                     if (granted) vm.openAssistant(startListening = true) else vm.openAssistant(startListening = false)
 
                 }
@@ -130,7 +143,7 @@ class MainActivity : ComponentActivity() {
                                 onOpen = vm::openTask, onWeek = vm::shiftWeek,
                                 needsMe = state.tasks?.views?.needsMe?.size ?: 0,
                                 onList = { tab -> tasksTab = tab; screen = Screen.Tasks },
-                                onAdd = { title -> vm.addTask(title, true); vm.loadWeek() }, detail = detail) { screen = Screen.Home }
+                                onAdd = { title -> vm.addTask(title, true) }, detail = detail) { screen = Screen.Home }
                         }
                         val closeTask = { vm.closeTask(); if (screen == Screen.Week) vm.loadWeek() }
                         when (screen) {
@@ -173,9 +186,11 @@ class MainActivity : ComponentActivity() {
                         if (!state.assistantOpen && screen != Screen.Car && screen != Screen.LinkedIn && screen != Screen.X && !app.sidecarmonitor.ui.watchingCameraLive) MicFab({ vm.openAssistant(startListening = false) }, Modifier.align(Alignment.BottomEnd).padding(20.dp))
                     }
                     }
-                    if (switcherOpen) app.sidecarmonitor.ui.TileSwitcherSheet(screen, recentScreens, onDismiss = { switcherOpen = false }) { to ->
+                    if (switcherOpen) app.sidecarmonitor.ui.TileSwitcherSheet(screen, recentScreens, onDismiss = { switcherOpen = false; switcherFromChat = false }) { to ->
                         // Same as the home tile: To-do opens this week's plan. A to-do left open isn't carried along.
+                        // Opened from the chat: the chat closes (docked or full screen) and the page shows.
                         switcherOpen = false
+                        if (switcherFromChat) { switcherFromChat = false; vm.closeAssistant() }
                         if (app.sidecarmonitor.ui.switcherPage(to) != app.sidecarmonitor.ui.switcherPage(screen)) {
                             if (state.openTask != null) vm.closeTask()
                             if (to == Screen.Week) vm.loadWeek(0)
@@ -183,16 +198,29 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     if (state.assistantOpen) {
-                        val chat = @Composable {
+                        // One place in the tree for both layouts, so the chat keeps its state when it docks or undocks.
+                        val chatBox = if (chatDocked) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(460.dp).background(SideCarColors.Panel).safeDrawingPadding()
+                            else Modifier.fillMaxSize()
+                        Box(chatBox) {
+                            androidx.compose.runtime.CompositionLocalProvider(app.sidecarmonitor.ui.LocalTileSwitcher provides { switcherFromChat = true; switcherOpen = true }) {
                             app.sidecarmonitor.ui.ChatScreen(state, onSend = vm::sendText,
                                 onVoice = { on -> if (on) talk() else vm.setVoiceMode(false) },
                                 onStop = { vm.stopTurn() }, onNewChat = vm::newChat, onClose = vm::closeAssistant,
                                 onApprove = vm::approveOutbox, onDiscard = vm::discardOutbox,
-                                onAddImages = vm::addImages, onRemoveImage = vm::removePendingImage, onDraftTaken = vm::consumeChatDraft,
+                                onPickPhotos = {
+                                    runCatching { pickPhotos.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                                        .onFailure { android.util.Log.w("SideCarAttach", "Couldn't open the photo picker", it) }
+                                },
+                                onTakePhoto = {
+                                    val file = app.sidecarmonitor.data.Attachments.cameraFile(this@MainActivity)
+                                    val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity, packageName + ".files", file)
+                                    cameraUri = uri.toString()
+                                    runCatching { takePhoto.launch(uri) }.onFailure { android.util.Log.w("SideCarAttach", "Couldn't open the camera", it) }
+                                },
+                                onRemoveImage = vm::removePendingImage, onAttachErrorSeen = vm::clearAttachError, onDraftTaken = vm::consumeChatDraft,
                                 onLocal = vm::setChatLocal, loadChats = vm::chats, openChat = vm::openSavedChat, deleteChat = vm::deleteSavedChat)
+                            }
                         }
-                        if (chatDocked) Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(460.dp).background(SideCarColors.Panel).safeDrawingPadding()) { chat() }
-                        else chat()
                     }
                 }
               }

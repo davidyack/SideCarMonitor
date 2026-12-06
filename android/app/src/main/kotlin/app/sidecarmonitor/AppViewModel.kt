@@ -70,6 +70,9 @@ data class UiState(
     val lines: List<ChatLine> = emptyList(),
     /** Pictures waiting above the chat's message box (sent with the next message). */
     val pendingImages: List<String> = emptyList(),
+    /** Pictures being downscaled for the chat right now, and why the last one couldn't be added (shown above the box). */
+    val attaching: Int = 0,
+    val attachError: String? = null,
     /** Text to put in the chat's message box (from the share sheet's Ask SideCar); the chat takes it once. */
     val chatDraft: String? = null,
     /** The saved chat on the kiosk that messages go to (New chat makes a new one; History opens an old one). */
@@ -112,6 +115,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
+    /** Activity items cleared from this phone (by id, or camera + start for old items without one). */
+    private val locallyCleared = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     init {
         Outbox.init(app)
@@ -212,12 +217,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         try {
             if (!_state.value.connected && !c.connect()) {
                 // Out of reach: still show the last saved status and to-dos instead of blanks.
-                val s = runCatching { c.status() }.getOrNull()
+                val s = runCatching { c.status() }.getOrNull()?.let(::withLocalClears)
                 val tasks = runCatching { c.tasks() }.getOrNull()
                 _state.update { it.copy(connected = false, lastError = "Can't reach the kiosk", status = s ?: it.status, tasks = tasks ?: it.tasks) }
                 return
             }
-            val s = c.status()
+            val s = withLocalClears(c.status())
             val tasks = runCatching { c.tasks() }.getOrNull()
             val open = _state.value.openTask?.let { o -> runCatching { c.task(o.row.id) }.getOrNull() }
             _state.update {
@@ -234,7 +239,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun snapshot(index: Int): ByteArray? = runCatching { client?.snapshot(index) }.getOrNull()
 
     /** Clears the Activity feed on the kiosk (History keeps everything), then refreshes. */
-    fun clearActivity() { viewModelScope.launch { client?.clearActivity(); refreshOnce() } }
+    fun clearActivity() {
+        // Hidden at once; a refresh that lands before the kiosk has applied the clear can't bring them back.
+        val now = _state.value.status?.activity.orEmpty()
+        locallyCleared += now.map(::activityKey)
+        _state.update { s -> s.copy(status = s.status?.let(::withLocalClears)) }
+        viewModelScope.launch { client?.clearActivity(); refreshOnce() }
+    }
+
+    private fun activityKey(a: app.sidecarmonitor.data.ActivityItem) = a.id.ifBlank { a.camera + "|" + a.start }
+    private fun withLocalClears(s: KioskStatus): KioskStatus =
+        if (locallyCleared.isEmpty()) s
+        else s.copy(activity = s.activity.map { if (!it.cleared && activityKey(it) in locallyCleared) it.copy(cleared = true) else it })
 
     /** The paired kiosk connection, for screens that call it directly (X, calendar, briefs). */
     val kiosk: app.sidecarmonitor.data.SideCarClient? get() = client
@@ -282,6 +298,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- To-do list -------------------------------------------------------------------------
 
     fun openTask(id: String) {
+        if (id.startsWith("pending-")) { _state.update { it.copy(taskMessage = "Still saving that to-do. Try again in a moment.") }; return }
         viewModelScope.launch {
             val c = client ?: return@launch
             try { _state.update { it.copy(openTask = c.task(id), taskMessage = null) } }
@@ -378,13 +395,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { client?.taskBriefDismiss() }
     }
 
+    /**
+     * Adds a to-do. It shows at once (in today's day of the weekly plan, and in Today when dated today), then the
+     * plan and lists are reloaded once the kiosk has it, so it never waits for a revisit. Offline it stays shown
+     * and goes with the outbox.
+     */
     fun addTask(title: String, pinToday: Boolean) {
         if (title.isBlank()) return
+        val clean = title.trim()
+        val temp = TaskRow(id = "pending-" + java.util.UUID.randomUUID().toString().take(8), title = clean,
+            date = if (pinToday) java.time.LocalDate.now().toString() else null, dateLabel = if (pinToday) "Today" else null)
+        _state.update { s ->
+            val w = s.week
+            val week = when {
+                w == null -> null
+                pinToday && w.days.any { it.isToday } -> w.copy(days = w.days.map { d -> if (d.isToday) d.copy(tasks = d.tasks + temp) else d })
+                !pinToday -> w.copy(noDay = w.noDay + temp)
+                else -> w
+            }
+            val tasks = s.tasks?.let { t ->
+                if (pinToday) t.copy(views = t.views.copy(today = t.views.today + temp))
+                else t.copy(views = t.views.copy(upcoming = t.views.upcoming + temp))
+            }
+            s.copy(week = week, tasks = tasks, taskMessage = null)
+        }
         viewModelScope.launch {
             val c = client ?: return@launch
             try {
-                c.addTask(title.trim(), pinToday)
-                _state.update { it.copy(tasks = c.tasks(), taskMessage = null) }
+                c.addTask(clean, pinToday)
+                val tasks = runCatching { c.tasks() }.getOrNull()
+                _state.update { it.copy(tasks = tasks ?: it.tasks, taskMessage = null) }
+                if (_state.value.week != null) loadWeek()
             } catch (e: Exception) { _state.update { it.copy(taskMessage = e.message) } }
         }
     }
@@ -496,19 +537,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Chat pictures -------------------------------------------------------------------------
 
-    /** Pictures picked in the chat (gallery or camera): downscaled now and kept until sent (at most 4). */
+    /**
+     * Pictures picked in the chat (gallery or camera): downscaled now and kept until sent (at most 4). Opens the chat
+     * if it isn't (the picker's answer can arrive after the app was recreated). Problems show above the message box.
+     */
     fun addImages(uris: List<android.net.Uri>) {
+        if (uris.isEmpty()) return
+        _state.update { it.copy(assistantOpen = true, attachError = null) }
         viewModelScope.launch {
-            for (uri in uris) {
-                if (_state.value.pendingImages.size >= Attachments.MAX_COUNT) {
-                    setAssistant(_state.value.assistant, "Up to ${Attachments.MAX_COUNT} pictures per message"); break
+            var skipped = 0
+            for ((i, uri) in uris.withIndex()) {
+                if (_state.value.pendingImages.size >= Attachments.MAX_COUNT) { skipped = uris.size - i; break }
+                _state.update { it.copy(attaching = it.attaching + 1) }
+                val r = try { Attachments.prepareOrError(getApplication(), uri) } finally { _state.update { it.copy(attaching = (it.attaching - 1).coerceAtLeast(0)) } }
+                r.onSuccess { f -> _state.update { it.copy(pendingImages = it.pendingImages + f.absolutePath) } }
+                r.onFailure { e ->
+                    android.util.Log.w("SideCarAttach", "Couldn't attach a picture", e)
+                    _state.update { it.copy(attachError = "Couldn't add that picture: ${e.message ?: "it can't be read"}") }
                 }
-                val f = Attachments.prepare(getApplication(), uri)
-                if (f == null) { setAssistant(_state.value.assistant, "Couldn't read that picture"); continue }
-                _state.update { it.copy(pendingImages = it.pendingImages + f.absolutePath) }
             }
+            if (skipped > 0) _state.update { it.copy(attachError = "Up to ${Attachments.MAX_COUNT} pictures per message, so $skipped ${if (skipped == 1) "was" else "were"} left out") }
         }
     }
+
+    fun clearAttachError() = _state.update { it.copy(attachError = null) }
 
     fun removePendingImage(path: String) = _state.update { it.copy(pendingImages = it.pendingImages - path) }
 
