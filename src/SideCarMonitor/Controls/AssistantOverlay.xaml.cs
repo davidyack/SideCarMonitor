@@ -13,13 +13,17 @@ namespace SideCarMonitor.Controls;
 /// <summary>One line in the assistant conversation.</summary>
 public sealed class ChatLine : INotifyPropertyChanged
 {
-    public ChatLine(bool fromUser, string text)
+    public ChatLine(bool fromUser, string text, bool local = false)
     {
         FromUser = fromUser;
         _text = text;
+        IsLocal = local && !fromUser;
     }
 
     public bool FromUser { get; }
+    /// <summary>A reply from the kiosk's local model (shows a small "Local" tag).</summary>
+    public bool IsLocal { get; }
+    public Visibility LocalVisibility => IsLocal ? Visibility.Visible : Visibility.Collapsed;
     public HorizontalAlignment Alignment => FromUser ? HorizontalAlignment.Right : HorizontalAlignment.Left;
     public Brush Background => (Brush)Application.Current.Resources[FromUser ? "TileCobalt" : "PanelBorder"];
 
@@ -55,6 +59,19 @@ public sealed partial class AssistantOverlay : UserControl
     private TaskCompletionSource<string>? _replyDone;
     private State _state;
 
+    // Saved chats: the one on screen, whether it answers with the local model, and whether it has new turns
+    // since the agent last wrapped it up (memory pass).
+    private string _conversation = ChatStore.NewId();
+    private bool _local;
+    private bool _replyLocal;
+    private bool _unended;
+    private string? _pendingDelete;
+
+    private static readonly string ViewFile = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarMonitor", "chat-view.json");
+
+    private sealed record ChatView(string? Conversation, bool Local);
+
     /// <summary>True while the panel is open or the assistant is listening, thinking or speaking.</summary>
     public bool IsBusy => _state != State.Idle || Panel.Visibility == Visibility.Visible;
 
@@ -65,7 +82,7 @@ public sealed partial class AssistantOverlay : UserControl
         _idleTimer = DispatcherQueue.CreateTimer();
         _idleTimer.Interval = AutoClose;
         _idleTimer.IsRepeating = false;
-        _idleTimer.Tick += (_, _) => { if (_state == State.Idle) ClosePanel(); };
+        _idleTimer.Tick += (_, _) => { if (_state == State.Idle && HistoryPanel.Visibility != Visibility.Visible) ClosePanel(); };
         SetState(State.Idle);
     }
 
@@ -78,12 +95,15 @@ public sealed partial class AssistantOverlay : UserControl
         _agent = agent;
         _voice = voice;
         _notConfiguredReason = notConfiguredReason;
+        RestoreView();
+        UpdateModeUi();
         if (_agent is null) return;
 
         _agent.Delta += (id, text) =>
         {
             if (id != _replyId) return;
-            _replyLine ??= AddLine(fromUser: false, "");
+            LocalChip.Visibility = Visibility.Collapsed;
+            _replyLine ??= AddLine(fromUser: false, "", _replyLocal);
             _replyLine.Text += text;
             ScrollToEnd();
         };
@@ -91,7 +111,8 @@ public sealed partial class AssistantOverlay : UserControl
         {
             if (id != _replyId) return;
             if (string.IsNullOrWhiteSpace(text)) return;
-            _replyLine ??= AddLine(fromUser: false, "");
+            LocalChip.Visibility = Visibility.Collapsed;
+            _replyLine ??= AddLine(fromUser: false, "", _replyLocal);
             _replyLine.Text = text; // final text replaces the streamed chunks
             // Not done yet: a reply can have several messages around tool calls. Idle ends the turn.
         };
@@ -141,6 +162,7 @@ public sealed partial class AssistantOverlay : UserControl
         Backdrop.Visibility = Visibility.Visible;
         Panel.Visibility = Visibility.Visible;
         MicButton.Visibility = Visibility.Collapsed;
+        UpdateModeUi(); // Local may have become available (or not) since last time
         _idleTimer.Stop();
     }
 
@@ -149,7 +171,9 @@ public sealed partial class AssistantOverlay : UserControl
         CancelTurn();
         _voiceConversation = false;
         // Let the agent wrap up: save a summary and any new facts, clear its working memory.
-        if (_lines.Count > 0 && _agent is not null) _ = _agent.EndConversationAsync();
+        // The chat itself stays: reopening the panel continues it.
+        EndCurrent();
+        HideHistory();
         Backdrop.Visibility = Visibility.Collapsed;
         Panel.Visibility = Visibility.Collapsed;
         MicButton.Visibility = Visibility.Visible;
@@ -247,7 +271,14 @@ public sealed partial class AssistantOverlay : UserControl
             _replyLine = null;
             _replyDone = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var context = ContextProvider?.Invoke();
-            _replyId = await _agent.SendChatAsync(context is null ? text : $"{context}\n{text}", cts.Token);
+            var local = _replyLocal = _local && LocalAvailable;
+            // First Local reply after a while: the model has to load first.
+            if (local && _agent.Local is { Running: false, External: false })
+                LocalChip.Visibility = Visibility.Visible;
+            _unended = true;
+            _replyId = await _agent.SendChatAsync(context is null ? text : $"{context}\n{text}", cts.Token,
+                userText: text, conversation: _conversation, local: local);
+            SaveView();
             var reply = await _replyDone.Task.WaitAsync(cts.Token);
 
             SetState(State.Speaking);
@@ -256,9 +287,16 @@ public sealed partial class AssistantOverlay : UserControl
             spoke = !cts.IsCancellationRequested;
         }
         catch (OperationCanceledException) { SetState(State.Idle); }
+        catch (InvalidOperationException ex)
+        {
+            // e.g. the local model couldn't start: say so in the chat, like the agent's own errors.
+            AddLine(fromUser: false, ex.Message);
+            SetState(State.Idle, "Something went wrong.");
+        }
         catch (Exception ex) { SetState(State.Idle, ex.Message); }
         finally
         {
+            LocalChip.Visibility = Visibility.Collapsed;
             _replyId = null;
             _replyDone = null;
             if (_turnCts == cts) { _turnCts = null; cts.Dispose(); }
@@ -288,13 +326,275 @@ public sealed partial class AssistantOverlay : UserControl
         _ = _voice?.StopSpeakingAsync();
     }
 
+    // ---- Saved chats ----------------------------------------------------------------
+
+    private const int MaxLines = 60;
+
+    /// <summary>Wraps up the chat on screen (the agent's memory pass) if it had turns since the last wrap-up.</summary>
+    private void EndCurrent()
+    {
+        if (!_unended) return;
+        _unended = false;
+        if (_agent is not null) _ = _agent.EndConversationAsync(_conversation);
+    }
+
+    /// <summary>Shows a saved chat (or an empty new one) and makes it the current chat.</summary>
+    private void ShowChat(string id, bool local)
+    {
+        _conversation = id;
+        _local = local;
+        _replyLine = null;
+        _lines.Clear();
+        var chat = _agent?.Chats.Get(id);
+        if (chat is not null)
+        {
+            var lines = chat.Lines.Count > MaxLines ? chat.Lines.Skip(chat.Lines.Count - MaxLines) : chat.Lines;
+            foreach (var l in lines)
+                _lines.Add(new ChatLine(l.Role == "user", l.Text, l.Role != "user" && IsLocalModel(l.Model)));
+        }
+        ScrollToEnd();
+        SaveView();
+        UpdateModeUi();
+    }
+
+    /// <summary>The agent reports the local provider's model ("qwen", "local/qwen"); the cloud answers with model-router models.</summary>
+    private static bool IsLocalModel(string? model) =>
+        model is not null && (model.Contains("local", StringComparison.OrdinalIgnoreCase) || model.Contains("qwen", StringComparison.OrdinalIgnoreCase));
+
+    private void StartNewChat()
+    {
+        CancelTurn();
+        _voiceConversation = false;
+        EndCurrent();
+        ShowChat(ChatStore.NewId(), _local); // a new chat keeps the last Cloud/Local choice
+        SetState(State.Idle);
+    }
+
+    private void NewChat_Click(object sender, RoutedEventArgs e) => StartNewChat();
+
+    private void RestoreView()
+    {
+        try
+        {
+            if (File.Exists(ViewFile) &&
+                System.Text.Json.JsonSerializer.Deserialize<ChatView>(File.ReadAllText(ViewFile)) is { } v)
+            {
+                _local = v.Local;
+                if (ChatStore.IsValidId(v.Conversation)) { ShowChat(v.Conversation!, v.Local); return; }
+            }
+        }
+        catch (Exception) { /* unreadable: start fresh */ }
+        SaveView();
+    }
+
+    private void SaveView()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ViewFile)!);
+            File.WriteAllText(ViewFile, System.Text.Json.JsonSerializer.Serialize(new ChatView(_conversation, _local)));
+        }
+        catch (Exception) { /* not worth bothering anyone */ }
+    }
+
+    // ---- Cloud / Local --------------------------------------------------------------
+
+    private bool LocalAvailable => _agent?.Local is { Available: true };
+
+    private void Cloud_Click(object sender, RoutedEventArgs e) { _local = false; SaveView(); UpdateModeUi(); }
+
+    private void Local_Click(object sender, RoutedEventArgs e)
+    {
+        if (!LocalAvailable) return;
+        _local = true;
+        SaveView();
+        UpdateModeUi();
+    }
+
+    private void UpdateModeUi()
+    {
+        var available = LocalAvailable;
+        var local = _local && available;
+        var res = Application.Current.Resources;
+        void Paint(Button b, bool on)
+        {
+            b.Background = on ? (Brush)res["TileCobalt"] : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            b.Foreground = on ? new SolidColorBrush(Microsoft.UI.Colors.White) : (Brush)res["MutedText"];
+        }
+        Paint(CloudButton, !local);
+        Paint(LocalButton, local);
+        LocalButton.IsEnabled = available;
+
+        if (!available)
+        {
+            var why = _agent?.Local?.Describe() ?? "not set up on this kiosk";
+            LocalNote.Text = $"Local is off: {why}.";
+            LocalNote.Visibility = Visibility.Visible;
+        }
+        else if (local)
+        {
+            LocalNote.Text = $"Answering with the kiosk's own model ({_agent!.Local!.Describe()}).";
+            LocalNote.Visibility = Visibility.Visible;
+        }
+        else LocalNote.Visibility = Visibility.Collapsed;
+    }
+
+    // ---- History ----------------------------------------------------------------------
+
+    private void History_Click(object sender, RoutedEventArgs e)
+    {
+        BuildHistory();
+        DeleteConfirm.Visibility = Visibility.Collapsed;
+        HistoryPanel.Visibility = Visibility.Visible;
+        _idleTimer.Stop();
+    }
+
+    private void HistoryClose_Click(object sender, RoutedEventArgs e) => HideHistory();
+
+    private void HideHistory()
+    {
+        HistoryPanel.Visibility = Visibility.Collapsed;
+        DeleteConfirm.Visibility = Visibility.Collapsed;
+        _pendingDelete = null;
+        if (_state == State.Idle && Panel.Visibility == Visibility.Visible) _idleTimer.Start();
+    }
+
+    private void BuildHistory()
+    {
+        HistoryList.Children.Clear();
+        var res = Application.Current.Resources;
+        double body = (double)res["FontBody"], caption = (double)res["FontCaption"], icon = (double)res["FontIcon"], touch = (double)res["TouchTarget"];
+        var gap = (double)res["Gap"];
+
+        var chats = _agent?.Chats.List() ?? [];
+        if (chats.Count == 0)
+        {
+            HistoryList.Children.Add(new TextBlock
+            {
+                Text = "No saved chats yet. Everything you ask SideCar is kept here until you delete it.",
+                FontSize = body, Foreground = (Brush)res["MutedText"], TextWrapping = TextWrapping.Wrap,
+            });
+            return;
+        }
+
+        foreach (var c in chats)
+        {
+            var title = new TextBlock
+            {
+                Text = string.IsNullOrWhiteSpace(c.Title) ? "Chat" : c.Title, FontSize = body,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            var meta = new StackPanel { Orientation = Orientation.Horizontal, Spacing = gap };
+            meta.Children.Add(new TextBlock { Text = Relative(c.Updated), FontSize = caption, Foreground = (Brush)res["MutedText"], VerticalAlignment = VerticalAlignment.Center });
+            if (c.Id == _conversation)
+                meta.Children.Add(new TextBlock { Text = "· open now", FontSize = caption, Foreground = (Brush)res["AccentText"], VerticalAlignment = VerticalAlignment.Center });
+            if (c.Local)
+                meta.Children.Add(new Border
+                {
+                    Background = (Brush)res["TileInk"], CornerRadius = (CornerRadius)res["SmallCorner"], Padding = (Thickness)res["LabelPadding"],
+                    Child = new TextBlock { Text = "Local", FontSize = caption, Foreground = (Brush)res["MutedText"] },
+                });
+            var preview = new TextBlock
+            {
+                Text = c.Preview, FontSize = caption, Foreground = (Brush)res["MutedText"],
+                TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            var text = new StackPanel { Spacing = (double)res["SmallGap"] };
+            text.Children.Add(title);
+            text.Children.Add(meta);
+            text.Children.Add(preview);
+
+            var open = new Button
+            {
+                Content = text, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
+                MinHeight = touch, Padding = (Thickness)res["RowPadding"], CornerRadius = (CornerRadius)res["SmallCorner"],
+                BorderThickness = new Thickness(c.Id == _conversation ? 2 : 0),
+                BorderBrush = (Brush)res["AccentText"],
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(open, "Open chat " + c.Title);
+            var id = c.Id;
+            var local = c.Local;
+            open.Click += (_, _) => OpenChat(id, local);
+
+            var delete = new Button
+            {
+                Content = new FontIcon { Glyph = "", FontSize = icon }, Width = touch, Height = touch, Padding = new Thickness(0),
+                CornerRadius = (CornerRadius)res["SmallCorner"], VerticalAlignment = VerticalAlignment.Center,
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(delete, "Delete chat " + c.Title);
+            var chatTitle = c.Title;
+            delete.Click += (_, _) =>
+            {
+                _pendingDelete = id;
+                DeleteConfirmTitle.Text = chatTitle;
+                DeleteConfirm.Visibility = Visibility.Visible;
+            };
+
+            var row = new Grid { ColumnSpacing = gap };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(open);
+            Grid.SetColumn(delete, 1);
+            row.Children.Add(delete);
+            HistoryList.Children.Add(row);
+        }
+    }
+
+    private void OpenChat(string id, bool local)
+    {
+        HideHistory();
+        if (id == _conversation) return;
+        CancelTurn();
+        _voiceConversation = false;
+        EndCurrent();
+        ShowChat(id, local); // further messages continue it: the agent resumes that chat's session
+        SetState(State.Idle);
+    }
+
+    private async void DeleteYes_Click(object sender, RoutedEventArgs e)
+    {
+        var id = _pendingDelete;
+        _pendingDelete = null;
+        DeleteConfirm.Visibility = Visibility.Collapsed;
+        if (id is null || _agent is null) return;
+        var wasCurrent = id == _conversation;
+        if (wasCurrent)
+        {
+            CancelTurn();
+            _voiceConversation = false;
+            _unended = false; // gone for good: no memory pass for it
+        }
+        try { await _agent.DeleteConversationAsync(id); }
+        catch (Exception ex) { SetState(State.Idle, ex.Message); }
+        if (wasCurrent) { ShowChat(ChatStore.NewId(), _local); SetState(State.Idle); }
+        BuildHistory();
+    }
+
+    private void DeleteNo_Click(object sender, RoutedEventArgs e)
+    {
+        _pendingDelete = null;
+        DeleteConfirm.Visibility = Visibility.Collapsed;
+    }
+
+    private static string Relative(DateTime when)
+    {
+        var now = DateTime.Now;
+        var ago = now - when;
+        if (ago < TimeSpan.FromMinutes(1)) return "Just now";
+        if (ago < TimeSpan.FromHours(1)) return $"{(int)ago.TotalMinutes} min ago";
+        if (when.Date == now.Date) return $"{(int)ago.TotalHours} h ago";
+        if (when.Date == now.Date.AddDays(-1)) return "Yesterday";
+        if (ago < TimeSpan.FromDays(7)) return when.ToString("dddd");
+        return when.Year == now.Year ? when.ToString("MMM d") : when.ToString("MMM d, yyyy");
+    }
+
     // ---- UI helpers -----------------------------------------------------------------
 
-    private ChatLine AddLine(bool fromUser, string text)
+    private ChatLine AddLine(bool fromUser, string text, bool local = false)
     {
-        var line = new ChatLine(fromUser, text);
+        var line = new ChatLine(fromUser, text, local);
         _lines.Add(line);
-        while (_lines.Count > 30) _lines.RemoveAt(0);
+        while (_lines.Count > MaxLines) _lines.RemoveAt(0);
         ScrollToEnd();
         return line;
     }
