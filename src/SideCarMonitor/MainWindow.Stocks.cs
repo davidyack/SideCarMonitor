@@ -32,6 +32,7 @@ public sealed partial class MainWindow
         if (_gateway is not null) { _gateway.Stocks = _stocks; _gateway.StocksVision = () => _vision; }
         UpdateStocksTile();
         StartPositionMonitor();
+        StartRetirement(); // MainWindow.Retirement.cs
     }
 
     private void StocksTile_Click(object sender, RoutedEventArgs e) => ShowStocks();

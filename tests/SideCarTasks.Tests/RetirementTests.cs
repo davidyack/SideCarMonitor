@@ -600,6 +600,53 @@ public class PlannerTests
         Assert.True(Advisor.CashBalanceEstimate(58, 290000) > Advisor.CashBalanceEstimate(45, 290000));
     }
 
+    private static PlanResult CardPlan()
+    {
+        var r = new PlanResult { Ready = true };
+        r.Household.Married = true;
+        r.Household.People.Add(new PersonInfo { Name = "Dave", Age = 64, BirthYear = 1962, RetireAge = 60, ClaimAge = 67 });
+        r.Roth.ThisYearAmount = 42000; r.Roth.ThisYearTax = 9800; r.Roth.Recommended = "bracket22";
+        r.Years.Add(new YearOut { Year = 2026, Ages = [64], Magi = 214000 });
+        r.Rmds.Add(new RmdOut { Year = 2026, Age = 75, Amount = 30000 });
+        r.TaxLoss.Add(new TlhOut { Symbol = "VXUS", Account = "Joint", Loss = 8000, TaxValue = 1200 });
+        r.Allocation = new AllocationOut { Us = 70, Intl = 15, Glide = [new GlidePoint { Age = 64, StockPct = 50 }], Note = "drift" };
+        return r;
+    }
+
+    [Fact]
+    public void Cards_SeasonalWindows()
+    {
+        var p = RetirementFixtures.Couple();
+        var dec = RetirementCards.Due(CardPlan(), p, new DateOnly(2026, 12, 6)).Select(c => c.Key).ToList();
+        Assert.Contains("roth-2026", dec);
+        Assert.Contains("irmaa-2026", dec);   // 214k is within 5% under the 218k tier
+        Assert.Contains("rmd-2026", dec);
+        Assert.Contains("tlh-2026", dec);
+        Assert.Contains("drift-2026-q4", dec);
+        Assert.Contains("beneficiaries-2026", dec);
+        var june = RetirementCards.Due(CardPlan(), p, new DateOnly(2026, 6, 6)).Select(c => c.Key).ToList();
+        Assert.DoesNotContain("roth-2026", june);
+        Assert.DoesNotContain("rmd-2026", june);
+        Assert.DoesNotContain("tlh-2026", june);
+        p.Estate.BeneficiariesReviewed = new DateOnly(2026, 3, 1);
+        Assert.DoesNotContain(RetirementCards.Due(CardPlan(), p, new DateOnly(2026, 12, 6)), c => c.Key.StartsWith("beneficiaries"));
+        Assert.Empty(RetirementCards.Due(new PlanResult { Ready = false }, p, new DateOnly(2026, 12, 6)));
+    }
+
+    [Fact]
+    public void Cards_OnceEachAndMonthlyBudget()
+    {
+        var due = RetirementCards.Due(CardPlan(), RetirementFixtures.Couple(), new DateOnly(2026, 12, 6));
+        var sent = new HashSet<string> { "roth-2026" };
+        var send = RetirementCards.ToSend(due, sent, 0);
+        Assert.DoesNotContain(send, c => c.Key == "roth-2026");
+        Assert.True(send.Count <= RetirementCards.MaxPerMonth);
+        Assert.Equal(2, RetirementCards.ToSend(due, sent, RetirementCards.MaxPerMonth - 2).Count);
+        Assert.Empty(RetirementCards.ToSend(due, sent, RetirementCards.MaxPerMonth));
+        // Line items only: no card mentions a wealth total, every one says it's a recommendation.
+        Assert.All(due, c => Assert.Contains("ecommendation", c.Body));
+    }
+
     /// <summary>Set RETIREMENT_DUMP to a file path to write the fixture's full plan (for eyeballing the numbers).</summary>
     [Fact]
     public void DumpWhenAsked()

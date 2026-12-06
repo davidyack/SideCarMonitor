@@ -295,6 +295,22 @@ var stockTools = new[]
 string[] stockToolNames = ["stocks_positions", "stocks_quote", "stocks_history", "stocks_options_summary", "stocks_fundamentals",
                            "sec_filings", "sec_filing_text", "position_file_get", "position_file_update"];
 
+// ---- Retirement planner (kiosk-answered, read-only; never gives totals of wealth) -----
+var retirementTools = new[]
+{
+    HostTool("retirement_summary",
+        [Description("The household's retirement plan from the kiosk's planning engine: probability of success (Monte Carlo + historical), can they retire when planned, earliest age at 85% confidence, sustainable spending at 80/90%, essential spending covered by guaranteed income, Social Security claiming analysis, Roth conversion plan and strategy comparison, withdrawal order, guardrails, cash bucket, stress tests, RMDs, tax-loss harvesting, business retirement plans, giving/QCDs, HSA, Medicare dates, insurance/LTC, estate checklist, recommendations, 12-month actions and assumptions. Percentages, income/spending/tax line items only: never totals of wealth.")]
+        async () => await AskHostAsync("retirement_summary", null, 30)),
+    HostTool("retirement_scenario",
+        [Description("Runs a what-if against the current retirement plan (about a second) and returns the changed plan's success, sustainable spending, lifetime tax, this year's tax and after-tax legacy as deltas. Examples: retire at 62 → {\"retireAge\":62}; spend $10k more → {\"spendingDelta\":10000}; claim Social Security at 70 → {\"ssAge\":70}; convert $50k this year → {\"convertThisYear\":50000}; returns 1 point lower → {\"returnAdjust\":-0.01}.")]
+        async ([Description("JSON object of changes; any of retireAge, spouseRetireAge, spendingDelta, essential, discretionary, ssAge, spouseSsAge, returnAdjust, inflation, convertThisYear, convertEachYear, conversionStrategy (none|bracket|irmaa|fixed|auto), conversionBracket, withdrawal (conventional|proportional|bracket), guardrails, bucketYears, oneTimeExpense, oneTimeYear, lifeExpectancy, stockPctAtRetirement")] string changes) =>
+            await AskHostAsync("retirement_scenario", new { changes }, 90)),
+    HostTool("retirement_actions",
+        [Description("The retirement plan's prioritized recommendations (with dollar/tax impact and who to consult) and the dated action calendar for the next 12 months.")]
+        async () => await AskHostAsync("retirement_actions", null, 30)),
+};
+string[] retirementToolNames = ["retirement_summary", "retirement_scenario", "retirement_actions"];
+
 // ---- Flights: read-only search (never books or pays) -----
 var flightTools = new[]
 {
@@ -611,6 +627,13 @@ var template = new CreateSessionOptions
             position file (position_file_get); when the user tells you why they hold something or corrects the view ("I hold
             WES for the distribution"), save it with position_file_update(symbol, userNote=...) and say it's noted.
 
+            Retirement: retirement_summary, retirement_actions and retirement_scenario read the household's retirement plan
+            (computed on the kiosk from their Stocks portfolios and the profile they entered in Stocks > Retirement). Use them
+            for "can I retire at 62?", "what if we spend $10k more?", "should I claim at 70?", "how much should I convert this
+            year?". Give success rates, deltas and line items; never state net worth, account totals, projected wealth or
+            legacy amounts (the tools leave them out). Phrase answers as planning analysis, not tax/legal/investment advice,
+            and say when to confirm with a CPA or attorney. Nothing can be executed: no trades, conversions or transfers.
+
             Quick judgements: decide asks a small, fast classifier one yes/no question about a text (probability of yes) or
             picks one of a few labels. Use it when you need a quick, consistent check or to sort several items (one call per
             item), not for writing or reasoning. Treat its score as evidence, not the final word.
@@ -634,8 +657,8 @@ var template = new CreateSessionOptions
     // Only our own host-answered tools. No built-in tools (shell, files) until we decide on them together.
     Tools = new SessionToolOptions
     {
-        AvailableTools = ["get_local_weather", "get_weather_forecast", .. memoryToolNames, .. taskToolNames, .. homeToolNames, .. calendarToolNames, .. reminderToolNames, .. scheduleToolNames, .. stockToolNames, .. flightToolNames, .. webToolNames, .. decideToolNames, .. contextToolNames, .. visionToolNames],
-        Definitions = [weatherTool, forecastTool, .. memoryTools, .. taskTools, .. homeTools, .. calendarTools, .. reminderTools, .. scheduleTools, .. stockTools, .. flightTools, .. webTools, .. decideTools, .. contextTools, .. visionTools],
+        AvailableTools = ["get_local_weather", "get_weather_forecast", .. memoryToolNames, .. taskToolNames, .. homeToolNames, .. calendarToolNames, .. reminderToolNames, .. scheduleToolNames, .. stockToolNames, .. retirementToolNames, .. flightToolNames, .. webToolNames, .. decideToolNames, .. contextToolNames, .. visionToolNames],
+        Definitions = [weatherTool, forecastTool, .. memoryTools, .. taskTools, .. homeTools, .. calendarTools, .. reminderTools, .. scheduleTools, .. stockTools, .. retirementTools, .. flightTools, .. webTools, .. decideTools, .. contextTools, .. visionTools],
     },
     Permissions = new SessionPermissionOptions
     {

@@ -263,9 +263,9 @@ public sealed class AgentHost : IAsyncDisposable
 
     /// <summary>
     /// Turn id prefixes of the background turns the kiosk starts itself (reviews, briefs, ideas, LinkedIn, X replies,
-    /// mail, meeting prep, share analysis, LinkedIn post analysis, scheduled jobs, position monitor). Tools treat these as not the user.
+    /// mail, meeting prep, share analysis, LinkedIn post analysis, scheduled jobs, position monitor, retirement planner). Tools treat these as not the user.
     /// </summary>
-    public static readonly string[] BackgroundPrefixes = ["review-", "brief-", "idea-", "li-", "xr-", "mail-", "prep-", "share-", "lp-", "sched-", "mon-"];
+    public static readonly string[] BackgroundPrefixes = ["review-", "brief-", "idea-", "li-", "xr-", "mail-", "prep-", "share-", "lp-", "sched-", "mon-", "ret-"]; // ret-: retirement planner report
 
     public static bool IsBackgroundTurn(string turn) => BackgroundPrefixes.Any(p => turn.StartsWith(p, StringComparison.Ordinal));
 

@@ -12,7 +12,7 @@ namespace SideCarTasks.Retirement;
 public static class Advisor
 {
     private static readonly CultureInfo Us = CultureInfo.GetCultureInfo("en-US");
-    internal static string M(double v) => (v < 0 ? "-$" : "$") + Math.Abs(Math.Round(v)).ToString("N0", Us);
+    public static string M(double v) => (v < 0 ? "-$" : "$") + Math.Abs(Math.Round(v)).ToString("N0", Us);
 
     public static void Analyze(PlanResult res, RetirementProfile raw, RetirementProfile p, IReadOnlyList<AccountBalance> accounts, DateOnly today,
         Household h, PathResult baseRun, int paths, ulong seed)
@@ -494,7 +494,7 @@ public static class Advisor
         return list.OrderBy(r => r.Priority).ThenByDescending(r => r.Impact).ToList();
     }
 
-    internal static string RothName(string id) => id switch
+    public static string RothName(string id) => id switch
     {
         "bracket12" => "Filling the 12% bracket", "bracket22" => "Filling the 22% bracket", "bracket24" => "Filling the 24% bracket",
         "irmaa0" => "Converting up to the 22% bracket while staying under IRMAA", "irmaa1" => "Converting up to the 24% bracket, up to IRMAA tier 1", _ => "Not converting",
