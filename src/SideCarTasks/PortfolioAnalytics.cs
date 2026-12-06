@@ -9,13 +9,15 @@ public sealed record Attribution(decimal? PortfolioPercent, IReadOnlyList<Contri
 /// <summary>Holdings whose returns move together (every pair at or above the correlation threshold).</summary>
 public sealed record Cluster(string Label, IReadOnlyList<string> Symbols, decimal Weight, double Correlation);
 
-/// <summary>A cash dividend / distribution: ex date, pay date (when known), amount per share, payments a year (when known).</summary>
-public sealed record DividendRecord(DateOnly ExDate, DateOnly? PayDate, decimal Amount, int? Frequency = null);
+/// <summary>A cash dividend / distribution: ex date, pay date (when known), amount per share, payments a year (when known),
+/// and whether the source marks it as a special (one-time) payment.</summary>
+public sealed record DividendRecord(DateOnly ExDate, DateOnly? PayDate, decimal Amount, int? Frequency = null, bool Special = false);
 
-/// <summary>An expected payment: a dividend (declared or projected from the pattern) or a CD / bond maturing.</summary>
+/// <summary>An expected payment: a dividend (declared or projected from the pattern), a CD / bond coupon (estimated,
+/// Kind "coupon") or a CD / bond maturing (Kind "maturity", principal).</summary>
 public sealed record IncomeItem(string Symbol, string Kind, DateOnly Date, DateOnly? ExDate, decimal PerShare, decimal Amount, bool Estimated);
 
-/// <summary>Expected income: dividends in the next 30 / 90 days (by pay date), the trailing 12 months, the forward
+/// <summary>Expected income: dividends and CD / bond coupons in the next 30 / 90 days (by pay date), the trailing 12 months, the forward
 /// annual rate (dividends at the current rate plus CD / bond coupons), yields in percent of the portfolio, and the
 /// CD / bond principal coming back within 90 days (not income, listed apart).</summary>
 public sealed record IncomeSummary(
@@ -266,18 +268,47 @@ public static class PortfolioAnalytics
 
     // ---- Income ----
 
-    /// <summary>Payments a year from the ex dates of the last ~13 months (1, 2, 4 or 12; null with no recent payment).</summary>
+    /// <summary>
+    /// Payments a year (12, 4, 2 or 1) from the median gap between consecutive ex dates of the last ~2 years (~30 days →
+    /// monthly, ~91 → quarterly, ~182 → semiannual, ~365 → annual). One payment in the last ~13 months alone counts as
+    /// annual; null when nothing was paid in the last ~13 months. Pass regular payments (see <see cref="Regular"/>).
+    /// </summary>
     public static int? InferFrequency(IReadOnlyList<DividendRecord> history, DateOnly today)
     {
-        var recent = history.Select(d => d.ExDate).Where(d => d > today.AddDays(-395) && d <= today.AddDays(120)).Distinct().Count();
-        return recent switch { 0 => null, 1 => 1, 2 => 2, <= 6 => 4, _ => 12 };
+        var dates = history.Select(d => d.ExDate).Where(d => d > today.AddDays(-760) && d <= today.AddDays(120)).Distinct().Order().ToList();
+        if (!dates.Any(d => d > today.AddDays(-395))) return null;
+        if (dates.Count < 2) return 1;
+        var gaps = new List<int>();
+        for (var i = 1; i < dates.Count; i++) gaps.Add(dates[i].DayNumber - dates[i - 1].DayNumber);
+        gaps.Sort();
+        var median = gaps.Count % 2 == 1 ? gaps[gaps.Count / 2] : (gaps[gaps.Count / 2 - 1] + gaps[gaps.Count / 2]) / 2.0;
+        return median switch { < 50 => 12, < 135 => 4, < 270 => 2, _ => 1 };
+    }
+
+    /// <summary>
+    /// The regular payments of a dividend history (positive amounts, one per ex date, oldest first): payments the source
+    /// marks special are dropped, and with 3+ payments so is any amount more than 2.5× the median of the others (an
+    /// unmarked special). Specials don't set the frequency, the forward rate or the projections.
+    /// </summary>
+    public static List<DividendRecord> Regular(IEnumerable<DividendRecord> history)
+    {
+        var list = history.Where(d => d.Amount > 0 && !d.Special).GroupBy(d => d.ExDate).Select(g => g.First()).OrderBy(d => d.ExDate).ToList();
+        if (list.Count < 3) return list;
+        return list.Where((d, i) =>
+        {
+            var others = list.Where((_, j) => j != i).Select(x => x.Amount).Order().ToList();
+            var median = others.Count % 2 == 1 ? others[others.Count / 2] : (others[others.Count / 2 - 1] + others[others.Count / 2]) / 2m;
+            return d.Amount <= median * 2.5m;
+        }).ToList();
     }
 
     /// <summary>
     /// Expected income. Declared dividends are paid on their pay date (ex date + 14 days when unknown) to today's
-    /// shares; after the last declared one the pattern is projected forward (same amount, every 12 ÷ frequency months,
-    /// same ex-to-pay gap), marked estimated. The trailing 12 months use ex dates. Forward annual = the latest amount ×
-    /// frequency × shares, plus each CD / bond's coupon (face × rate). Yields are in percent of
+    /// shares (a declared special too); after the last regular one the pattern is projected forward (same amount, every
+    /// 12 ÷ frequency months, same ex-to-pay gap), marked estimated. The trailing 12 months use ex dates (specials
+    /// included: they were paid). Forward annual = the latest regular amount × frequency × shares, plus each CD / bond's
+    /// coupon (face × rate). CD / bond coupons are estimated semiannually on the maturity date's half-year anniversaries
+    /// (face × rate ÷ 2, the last one at maturity) and count in the next 30 / 90 days. Yields are in percent of
     /// <paramref name="portfolioValue"/>. A CD / bond maturing within 90 days is listed with its face value (principal).
     /// </summary>
     public static IncomeSummary Income(IEnumerable<DividendHolding> stocks, IEnumerable<FixedHolding> fixedIncome, decimal portfolioValue, DateOnly today)
@@ -287,31 +318,31 @@ public static class PortfolioAnalytics
         foreach (var s in stocks)
         {
             if (s.Shares <= 0 || s.History.Count == 0) continue;
-            var hist = s.History.Where(d => d.Amount > 0).GroupBy(d => d.ExDate).Select(g => g.First()).OrderBy(d => d.ExDate).ToList();
-            if (hist.Count == 0) continue;
-            trailing += hist.Where(d => d.ExDate > today.AddDays(-365) && d.ExDate <= today).Sum(d => d.Amount) * s.Shares;
-            var freq = hist[^1].Frequency is { } f and > 0 ? f : InferFrequency(hist, today);
-            var last = hist[^1];
-            if (freq is { } fr && last.ExDate > today.AddDays(-400)) forward += last.Amount * fr * s.Shares;
-            var gaps = hist.Where(d => d.PayDate is not null).Select(d => d.PayDate!.Value.DayNumber - d.ExDate.DayNumber).Where(g => g is >= 0 and <= 90).ToList();
+            var all = s.History.Where(d => d.Amount > 0).GroupBy(d => d.ExDate).Select(g => g.First()).OrderBy(d => d.ExDate).ToList();
+            if (all.Count == 0) continue;
+            trailing += all.Where(d => d.ExDate > today.AddDays(-365) && d.ExDate <= today).Sum(d => d.Amount) * s.Shares;
+            var hist = Regular(all);
+            var gaps = all.Where(d => d.PayDate is not null).Select(d => d.PayDate!.Value.DayNumber - d.ExDate.DayNumber).Where(g => g is >= 0 and <= 90).ToList();
             var gap = gaps.Count > 0 ? gaps[^1] : 14;
-            foreach (var d in hist)
+            foreach (var d in all)
             {
                 var pay = d.PayDate ?? d.ExDate.AddDays(gap);
                 if (pay >= today && pay <= today.AddDays(90))
                     items.Add(new IncomeItem(s.Symbol, "dividend", pay, d.ExDate, d.Amount, d.Amount * s.Shares, d.PayDate is null));
             }
-            if (freq is { } fq && last.ExDate > today.AddDays(-400))
+            if (hist.Count == 0) continue;
+            var freq = hist[^1].Frequency is { } f and > 0 ? f : InferFrequency(hist, today);
+            var last = hist[^1];
+            if (freq is not { } fq || last.ExDate <= today.AddDays(-400)) continue;
+            forward += last.Amount * fq * s.Shares;
+            var months = 12 / fq;
+            for (var k = 1; k <= fq * 2; k++)
             {
-                var months = 12 / fq;
-                for (var k = 1; k <= fq * 2; k++)
-                {
-                    var ex = last.ExDate.AddMonths(months * k);
-                    var pay = ex.AddDays(gap);
-                    if (pay > today.AddDays(90)) break;
-                    if (pay < today) continue;
-                    items.Add(new IncomeItem(s.Symbol, "dividend", pay, ex, last.Amount, last.Amount * s.Shares, true));
-                }
+                var ex = last.ExDate.AddMonths(months * k);
+                var pay = ex.AddDays(gap);
+                if (pay > today.AddDays(90)) break;
+                if (pay < today) continue;
+                items.Add(new IncomeItem(s.Symbol, "dividend", pay, ex, last.Amount, last.Amount * s.Shares, true));
             }
         }
         decimal maturing = 0;
@@ -319,17 +350,27 @@ public static class PortfolioAnalytics
         {
             if (b.Face <= 0) continue;
             var matured = b.Maturity is { } m && m < today;
-            if (b.Rate is { } r && r > 0 && !matured) forward += b.Face * r / 100m;
+            if (b.Rate is { } r && r > 0 && !matured)
+            {
+                forward += b.Face * r / 100m;
+                if (b.Maturity is { } cm)
+                    for (var k = 0; k < 400; k++)
+                    {
+                        var pay = cm.AddMonths(-6 * k);
+                        if (pay < today) break;
+                        if (pay <= today.AddDays(90)) items.Add(new IncomeItem(b.Symbol, "coupon", pay, null, r / 2m, b.Face * r / 200m, true));
+                    }
+            }
             if (b.Maturity is { } mat && mat >= today && mat <= today.AddDays(90))
             {
                 items.Add(new IncomeItem(b.Symbol, "maturity", mat, null, 0m, b.Face, false));
                 maturing += b.Face;
             }
         }
-        var dividends = items.Where(i => i.Kind == "dividend").ToList();
+        var income = items.Where(i => i.Kind is "dividend" or "coupon").ToList();
         return new IncomeSummary(
-            dividends.Where(i => i.Date <= today.AddDays(30)).Sum(i => i.Amount),
-            dividends.Sum(i => i.Amount),
+            income.Where(i => i.Date <= today.AddDays(30)).Sum(i => i.Amount),
+            income.Sum(i => i.Amount),
             trailing, forward,
             portfolioValue > 0 ? trailing / portfolioValue * 100m : null,
             portfolioValue > 0 ? forward / portfolioValue * 100m : null,
@@ -337,22 +378,22 @@ public static class PortfolioAnalytics
             items.OrderBy(i => i.Date).ThenBy(i => i.Symbol, StringComparer.Ordinal).ToList());
     }
 
-    /// <summary>The current annual dividend per share: the latest amount × payments a year (from the record or the
-    /// pattern); null when nothing was paid in the last ~13 months.</summary>
+    /// <summary>The current annual dividend per share: the latest regular amount × payments a year (from the record or
+    /// the pattern); null when nothing regular was paid in the last ~13 months.</summary>
     public static decimal? AnnualDividend(IReadOnlyList<DividendRecord> history, DateOnly today)
     {
-        var hist = history.Where(d => d.Amount > 0).OrderBy(d => d.ExDate).ToList();
+        var hist = Regular(history);
         if (hist.Count == 0 || hist[^1].ExDate <= today.AddDays(-400)) return null;
         var freq = hist[^1].Frequency is { } f and > 0 ? f : InferFrequency(hist, today);
         return freq is { } fr ? hist[^1].Amount * fr : null;
     }
 
-    /// <summary>The next ex-dividend date on or after today: a declared one, else projected from the pattern
-    /// (Estimated); null without a recent pattern.</summary>
+    /// <summary>The next ex-dividend date on or after today: a declared one (special or not), else projected from the
+    /// regular pattern (Estimated); null without a recent pattern.</summary>
     public static (DateOnly Date, decimal Amount, bool Estimated)? NextExDividend(IReadOnlyList<DividendRecord> history, DateOnly today)
     {
-        var hist = history.Where(d => d.Amount > 0).OrderBy(d => d.ExDate).ToList();
-        if (hist.FirstOrDefault(d => d.ExDate >= today) is { } declared) return (declared.ExDate, declared.Amount, false);
+        if (history.Where(d => d.Amount > 0 && d.ExDate >= today).OrderBy(d => d.ExDate).FirstOrDefault() is { } declared) return (declared.ExDate, declared.Amount, false);
+        var hist = Regular(history);
         if (hist.Count == 0 || hist[^1].ExDate <= today.AddDays(-400)) return null;
         var freq = hist[^1].Frequency is { } f and > 0 ? f : InferFrequency(hist, today);
         if (freq is not { } fr) return null;
@@ -385,6 +426,46 @@ public static class PortfolioAnalytics
                      .OrderBy(g => g.Key))
             rungs.Add(Rung(byMonth ? g.Key.ToString("yyyy-MM") : g.Key.Year.ToString(), g.Key, g.ToList()));
         return rungs;
+    }
+
+    /// <summary>CD / bond face values maturing in one window (see <see cref="MaturityBuckets"/>).</summary>
+    public sealed record MaturityBucket(string Key, string Label, decimal Face, IReadOnlyList<FixedHolding> Holdings);
+
+    /// <summary>
+    /// Upcoming CD / bond maturities collapsed into windows: already matured, the next 7 days, 8-30 days, 31-90 days and
+    /// later (only the non-empty ones, in that order; holdings without a maturity left out; each window's holdings by
+    /// date). The apps show one line (<see cref="MaturityLine"/>) that expands to the per-CD list. Face values are
+    /// per-holding amounts, never masked.
+    /// </summary>
+    public static IReadOnlyList<MaturityBucket> MaturityBuckets(IEnumerable<FixedHolding> holdings, DateOnly today)
+    {
+        var list = holdings.Where(h => h.Maturity is not null && h.Face > 0).OrderBy(h => h.Maturity).ThenBy(h => h.Symbol, StringComparer.Ordinal).ToList();
+        (string Key, string Label, Func<int, bool> In)[] windows =
+        [
+            ("matured", "matured", d => d < 0), ("7d", "next 7 days", d => d is >= 0 and <= 7), ("30d", "8–30 days", d => d is > 7 and <= 30),
+            ("90d", "31–90 days", d => d is > 30 and <= 90), ("later", "later", d => d > 90),
+        ];
+        var result = new List<MaturityBucket>();
+        foreach (var (key, label, inWindow) in windows)
+        {
+            var g = list.Where(h => inWindow(h.Maturity!.Value.DayNumber - today.DayNumber)).ToList();
+            if (g.Count > 0) result.Add(new MaturityBucket(key, label, g.Sum(h => h.Face), g));
+        }
+        return result;
+    }
+
+    /// <summary>The collapsed line, e.g. "$25K next 7 days · $32K in 8–30 days · $40K later" ("$10K matured" first).</summary>
+    public static string MaturityLine(IReadOnlyList<MaturityBucket> buckets) =>
+        string.Join(" · ", buckets.Select(b => $"{ShortMoney(b.Face)} {(b.Key is "30d" or "90d" ? "in " : "")}{b.Label}"));
+
+    /// <summary>A compact dollar amount: $950, $2.5K, $25K, $1.2M.</summary>
+    public static string ShortMoney(decimal v)
+    {
+        var a = Math.Abs(v);
+        var s = a >= 1_000_000m ? (a / 1_000_000m).ToString(a >= 10_000_000m ? "0" : "0.#", System.Globalization.CultureInfo.InvariantCulture) + "M"
+            : a >= 1_000m ? (a / 1_000m).ToString(a >= 10_000m ? "0" : "0.#", System.Globalization.CultureInfo.InvariantCulture) + "K"
+            : a.ToString("0", System.Globalization.CultureInfo.InvariantCulture);
+        return (v < 0 ? "-$" : "$") + s;
     }
 
     /// <summary>How the portfolio did against a benchmark today, in percentage points: "beat", "lagged" or "matched"

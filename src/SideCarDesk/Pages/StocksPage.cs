@@ -82,6 +82,9 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
 
     public override void Hidden() { _visible = false; SetReveal(false); }
 
+    /// <summary>Hides the account totals again (the window was minimized or lost focus).</summary>
+    public void Conceal() { if (_revealed) SetReveal(false); }
+
     private static readonly CultureInfo Us = CultureInfo.GetCultureInfo("en-US");
 
     // ---- Formatting (also used by the home tile) ----
@@ -266,8 +269,14 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         if (D(t, "gain") is { } gain) head.Children.Add(Stack(1, Muted("Unrealized gain/loss", 12), Colored(Change(gain, D(t, "gainPct")), UpDown(gain), 17)));
         if (!_revealed && priced) head.Children.Add(Muted("Account totals are hidden: click the eye to show them for 5 minutes.", 12));
         _left.Children.Add(head);
-        foreach (var mt in Arr(_data["insights"], "maturities").Where(m => Int(m, "days") < 0))
-            _left.Children.Add(Colored($"⚠ {Str(mt, "name") ?? Str(mt, "symbol")}: {Str(mt, "note")} ({Str(mt, "date")}): update or remove it", "WarnBrush", 13));
+        if (_data["insights"]?["maturitySummary"] is { } ms) _left.Children.Add(MaturitiesLine(ms));
+        else
+            foreach (var mt in Arr(_data["insights"], "maturities").Where(m => Int(m, "days") < 0))
+                _left.Children.Add(Colored($"⚠ {Str(mt, "name") ?? Str(mt, "symbol")}: {Str(mt, "note")} ({Str(mt, "date")}): update or remove it", "WarnBrush", 13));
+        foreach (var c in Arr(_data["insights"], "concentration"))
+            _left.Children.Add(Colored($"⚠ Single-stock concentration: {Str(c, "symbol")} is {D(c, "weight") ?? 0:0.0}% of {Str(c, "portfolio") ?? "everything"}", "WarnBrush", 13));
+        foreach (var c in Arr(_data["insights"], "largeFunds"))
+            _left.Children.Add(Muted($"Large fund position: {Str(c, "symbol")} is {D(c, "weight") ?? 0:0.0}% of {Str(c, "portfolio") ?? "everything"}", 12));
 
         var portfolios = Arr(_data, "portfolios").Where(p => p is not null).ToList();
         if (portfolios.Count == 0)
@@ -368,8 +377,12 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         title.Children.Add(more);
         _right.Children.Add(title);
         _right.Children.Add(AccountSummary(p, priced));
+        // Single-stock concentration only (the kiosk leaves out cash, CDs, bond funds and diversified funds); a very large
+        // diversified fund gets a quiet note instead.
         foreach (var c in Arr(p, "concentration"))
-            _right.Children.Add(Colored($"⚠ Concentration: {Str(c, "symbol")} is {D(c, "weight") ?? 0:0.0}% of this account", "WarnBrush", 14));
+            _right.Children.Add(Colored($"⚠ Single-stock concentration: {Str(c, "symbol")} is {D(c, "weight") ?? 0:0.0}% of this account", "WarnBrush", 14));
+        foreach (var c in Arr(p, "largeFunds"))
+            _right.Children.Add(Muted($"Large fund position: {Str(c, "symbol")} is {D(c, "weight") ?? 0:0.0}% of this account", 13));
         var line = Arr(p, "sparkline").Select(v => v is JsonValue jv && jv.TryGetValue<double>(out var d) ? d : (double?)null).OfType<double>().ToList();
         if (line.Count >= 2 && _revealed) _right.Children.Add(Stack(2, Muted("Market value, last month (shown while totals are revealed)", 12), LineChart(line, 80, Res(line[^1] >= line[0] ? "OkBrush" : "AlertBrush"))));
 
@@ -597,7 +610,9 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
                 break;
             case "fixed":
                 pos.Children.Add(Stat("Face value", A(D(held, "faceValue") ?? D(held, "shares"))));
-                pos.Children.Add(Stat("Price", D(held, "price") is { } pp ? pp.ToString("0.###", Us) + "% of par" : "Not set"));
+                pos.Children.Add(Stat("Price", D(held, "price") is { } pp ? pp.ToString("0.00#", Us) + "% of par" : "Not set"));
+                // Cost is stored per $1 of face: shown like the price, as % of par (0.995 → 99.50%).
+                pos.Children.Add(Stat("Average cost", D(held, "costPerShare") is { } fc ? (fc * 100).ToString("0.00", Us) + "% of par" : "Not known"));
                 pos.Children.Add(Stat("Rate", D(held, "rate") is { } r ? r.ToString("0.###", Us) + "%" : "--"));
                 pos.Children.Add(Stat("Maturity", Str(held, "maturity") ?? "--"));
                 if (!matured && Str(held, "maturityNote") is { } note) pos.Children.Add(Stat("", note));
@@ -1124,13 +1139,30 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         catch (KioskOfflineException) { Desk.Say("Importing needs the kiosk, and it's out of reach. Try again when it's back.", error: true); return; }
         catch (TimeoutException) { Desk.Say("The kiosk took too long reading that. Try again.", error: true); return; }
         catch (InvalidOperationException ex) { Desk.Say(ex.Message, error: true); return; }
+        catch (HttpRequestException ex) { Desk.Say($"Couldn't reach the kiosk to import: {ex.Message}", error: true); return; }
+        catch (OperationCanceledException) { Desk.Say("The import was cancelled or timed out. Try again.", error: true); return; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or System.Runtime.InteropServices.COMException)
+        {
+            Desk.Say($"Couldn't import that: {ex.Message}", error: true);
+            return;
+        }
+        catch (Exception ex)
+        {
+            // Anything else must not take the desk down mid-import: say what happened and stay on the page.
+            Desk.Say($"The import failed ({ex.GetType().Name}): {ex.Message}", error: true);
+            return;
+        }
         finally { _importing = false; Draw(); }
         if (r.Status is < 200 or > 299 || !Flag(r.Body, "ok"))
         {
             Desk.Say(Str(r.Body, "error") ?? (r.Status == 404 ? "The kiosk doesn't support importing yet (it needs an update)." : $"The kiosk returned HTTP {r.Status}"), error: true);
             return;
         }
-        await ReviewAsync(r.Body!, source);
+        try { await ReviewAsync(r.Body!, source); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Desk.Say($"Couldn't show the review ({ex.GetType().Name}): {ex.Message}", error: true);
+        }
     }
 
     // ---- Screenshots: a long holdings list takes several; they wait here (thumbnails, remove) until Read ----
@@ -1428,9 +1460,93 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         head.Children.Add(Muted("Cash is saved as its amount, CDs and bonds as face value × price (% of par), Other at the price shown, as of today.", 12));
         var isImage = Str(review, "format")?.StartsWith("Screenshot", StringComparison.Ordinal) == true;
         if (isImage) head.Children.Add(Muted("More of the list on another screen? Add more screenshots: they're read and merged into this review (repeated rows dropped).", 12));
+        string KindOf(ReviewRow r) => ReviewKinds[Math.Max(0, r.Kind.SelectedIndex)];
+
+        // The ticked rows as holdings/bulk rows (also what the kiosk matches "Not in this import" against).
+        JsonArray Keep()
+        {
+            var keep = new JsonArray();
+            foreach (var r in rows.Where(r => r.Include.IsChecked == true))
+            {
+                var k = KindOf(r);
+                var sym = r.Symbol.Text.Trim().ToUpperInvariant();
+                var n = ParseNum(r.Shares.Text);
+                if (n is not > 0) continue;
+                if (k == "stock" && (sym.Length == 0 || sym.Contains(' '))) continue;
+                var o = new JsonObject { ["symbol"] = sym.Contains(' ') ? null : sym, ["shares"] = n, ["kind"] = k };
+                if (k != "cash" && ParseNum(r.Cost.Text) is >= 0 and var c) o["costPerShare"] = c;
+                if (k is "fixed" or "other")
+                {
+                    if (ParseNum(r.Price.Text) is not { } pr) continue;
+                    o["price"] = pr;
+                }
+                if (k != "stock")
+                {
+                    o["name"] = Str(r.Original, "description") is { Length: > 0 } d && d != "--" ? d : k == "cash" ? "Cash" : null;
+                    if (k == "fixed") { o["maturity"] = Str(r.Original, "maturity"); o["rate"] = D(r.Original, "rate"); }
+                }
+                if (Str(r.Original, "account") is { } a) o["note"] = $"Imported from {a}";
+                keep.Add(o);
+            }
+            return keep;
+        }
+
+        // Re-importing an account (replace): the holdings this import leaves out, asked live from the kiosk, each with a
+        // "remove" tick that starts unticked. Offline or an older kiosk: the section just stays hidden.
+        var removeTicked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var missingNow = new List<string>();
+        var missingPanel = new StackPanel { Spacing = 4, Visibility = Visibility.Collapsed };
+        var missingRequest = 0;
+        async Task RefreshMissingAsync()
+        {
+            var request = ++missingRequest;
+            await Task.Delay(400); // let a burst of ticks settle
+            if (request != missingRequest) return;
+            if (target.SelectedIndex <= 0 || replace.IsChecked != true) { missingNow.Clear(); missingPanel.Visibility = Visibility.Collapsed; return; }
+            var pid = portfolios[target.SelectedIndex - 1].Id;
+            JsonNode? answer = null;
+            try
+            {
+                var (status, body) = await Client.PostOnceAsync($"/api/stocks/portfolios/{Enc(pid)}/import/missing", new JsonObject { ["rows"] = Keep() }, TimeSpan.FromSeconds(20));
+                if (status is >= 200 and < 300 && Flag(body, "ok")) answer = body;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }
+            if (request != missingRequest) return;
+            var missing = Arr(answer, "missing").Where(m => Str(m, "symbol") is not null).ToList();
+            missingNow.Clear();
+            missingNow.AddRange(missing.Select(m => Str(m, "symbol")!));
+            removeTicked.IntersectWith(missingNow);
+            missingPanel.Children.Clear();
+            if (missing.Count == 0) { missingPanel.Visibility = Visibility.Collapsed; return; }
+            string Label(JsonNode? m) => Str(m, "name") is { Length: > 0 } nm && (Str(m, "symbol")!.StartsWith("FI-", StringComparison.Ordinal) || Str(m, "symbol")!.StartsWith("CASH", StringComparison.Ordinal) || Str(m, "symbol")!.StartsWith("OT-", StringComparison.Ordinal)) ? nm : Str(m, "symbol")!;
+            missingPanel.Children.Add(Colored($"Not in this import: {string.Join(", ", missing.Select(Label))} — remove?", "WarnBrush", 14));
+            missingPanel.Children.Add(Muted("They're in the portfolio but not in this import (sold since, or just not shown). Tick the ones to remove when you save; unticked ones are kept.", 12));
+            foreach (var m in missing)
+            {
+                var sym = Str(m, "symbol")!;
+                var detail = string.Join(" · ", new[] { KindLabel(Str(m, "kind") ?? "stock"), Str(m, "kind") is null or "stock" && D(m, "shares") is { } sh ? $"{Shares(sh)} shares" : null, D(m, "value") is { } v ? A(v) : null }.Where(s => s is not null));
+                var box = new CheckBox { Content = $"Remove {Label(m)} ({detail})", IsChecked = removeTicked.Contains(sym) };
+                box.Checked += (_, _) => removeTicked.Add(sym);
+                box.Unchecked += (_, _) => removeTicked.Remove(sym);
+                missingPanel.Children.Add(box);
+            }
+            missingPanel.Visibility = Visibility.Visible;
+        }
+        target.SelectionChanged += (_, _) => _ = RefreshMissingAsync();
+        replace.Checked += (_, _) => _ = RefreshMissingAsync();
+        replace.Unchecked += (_, _) => _ = RefreshMissingAsync();
+        foreach (var r in rows)
+        {
+            r.Include.Checked += (_, _) => _ = RefreshMissingAsync();
+            r.Include.Unchecked += (_, _) => _ = RefreshMissingAsync();
+            r.Symbol.LostFocus += (_, _) => _ = RefreshMissingAsync();
+        }
+        head.Children.Add(missingPanel);
+        _ = RefreshMissingAsync();
+
         var content = Stack(12, head, new ScrollViewer { Content = grid, MaxHeight = 560 });
         var choice = await Desk.DialogChoiceAsync("Review import", content, "Save ticked rows", isImage ? "Add more screenshots" : null, 1100);
-        string KindOf(ReviewRow r) => ReviewKinds[Math.Max(0, r.Kind.SelectedIndex)];
+        missingRequest++; // a late answer mustn't touch the closed dialog
         if (choice == ContentDialogResult.Secondary)
         {
             // Set the review aside as edited; the screenshot list opens for more pictures.
@@ -1461,37 +1577,19 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         }
         if (choice != ContentDialogResult.Primary) return;
 
-        var keep = new JsonArray();
-        foreach (var r in rows.Where(r => r.Include.IsChecked == true))
-        {
-            var k = KindOf(r);
-            var sym = r.Symbol.Text.Trim().ToUpperInvariant();
-            var n = ParseNum(r.Shares.Text);
-            if (n is not > 0) continue;
-            if (k == "stock" && (sym.Length == 0 || sym.Contains(' '))) continue;
-            var o = new JsonObject { ["symbol"] = sym.Contains(' ') ? null : sym, ["shares"] = n, ["kind"] = k };
-            if (k != "cash" && ParseNum(r.Cost.Text) is >= 0 and var c) o["costPerShare"] = c;
-            if (k is "fixed" or "other")
-            {
-                if (ParseNum(r.Price.Text) is not { } pr) continue;
-                o["price"] = pr;
-            }
-            if (k != "stock")
-            {
-                o["name"] = Str(r.Original, "description") is { Length: > 0 } d && d != "--" ? d : k == "cash" ? "Cash" : null;
-                if (k == "fixed") { o["maturity"] = Str(r.Original, "maturity"); o["rate"] = D(r.Original, "rate"); }
-            }
-            if (Str(r.Original, "account") is { } a) o["note"] = $"Imported from {a}";
-            keep.Add(o);
-        }
+        var keep = Keep();
         if (keep.Count == 0) { Desk.Say("Nothing to save: tick rows with a symbol (or name) and an amount.", error: true); return; }
         var isNew = target.SelectedIndex <= 0;
         var id = isNew ? NewPortfolioId() : portfolios[target.SelectedIndex - 1].Id;
         var body = new JsonObject { ["rows"] = keep };
         if (isNew) body["name"] = string.IsNullOrWhiteSpace(name.Text) ? "Imported" : name.Text.Trim();
         else body["mode"] = replace.IsChecked == true ? "replace" : "add";
+        // Holdings left out of the import that you ticked to remove (replace only; the kiosk removes only ones no row matches).
+        var remove = !isNew && replace.IsChecked == true ? missingNow.Where(removeTicked.Contains).ToList() : [];
+        if (remove.Count > 0) body["remove"] = new JsonArray(remove.Select(s => (JsonNode?)JsonValue.Create(s)).ToArray());
         var count = keep.Count;
-        if ((await Desk.Send($"/api/stocks/portfolios/{Enc(id)}/holdings/bulk", body, "Import holdings", $"Saved {count} holding{(count == 1 ? "" : "s")}")).Accepted)
+        if ((await Desk.Send($"/api/stocks/portfolios/{Enc(id)}/holdings/bulk", body, "Import holdings",
+                $"Saved {count} holding{(count == 1 ? "" : "s")}" + (remove.Count > 0 ? $", removed {remove.Count}" : ""))).Accepted)
         {
             OpenPortfolio(id);
             await ReloadAsync();

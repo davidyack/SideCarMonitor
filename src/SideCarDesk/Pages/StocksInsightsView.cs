@@ -57,7 +57,7 @@ public sealed partial class StocksPage
         iso is not null && DateTime.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d.ToString(format, Us) : iso ?? "";
     private static string Big(double? v) => v switch
     {
-        null => "--",
+        null or <= 0 => "--", // no market cap from Tradier (ETFs, some funds)
         { } d when Math.Abs(d) >= 1e12 => "$" + (d / 1e12).ToString("0.00", Us) + "T",
         { } d when Math.Abs(d) >= 1e9 => "$" + (d / 1e9).ToString("0.00", Us) + "B",
         { } d when Math.Abs(d) >= 1e6 => "$" + (d / 1e6).ToString("0.0", Us) + "M",
@@ -479,7 +479,8 @@ public sealed partial class StocksPage
         var clusters = Arr(e, "clusters").ToList();
         if (clusters.Count > 0)
         {
-            sp.Children.Add(Caps("Move together"));
+            // Exposure, not a risk warning: these holdings tend to move together.
+            sp.Children.Add(Caps("Exposure: holdings that move together"));
             foreach (var c in clusters)
                 sp.Children.Add(Line($"{Str(c, "label")}: {P1(D(c, "weight"))}",
                     $"{string.Join(", ", Arr(c, "symbols").Select(x => x?.GetValue<string>()))} · avg correlation {D(c, "correlation")?.ToString("0.00", Us)}", size: 14));
@@ -498,8 +499,9 @@ public sealed partial class StocksPage
         figs.Children.Add(Figure("Forward annual", Money(D(i, "forwardAnnual")), size: 17, note: "dividends + coupons"));
         figs.Children.Add(Figure("Trailing 12 mo", Money(D(i, "trailing12")), size: 17));
         figs.Children.Add(Figure("Forward yield", P1(D(i, "forwardYieldPct")), size: 17, note: "TTM " + P1(D(i, "ttmYieldPct"))));
-        if (D(i, "maturingNext90") is > 0 and var mat) figs.Children.Add(Figure("CD principal back", Money(mat), size: 17, note: "within 90 days"));
+        if (Ins?["maturitySummary"] is null && D(i, "maturingNext90") is > 0 and var mat) figs.Children.Add(Figure("CD principal back", Money(mat), size: 17, note: "within 90 days"));
         sp.Children.Add(figs);
+        if (Ins?["maturitySummary"] is { } ms) sp.Children.Add(MaturitiesLine(ms));
         var up = Arr(i, "upcoming").ToList();
         if (up.Count > 0)
         {
@@ -507,11 +509,14 @@ public sealed partial class StocksPage
             var table = Table(-64, 1.4, 1, 1);
             foreach (var u in up.Take(10))
             {
-                var maturity = Str(u, "kind") == "maturity";
+                var kind = Str(u, "kind");
+                var maturity = kind == "maturity";
+                var coupon = kind == "coupon";
                 var what = new StackPanel();
-                what.Children.Add(Cell(Str(u, "symbol") ?? "", 14, bold: true));
-                what.Children.Add(Cell(maturity ? "CD / bond matures" : "Dividend" + (Str(u, "exDate") is { } ex ? " · ex " + Date(ex) : "") + (Flag(u, "estimated") ? " · est." : ""), 12, brush: "MutedText"));
-                AddRow(table, Cell(Date(Str(u, "date")), 13), what, NumCell(maturity ? "" : Money(D(u, "perShare")) + "/sh", "MutedText", 12), NumCell(Money(D(u, "amount"))));
+                what.Children.Add(Cell(coupon || maturity ? Str(u, "name") ?? Str(u, "symbol") ?? "" : Str(u, "symbol") ?? "", 14, bold: true));
+                what.Children.Add(Cell(maturity ? "CD / bond matures" : coupon ? "Coupon · est." : "Dividend" + (Str(u, "exDate") is { } ex ? " · ex " + Date(ex) : "") + (Flag(u, "estimated") ? " · est." : ""), 12, brush: "MutedText"));
+                AddRow(table, Cell(Date(Str(u, "date")), 13), what,
+                    NumCell(maturity ? "" : coupon ? (D(u, "perShare") ?? 0).ToString("0.###", Us) + "% of face" : Money(D(u, "perShare")) + "/sh", "MutedText", 12), NumCell(Money(D(u, "amount"))));
             }
             sp.Children.Add(table);
         }
@@ -525,6 +530,12 @@ public sealed partial class StocksPage
         var items = Arr(Ins, "calendar").ToList();
         if (Ins?["calendar"] is null) return null;
         var sp = new StackPanel { Spacing = 6 };
+        // CD / bond maturities as one line that expands, instead of one entry per CD.
+        if (Ins?["maturitySummary"] is { } ms)
+        {
+            sp.Children.Add(MaturitiesLine(ms));
+            items = items.Where(c => Str(c, "kind") != "maturity").ToList();
+        }
         if (items.Count == 0) sp.Children.Add(Muted("Nothing in the next few weeks.", 13));
         foreach (var day in items.GroupBy(c => Str(c, "date") ?? "").Take(14))
         {
@@ -586,8 +597,9 @@ public sealed partial class StocksPage
         var wrap = new WrapPanel { Gap = 28 };
         wrap.Children.Add(Figure("Market value", priced ? Total(D(p, "value")) : "--", size: 26, note: _revealed ? null : "hidden: click the eye"));
         wrap.Children.Add(Figure("Day change", priced ? Change(D(p, "dayChange"), D(p, "dayChangePct")) : "--", UpDown(D(p, "dayChange"))));
+        // The account's total cost basis is masked like its value (value = cost + gain would give the total away).
         wrap.Children.Add(Figure("Unrealized gain/loss", D(p, "gain") is { } g ? Change(g, D(p, "gainPct")) : "--", UpDown(D(p, "gain")),
-            note: D(p, "cost") is { } c ? "cost basis " + Money(c) : null));
+            note: D(p, "cost") is { } c ? "cost basis " + Total(c) : null));
         if (ai?["income"] is { } inc) wrap.Children.Add(Figure("Yield", P1(D(inc, "yieldPct")), note: "est. annual " + Money(D(inc, "annual"))));
         var alloc = p["allocation"];
         if (D(alloc, "cashPct") is { } cp) wrap.Children.Add(Figure("Cash", P1(cp)));
@@ -652,6 +664,7 @@ public sealed partial class StocksPage
         if (ladder.Count > 0)
         {
             var sp = new StackPanel { Spacing = 6 };
+            if (ai["maturities"] is { } ms) sp.Children.Add(MaturitiesLine(ms));
             var max = ladder.Max(r => D(r, "face") ?? 0);
             foreach (var r in ladder)
             {
@@ -664,6 +677,43 @@ public sealed partial class StocksPage
             }
             yield return Panel("CD & bond ladder", sp, "Face value maturing by period, with the average rate");
         }
+    }
+
+    // Whether the maturities line is expanded (this session; every copy follows it).
+    private static bool s_maturitiesOpen;
+
+    /// <summary>
+    /// Upcoming CD / bond maturities as one clickable line ("$25K next 7 days · $32K in 8–30 days · $40K later") that
+    /// expands in place to each window and its CDs (name, maturity date, rate, face). Per-holding amounts: never masked.
+    /// </summary>
+    private static UIElement MaturitiesLine(JsonNode m)
+    {
+        var buckets = Arr(m, "buckets").ToList();
+        var matured = buckets.Any(b => Str(b, "key") == "matured");
+        var details = new StackPanel { Spacing = 2, Margin = new Thickness(22, 2, 0, 0), Visibility = s_maturitiesOpen ? Visibility.Visible : Visibility.Collapsed };
+        foreach (var b in buckets)
+        {
+            var label = Str(b, "label") ?? "";
+            details.Children.Add(Colored((label.Length > 0 ? char.ToUpper(label[0], Us) + label[1..] : "") + " · " + Money(D(b, "face")), Str(b, "key") == "matured" ? "WarnBrush" : "AccentText", 13));
+            foreach (var x in Arr(b, "items"))
+                details.Children.Add(Muted($"{Str(x, "name") ?? Str(x, "symbol")} · {Date(Str(x, "maturity"), "MMM d, yyyy")} · " +
+                    (D(x, "rate") is { } r ? r.ToString("0.00", Us) + "%" : "rate --") + $" · {Money(D(x, "face"))} face", 12));
+        }
+        var text = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 14, Foreground = Res(matured ? "WarnBrush" : "AccentText") };
+        void SetText() => text.Text = $"{(s_maturitiesOpen ? "▾" : "▸")} CD/bond maturities: {Str(m, "line")}";
+        SetText();
+        var head = new HyperlinkButton { Content = text, Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left };
+        ToolTipService.SetToolTip(head, "Click to show or hide each CD");
+        head.Click += (_, _) =>
+        {
+            s_maturitiesOpen = !s_maturitiesOpen;
+            details.Visibility = s_maturitiesOpen ? Visibility.Visible : Visibility.Collapsed;
+            SetText();
+        };
+        var wrap = new StackPanel();
+        wrap.Children.Add(head);
+        wrap.Children.Add(details);
+        return wrap;
     }
 
     /// <summary>A holding's yield from the account's income rows.</summary>

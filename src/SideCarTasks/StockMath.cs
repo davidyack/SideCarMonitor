@@ -23,8 +23,14 @@ public sealed record PortfolioFigures(
 /// <summary>How much of a portfolio's value is cash and fixed income (percent; null when nothing is priced).</summary>
 public sealed record Allocation(decimal? CashPercent, decimal? FixedPercent, decimal Cash, decimal Fixed);
 
-/// <summary>A holding that is more than the threshold share of its portfolio (or of everything).</summary>
-public sealed record Concentration(string Symbol, decimal Weight);
+/// <summary>A holding that is more than the threshold share of its portfolio (or of everything). <see cref="Fund"/>:
+/// a softer "large fund position" note for a diversified fund, not a single-issuer warning.</summary>
+public sealed record Concentration(string Symbol, decimal Weight, bool Fund = false);
+
+/// <summary>How a holding counts for concentration: <see cref="Single"/> = an individual stock (single-issuer equity
+/// risk, the 20% warning), <see cref="Fund"/> = a diversified equity fund / ETF (at most a "large fund position" note),
+/// <see cref="None"/> = cash, CDs / bonds and bond funds (never flagged).</summary>
+public enum ConcentrationClass { None, Fund, Single }
 
 /// <summary>
 /// The Stocks tile's pure math (kept here so it's unit tested): market value, day change from the previous close,
@@ -102,10 +108,28 @@ public static class StockMath
             .ThenBy(h => h.Symbol, StringComparer.Ordinal).Take(count).ToList();
     }
 
-    /// <summary>Holdings over <paramref name="thresholdPercent"/> of the portfolio, biggest first. A one-holding portfolio is not flagged.</summary>
-    public static IReadOnlyList<Concentration> Concentrated(PortfolioFigures p, decimal thresholdPercent = ConcentrationPercent) =>
-        p.Priced < 2 ? [] : p.Holdings.Where(h => h.Weight > thresholdPercent)
-            .OrderByDescending(h => h.Weight).Select(h => new Concentration(h.Symbol, h.Weight!.Value)).ToList();
+    /// <summary>A diversified fund above this percent of the account gets a soft "large fund position" note.</summary>
+    public const decimal FundNotePercent = 50m;
+
+    /// <summary>
+    /// Single-issuer concentration: individual stocks over <paramref name="thresholdPercent"/> of the account's total
+    /// value (cash and fixed income included in the base), biggest first; then diversified funds over
+    /// <see cref="FundNotePercent"/> as softer notes (<see cref="Concentration.Fund"/>). Cash, CDs / bonds and bond funds
+    /// are never flagged. <paramref name="classify"/> defaults to <see cref="SectorMap.ConcentrationOf"/> by symbol and
+    /// kind (callers with quote types and names pass a better one). A one-holding portfolio is not flagged.
+    /// </summary>
+    public static IReadOnlyList<Concentration> Concentrated(PortfolioFigures p, decimal thresholdPercent = ConcentrationPercent,
+        Func<HoldingFigures, ConcentrationClass>? classify = null)
+    {
+        if (p.Priced < 2) return [];
+        classify ??= h => SectorMap.ConcentrationOf(h.Symbol, h.Kind);
+        var classes = p.Holdings.Where(h => h.Weight is not null).Select(h => (H: h, C: classify(h))).ToList();
+        return classes.Where(x => x.C == ConcentrationClass.Single && x.H.Weight > thresholdPercent)
+            .OrderByDescending(x => x.H.Weight).Select(x => new Concentration(x.H.Symbol, x.H.Weight!.Value))
+            .Concat(classes.Where(x => x.C == ConcentrationClass.Fund && x.H.Weight > FundNotePercent)
+                .OrderByDescending(x => x.H.Weight).Select(x => new Concentration(x.H.Symbol, x.H.Weight!.Value, Fund: true)))
+            .ToList();
+    }
 
     /// <summary>Symbols upper-cased and trimmed; the same symbol twice becomes one holding: shares added, cost per share
     /// the share-weighted average (unknown if either side's cost is unknown, unless that side has no shares).</summary>

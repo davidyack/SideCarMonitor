@@ -233,13 +233,51 @@ public sealed partial class StocksPage : UserControl
     /// <summary>New data arrived (UI thread): redraw the read-only views, never a form someone is typing into.</summary>
     public void Refresh()
     {
-        if (_view is View.Overview or View.Portfolio or View.Holding) Render(top: false);
+        if (_view is not (View.Overview or View.Portfolio or View.Holding)) return;
+        // A holding page rebuilt every quote refresh would throw away the chart someone is reading (and reload it):
+        // while the chart is being touched, and for a while after, the redraw waits.
+        if (_view == View.Holding && ChartInUse()) { DeferRefresh(); return; }
+        Render(top: false);
+    }
+
+    private bool _chartTouching;
+    private DateTime _chartTouchedAt;
+    private bool _refreshPending;
+    private DispatcherTimer? _pendingTimer;
+
+    private bool ChartInUse() => _chartTouching || DateTime.Now - _chartTouchedAt < TimeSpan.FromSeconds(20);
+
+    private void ChartTouched(bool down)
+    {
+        _chartTouching = down;
+        _chartTouchedAt = DateTime.Now;
+    }
+
+    private void DeferRefresh()
+    {
+        _refreshPending = true;
+        if (_pendingTimer is null)
+        {
+            _pendingTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+            _pendingTimer.Tick += (_, _) =>
+            {
+                if (_view == View.Holding && ChartInUse()) return;
+                _pendingTimer.Stop();
+                if (!_refreshPending) return;
+                _refreshPending = false;
+                Refresh();
+            };
+        }
+        _pendingTimer.Start();
     }
 
     private void Go(View view, bool top = true)
     {
         _view = view;
         _armed = null;
+        _chartTouching = false;
+        _chartTouchedAt = default;
+        _refreshPending = false;
         Render(top);
     }
 
@@ -371,12 +409,14 @@ public sealed partial class StocksPage : UserControl
         if (s.Allocation.CashPercent is { } cp && s.Allocation.FixedPercent is { } fp && (cp > 0 || fp > 0))
             stack.Children.Add(Caption($"Cash {cp:0.#}% · Fixed income {fp:0.#}%", "MutedText"));
         var today = DateOnly.FromDateTime(DateTime.Today);
-        foreach (var m in s.Maturities)
-        {
-            var matured = m.Days < 0;
-            var line = $"{(matured ? "⚠" : "⏳")} {m.Name ?? m.Symbol}: {HoldingKinds.MaturityNote(m.Date, today)} ({m.Date.ToString("MMM d, yyyy", Us)})" + (m.Value is { } mv ? $" · {Acct(mv)}" : "");
-            stack.Children.Add(Text(line, "FontCaption", matured ? "TileAmber" : "MutedText"));
-        }
+        if (Insights?.Build().Maturities is { } ms) stack.Children.Add(MaturitiesLine(ms));
+        else
+            foreach (var m in s.Maturities)
+            {
+                var matured = m.Days < 0;
+                var line = $"{(matured ? "⚠" : "⏳")} {m.Name ?? m.Symbol}: {HoldingKinds.MaturityNote(m.Date, today)} ({m.Date.ToString("MMM d, yyyy", Us)})" + (m.Value is { } mv ? $" · {Acct(mv)}" : "");
+                stack.Children.Add(Text(line, "FontCaption", matured ? "TileAmber" : "MutedText"));
+            }
 
         if (s.Gainers.Count > 0 || s.Losers.Count > 0)
         {
@@ -385,8 +425,11 @@ public sealed partial class StocksPage : UserControl
             stack.Children.Add(Caption("Biggest movers today", "MutedText"));
             stack.Children.Add(HScroll(movers));
         }
+        // Single-stock concentration only (never cash, CDs or bond funds); a very large diversified fund gets a quiet note.
         foreach (var w in s.Concentration)
-            stack.Children.Add(Text($"⚠ {w.Symbol} is {w.Weight:0}% of {(w.Portfolio is null ? "everything" : w.Portfolio)}", "FontCaption", "TileAmber"));
+            stack.Children.Add(Text($"⚠ {w.Symbol} is {w.Weight:0}% of {(w.Portfolio is null ? "everything" : w.Portfolio)} (single-stock concentration)", "FontCaption", "TileAmber"));
+        foreach (var w in s.LargeFunds ?? [])
+            stack.Children.Add(Caption($"Large fund position: {w.Symbol} is {w.Weight:0}% of {(w.Portfolio is null ? "everything" : w.Portfolio)}", "MutedText"));
         if (s.Portfolios.Count == 0)
             stack.Children.Add(Caption("No portfolios yet. Tap + next to Stocks, then enter holdings, import a CSV from your broker, or read a screenshot.", "MutedText"));
         return Panel(stack);
@@ -469,8 +512,10 @@ public sealed partial class StocksPage : UserControl
         if (f.Gain is not null && f.CostCovered < f.Priced) summaryPanel.Children.Add(Caption($"Unrealized gain/loss covers {f.CostCovered} of {f.Priced} holdings (the rest have no cost basis).", "MutedText"));
         if (!_revealed && f.Priced > 0) summaryPanel.Children.Add(Caption("Market value is hidden: tap the eye to show account totals for 5 minutes.", "MutedText"));
         _body.Children.Add(Panel(summaryPanel));
-        foreach (var c in StockMath.Concentrated(f))
-            _body.Children.Add(Text($"⚠ {c.Symbol} is {c.Weight:0}% of this portfolio", "FontCaption", "TileAmber"));
+        foreach (var c in StockMath.Concentrated(f, classify: StocksService.Classifier(v.Portfolio.Holdings, snap.Quotes)))
+            _body.Children.Add(c.Fund
+                ? Caption($"Large fund position: {c.Symbol} is {c.Weight:0}% of this portfolio", "MutedText")
+                : Text($"⚠ {c.Symbol} is {c.Weight:0}% of this portfolio (single-stock concentration)", "FontCaption", "TileAmber"));
 
         // Every portfolio action lives under "…" in the header; Delete still needs a second tap (shown here).
         _actions.Children.Add(PortfolioMenu(v.Portfolio));
@@ -650,7 +695,7 @@ public sealed partial class StocksPage : UserControl
     private static string UnitPriceText(StocksService.Holding? h, decimal? quoted) => h?.KindOrStock switch
     {
         HoldingKinds.Cash => "--",
-        HoldingKinds.Fixed => h.Price is { } pp ? $"{pp.ToString("0.###", Us)}%" : "--",
+        HoldingKinds.Fixed => h.Price is { } pp ? $"{pp.ToString("0.00#", Us)}%" : "--",
         HoldingKinds.Other => h.Price is { } op ? Money(op) : "--",
         _ => quoted is { } q ? Money(q) : "--",
     };
@@ -921,7 +966,7 @@ public sealed partial class StocksPage : UserControl
         var baseline = range == "1D" && prevClose is { } pc ? pc : values[0];
         var change = values[^1] - baseline;
         var fmt = range == "1D" ? "h:mm tt" : range == "5Y" ? "MMM yyyy" : "MMM d, yyyy";
-        var chart = InteractiveChart(points, Font("FontBody") * 6.5, ChangeBrush(change), range == "1D" ? prevClose : null, cost, fmt);
+        var chart = InteractiveChart(points, Font("FontBody") * 6.5, ChangeBrush(change), range == "1D" ? prevClose : null, cost, fmt, ChartTouched);
         var label = range == "1D" ? (points[0].Time.Date == DateTime.Today ? "Today" : points[0].Time.ToString("ddd MMM d", Us)) : range;
         var wrap = new StackPanel { Spacing = 6 };
         wrap.Children.Add(Text($"{label}: {Change(change, StockMath.PercentChange(baseline, values[^1]))}", "FontCaption", Brush(change)));
@@ -949,12 +994,14 @@ public sealed partial class StocksPage : UserControl
                 break;
             case HoldingKinds.Fixed:
                 items.Add(("Face value", Acct(stored.Shares), null));
-                items.Add(("Price", stored.Price is { } pp ? $"{pp.ToString("0.###", Us)}% of par" : "Not set", null));
+                items.Add(("Price", stored.Price is { } pp ? $"{pp.ToString("0.00#", Us)}% of par" : "Not set", null));
                 items.Add(("Market value", Acct(h.Value), null));
                 items.Add(("Rate", stored.Rate is { } r ? $"{r.ToString("0.###", Us)}%" : "--", null));
                 if (stored.Rate is { } cr && !HoldingKinds.IsMatured(stored.Maturity, today)) items.Add(("Annual coupon", Acct(stored.Shares * cr / 100m), null));
                 items.Add(("Maturity", stored.Maturity is { } m ? m.ToString("MMM d, yyyy", Us) : "--", null));
                 if (HoldingKinds.MaturityNote(stored.Maturity, today) is { } note && note != HoldingKinds.MaturedFlag) items.Add(("", note, null));
+                // Cost is stored per $1 of face: shown like the price, as % of par (0.995 → 99.50%).
+                items.Add(("Average cost", stored.CostPerShare is { } fc ? $"{(fc * 100m).ToString("0.00", Us)}% of par" : "Not set", null));
                 items.Add(("Cost basis", h.Cost is { } c ? Acct(c) : "Not set", null));
                 items.Add(("Unrealized gain/loss", h.Gain is { } g ? AcctChange(g, h.GainPercent) : "--", h.Gain));
                 break;
@@ -1588,6 +1635,7 @@ public sealed partial class StocksPage : UserControl
         _reviewQuotes = null;
         _reviewChecked = false;
         _review = rows.Select(NewReviewRow).ToList();
+        _reviewRemove.Clear();
         _note = string.Join(" ", warnings);
         Go(View.Review);
         _ = CheckReviewAsync();
@@ -1666,10 +1714,13 @@ public sealed partial class StocksPage : UserControl
                 IsOn = _reviewReplace, FontSize = Font("FontBody"), MinHeight = Res<double>("TouchTarget"),
                 OnContent = "Holdings already in it are updated to these amounts", OffContent = "Add these to the holdings already in it",
             };
-            replace.Toggled += (_, _) => _reviewReplace = replace.IsOn;
+            replace.Toggled += (_, _) => { _reviewReplace = replace.IsOn; RenderMissing(); };
             target.Children.Add(replace);
         }
         _body.Children.Add(Panel(target));
+        _missingHost = new StackPanel { Spacing = 6 };
+        _body.Children.Add(_missingHost);
+        RenderMissing();
 
         var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         tools.Children.Add(Btn("", "Tick all", "PanelBorder", () => { foreach (var r in _review) r.Include = StockImportReview.IsSoftFlag(Flag(r)); Render(top: false); }));
@@ -1708,8 +1759,8 @@ public sealed partial class StocksPage : UserControl
             check.RenderTransform = new ScaleTransform { ScaleX = 1.6, ScaleY = 1.6 };
             check.RenderTransformOrigin = new Windows.Foundation.Point(0.3, 0.5);
             AutomationProperties.SetName(check, $"Include {r.Symbol}");
-            check.Checked += (_, _) => { r.Include = true; UpdateSaveText(); };
-            check.Unchecked += (_, _) => { r.Include = false; UpdateSaveText(); };
+            check.Checked += (_, _) => { r.Include = true; UpdateSaveText(); RenderMissing(); };
+            check.Unchecked += (_, _) => { r.Include = false; UpdateSaveText(); RenderMissing(); };
             grid.Children.Add(check);
 
             // Kind: tap to change (Stock → Cash → CD/Bond → Other).
@@ -1786,6 +1837,41 @@ public sealed partial class StocksPage : UserControl
     }
 
     private Button? _saveButton;
+    private StackPanel? _missingHost;
+    // Holdings the import leaves out that you ticked to remove (replace mode): unticked by default, per review.
+    private readonly HashSet<string> _reviewRemove = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The holdings a replace-mode import into an existing portfolio leaves out (none otherwise).</summary>
+    private IReadOnlyList<StocksService.Holding> MissingFromReview() =>
+        _reviewTarget is { } t && _reviewReplace && _svc?.Find(t) is not null ? _svc.NotInImport(t, ReviewHoldings(out _)) : [];
+
+    /// <summary>"Not in this import: X, Y — remove?" with a tick per holding, unticked by default (a re-import of the
+    /// same account otherwise keeps positions you've sold since).</summary>
+    private void RenderMissing()
+    {
+        if (_missingHost is null) return;
+        _missingHost.Children.Clear();
+        var missing = MissingFromReview();
+        _reviewRemove.IntersectWith(missing.Select(h => h.Symbol));
+        if (missing.Count == 0) return;
+        var p = new StackPanel { Spacing = 6 };
+        p.Children.Add(Text($"Not in this import: {string.Join(", ", missing.Select(KindTitle))} — remove?", "FontBody", "TileAmber", bold: true));
+        p.Children.Add(Caption("They're in the portfolio but not in this file or these screenshots (sold since, or just not shown). Tick the ones to remove when you save; unticked ones are kept as they are.", "MutedText"));
+        var snap = _svc!.Snapshot();
+        var figures = snap.Portfolios.FirstOrDefault(v => v.Portfolio.Id == _reviewTarget)?.Figures.Holdings ?? [];
+        foreach (var h in missing)
+        {
+            var value = figures.FirstOrDefault(f => f.Symbol == h.Symbol)?.Value;
+            var label = $"{KindTitle(h)} · {HoldingKinds.Label(h.Kind)}" + (h.KindOrStock == HoldingKinds.Stock ? $" · {Shares(h.Shares)} shares" : "") + (value is { } v ? $" · {Acct(v)}" : "");
+            var box = new CheckBox { IsChecked = _reviewRemove.Contains(h.Symbol), MinHeight = Res<double>("TouchTarget"), Content = new TextBlock { Text = "Remove " + label, FontSize = Font("FontBody"), TextWrapping = TextWrapping.Wrap } };
+            AutomationProperties.SetName(box, $"Remove {KindTitle(h)}");
+            var symbol = h.Symbol;
+            box.Checked += (_, _) => _reviewRemove.Add(symbol);
+            box.Unchecked += (_, _) => _reviewRemove.Remove(symbol);
+            p.Children.Add(box);
+        }
+        _missingHost.Children.Add(Panel(p));
+    }
 
     private void UpdateSaveText()
     {
@@ -1799,8 +1885,27 @@ public sealed partial class StocksPage : UserControl
 
     private void SaveReview()
     {
+        var holdings = ReviewHoldings(out var skipped);
+        if (holdings.Count == 0) { _note = "Nothing to save: tick rows with a symbol (or name) and an amount."; Render(top: true); return; }
+        var existing = _reviewTarget is { } t && _svc!.Find(t) is not null;
+        var replace = existing && _reviewReplace;
+        // Only holdings still left out by what's being saved now (the ticks may have changed since the list was drawn).
+        var remove = replace ? MissingFromReview().Select(h => h.Symbol).Where(_reviewRemove.Contains).ToList() : [];
+        var id = existing ? _reviewTarget! : _svc!.AddPortfolio(string.IsNullOrWhiteSpace(_reviewNewName) ? "Imported" : _reviewNewName).Id;
+        _svc.ImportHoldings(id, holdings, replace, remove);
+        _pid = id;
+        _note = $"Saved {holdings.Count} holding{(holdings.Count == 1 ? "" : "s")}" + (remove.Count > 0 ? $", removed {remove.Count} not in the import" : "") +
+                (skipped > 0 ? $"; skipped {skipped} without a symbol, an amount or a price." : ".");
+        _review = [];
+        _reviewRemove.Clear();
+        Go(View.Portfolio);
+    }
+
+    /// <summary>The ticked review rows as holdings to save; <paramref name="skipped"/> counts ticked rows that can't be saved.</summary>
+    private List<StocksService.Holding> ReviewHoldings(out int skipped)
+    {
         var holdings = new List<StocksService.Holding>();
-        var skipped = 0;
+        skipped = 0;
         var today = DateOnly.FromDateTime(DateTime.Today);
         foreach (var r in _review.Where(r => r.Include))
         {
@@ -1827,14 +1932,7 @@ public sealed partial class StocksPage : UserControl
                 Maturity = r.Kind == HoldingKinds.Fixed ? r.Maturity : null, Rate = r.Kind == HoldingKinds.Fixed ? r.Rate : null, Note = note,
             });
         }
-        if (holdings.Count == 0) { _note = "Nothing to save: tick rows with a symbol (or name) and an amount."; Render(top: true); return; }
-        var existing = _reviewTarget is { } t && _svc!.Find(t) is not null;
-        var id = existing ? _reviewTarget! : _svc!.AddPortfolio(string.IsNullOrWhiteSpace(_reviewNewName) ? "Imported" : _reviewNewName).Id;
-        _svc.ImportHoldings(id, holdings, replace: existing && _reviewReplace);
-        _pid = id;
-        _note = $"Saved {holdings.Count} holding{(holdings.Count == 1 ? "" : "s")}" + (skipped > 0 ? $"; skipped {skipped} without a symbol, an amount or a price." : ".");
-        _review = [];
-        Go(View.Portfolio);
+        return holdings;
     }
 
     // ---- Building blocks ----------------------------------------------------------------------------

@@ -63,15 +63,20 @@ public sealed record InsightStory(string Story, IReadOnlyList<string> Watch, IRe
     /// <summary>
     /// The scheduled slot that's due now (Eastern), or null: the latest slot time at or before <paramref name="nowEastern"/>
     /// on a trading day, when the story wasn't already written at or after it today. A slot is skipped once it's more than
-    /// <paramref name="graceHours"/> old (the kiosk was off), except the last one of the day.
+    /// <paramref name="graceHours"/> old (the kiosk was off), except the last one of the day. An attempt that started
+    /// at or after the slot (<paramref name="lastStartedEastern"/>, even one that failed) counts as that slot's turn, so a
+    /// failing story is tried once per slot instead of burning the day's budget, and nothing is due within
+    /// <paramref name="minGapMinutes"/> of the last attempt.
     /// </summary>
-    public static TimeOnly? DueSlot(IReadOnlyList<TimeOnly> slots, DateTime nowEastern, bool tradingDay, DateTime? lastWrittenEastern, double graceHours = 3)
+    public static TimeOnly? DueSlot(IReadOnlyList<TimeOnly> slots, DateTime nowEastern, bool tradingDay, DateTime? lastWrittenEastern, double graceHours = 3,
+        DateTime? lastStartedEastern = null, int minGapMinutes = 15)
     {
         if (!tradingDay || slots.Count == 0) return null;
         var now = TimeOnly.FromDateTime(nowEastern);
         var due = slots.Where(s => s <= now).Cast<TimeOnly?>().LastOrDefault();
         if (due is not { } slot) return null;
         var slotAt = nowEastern.Date + slot.ToTimeSpan();
+        if (lastStartedEastern is { } started && (started >= slotAt || nowEastern - started < TimeSpan.FromMinutes(minGapMinutes))) return null;
         if (lastWrittenEastern is { } last && last >= slotAt) return null;
         if (slot != slots[^1] && nowEastern - slotAt > TimeSpan.FromHours(graceHours)) return null;
         return slot;

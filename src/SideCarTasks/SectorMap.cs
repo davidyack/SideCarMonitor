@@ -27,15 +27,26 @@ public static class SectorMap
         ["SCHD"] = (BroadUs, "Dividend equity"), ["VYM"] = (BroadUs, "Dividend equity"), ["DGRO"] = (BroadUs, "Dividend equity"), ["NOBL"] = (BroadUs, "Dividend equity"),
         ["VUG"] = (BroadUs, "Large growth"), ["SCHG"] = (BroadUs, "Large growth"), ["VTV"] = (BroadUs, "Large value"), ["RSP"] = (BroadUs, "S&P 500 equal weight"),
         ["JEPI"] = (BroadUs, "Covered calls"), ["JEPQ"] = (BroadUs, "Covered calls"),
+        ["SCHA"] = (BroadUs, "Small caps"), ["VXF"] = (BroadUs, "Extended market"), ["SCHM"] = (BroadUs, "Mid caps"), ["SCHX"] = (BroadUs, "Large caps"),
+        ["SCHK"] = (BroadUs, "Large caps"), ["SCHV"] = (BroadUs, "Large value"), ["IWB"] = (BroadUs, "Large caps"), ["IWF"] = (BroadUs, "Large growth"),
+        ["IWD"] = (BroadUs, "Large value"), ["IWR"] = (BroadUs, "Mid caps"), ["IWN"] = (BroadUs, "Small caps"), ["IWO"] = (BroadUs, "Small caps"),
+        ["VBR"] = (BroadUs, "Small caps"), ["VBK"] = (BroadUs, "Small caps"), ["AVUV"] = (BroadUs, "Small caps"), ["VIG"] = (BroadUs, "Dividend equity"),
         // International
         ["VXUS"] = (International, null), ["VEA"] = (International, "Developed markets"), ["EFA"] = (International, "Developed markets"),
         ["IEFA"] = (International, "Developed markets"), ["VWO"] = (International, "Emerging markets"), ["EEM"] = (International, "Emerging markets"),
         ["IEMG"] = (International, "Emerging markets"), ["VTIAX"] = (International, null),
+        ["SCHF"] = (International, "Developed markets"), ["SCHE"] = (International, "Emerging markets"), ["SCHC"] = (International, "Developed markets"),
+        ["IXUS"] = (International, null), ["ACWX"] = (International, null), ["VEU"] = (International, null),
         // Bond funds
         ["BND"] = (Bonds, "Aggregate bonds"), ["AGG"] = (Bonds, "Aggregate bonds"), ["TLT"] = (Bonds, "Long Treasuries"), ["IEF"] = (Bonds, "Treasuries"),
         ["SHY"] = (Bonds, "Short Treasuries"), ["BIL"] = (Bonds, "T-bills"), ["SGOV"] = (Bonds, "T-bills"), ["VGSH"] = (Bonds, "Short Treasuries"),
         ["TIP"] = (Bonds, "TIPS"), ["LQD"] = (Bonds, "Corporate bonds"), ["HYG"] = (Bonds, "High yield"), ["JNK"] = (Bonds, "High yield"),
         ["MUB"] = (Bonds, "Municipal bonds"), ["VBTLX"] = (Bonds, "Aggregate bonds"), ["BSV"] = (Bonds, "Short bonds"),
+        ["SCHZ"] = (Bonds, "Aggregate bonds"), ["SCHP"] = (Bonds, "TIPS"), ["SCHO"] = (Bonds, "Short Treasuries"), ["SCHR"] = (Bonds, "Treasuries"),
+        ["VGIT"] = (Bonds, "Treasuries"), ["VGLT"] = (Bonds, "Long Treasuries"), ["IAGG"] = (Bonds, "International bonds"), ["BNDX"] = (Bonds, "International bonds"),
+        ["STIP"] = (Bonds, "TIPS"), ["VTIP"] = (Bonds, "TIPS"), ["VWOB"] = (Bonds, "Emerging-market bonds"), ["EMB"] = (Bonds, "Emerging-market bonds"),
+        ["VCIT"] = (Bonds, "Corporate bonds"), ["VCSH"] = (Bonds, "Corporate bonds"), ["IGSB"] = (Bonds, "Corporate bonds"), ["IUSB"] = (Bonds, "Aggregate bonds"),
+        ["GOVT"] = (Bonds, "Treasuries"), ["SPTL"] = (Bonds, "Long Treasuries"), ["USFR"] = (Bonds, "T-bills"), ["TFLO"] = (Bonds, "T-bills"), ["JPST"] = (Bonds, "Short bonds"),
         // Commodities
         ["GLD"] = (Commodities, "Gold"), ["IAU"] = (Commodities, "Gold"), ["SLV"] = (Commodities, "Silver"), ["USO"] = ("Energy", "Crude oil"), ["DBC"] = (Commodities, null),
         // Sector funds
@@ -46,7 +57,7 @@ public static class SectorMap
         ["XLV"] = ("Healthcare", null), ["VHT"] = ("Healthcare", null), ["XBI"] = ("Healthcare", "Biotech"), ["IBB"] = ("Healthcare", "Biotech"),
         ["XLI"] = ("Industrials", null), ["ITA"] = ("Industrials", "Aerospace & defense"), ["XAR"] = ("Industrials", "Aerospace & defense"),
         ["XLY"] = ("Consumer Cyclical", null), ["XLP"] = ("Consumer Defensive", null), ["XLU"] = ("Utilities", null), ["VPU"] = ("Utilities", null),
-        ["XLB"] = ("Basic Materials", null), ["XLRE"] = ("Real Estate", null), ["VNQ"] = ("Real Estate", "REITs"), ["XLC"] = ("Communication Services", null),
+        ["XLB"] = ("Basic Materials", null), ["XLRE"] = ("Real Estate", null), ["VNQ"] = ("Real Estate", "REITs"), ["SCHH"] = ("Real Estate", "REITs"), ["XLC"] = ("Communication Services", null),
         // Common names whose theme is finer than their sector
         ["WES"] = ("Energy", "Midstream / MLPs"), ["PAGP"] = ("Energy", "Midstream / MLPs"), ["PAA"] = ("Energy", "Midstream / MLPs"),
         ["EPD"] = ("Energy", "Midstream / MLPs"), ["ET"] = ("Energy", "Midstream / MLPs"), ["MPLX"] = ("Energy", "Midstream / MLPs"),
@@ -67,6 +78,35 @@ public static class SectorMap
         308 => "Communication Services", 309 => "Energy", 310 => "Industrials", 311 => "Technology",
         _ => null,
     };
+
+    // The static entries that are funds (sector / theme ETFs; the broad, international, bond and commodity groups are
+    // funds by their sector). Everything else in the map is an individual company.
+    private static readonly HashSet<string> SectorFunds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "USO", "XLE", "VDE", "XOP", "AMLP", "MLPA", "EMLP", "MLPX", "XLK", "VGT", "SMH", "SOXX", "XLF", "VFH", "KRE", "XLV", "VHT", "XBI", "IBB",
+        "XLI", "ITA", "XAR", "XLY", "XLP", "XLU", "VPU", "XLB", "XLRE", "VNQ", "SCHH", "XLC",
+    };
+
+    /// <summary>
+    /// How a holding counts for single-position concentration (<see cref="StockMath.Concentrated"/>): cash, CDs / bonds
+    /// and bond funds never (fixed income isn't single-issuer equity risk); diversified funds and ETFs (broad, international,
+    /// sector, commodity; anything Tradier calls an ETF or mutual fund; Other holdings, which are mostly mutual funds) as a
+    /// fund; individual stocks as single.
+    /// </summary>
+    /// <param name="quoteType">Tradier's quote type ("stock", "etf", "mutual_fund", "index"), when known.</param>
+    /// <param name="name">The quote's description or the holding's name, when known (bond fund words).</param>
+    public static ConcentrationClass ConcentrationOf(string symbol, string? kind, string? quoteType = null, string? name = null)
+    {
+        var k = HoldingKinds.Normalize(kind);
+        if (k is HoldingKinds.Cash or HoldingKinds.Fixed) return ConcentrationClass.None;
+        var known = Known(symbol);
+        if (known?.Sector is Bonds or Cash or FixedIncome) return ConcentrationClass.None;
+        var fundByName = FromFundName(name);
+        var isFund = k == HoldingKinds.Other || quoteType is "etf" or "mutual_fund" or "fund" or "closed_end_fund"
+                     || known?.Sector is BroadUs or International or Commodities || SectorFunds.Contains(StockMath.NormalizeSymbol(symbol));
+        if (isFund) return fundByName == Bonds ? ConcentrationClass.None : ConcentrationClass.Fund;
+        return ConcentrationClass.Single;
+    }
 
     /// <summary>The static entry for a symbol (ETFs, funds, a few common names), or null.</summary>
     public static (string Sector, string? Theme)? Known(string symbol) => Static.TryGetValue(StockMath.NormalizeSymbol(symbol), out var e) ? e : null;
@@ -105,8 +145,12 @@ public static class SectorMap
     {
         if (string.IsNullOrWhiteSpace(name)) return null;
         var n = " " + name.ToLowerInvariant() + " ";
+        // A US fund ("U.S. Small-Cap", "US Total Market") is never international unless it says ex-US.
+        var us = (n.Contains(" u.s.", StringComparison.Ordinal) || n.Contains(" us ", StringComparison.Ordinal) || n.Contains(" usa ", StringComparison.Ordinal) || n.Contains("america", StringComparison.Ordinal))
+                 && !n.Contains(" ex-u", StringComparison.Ordinal) && !n.Contains(" ex u", StringComparison.Ordinal);
         foreach (var (words, sector) in NameRules)
-            if (words.Any(w => n.Contains(w, StringComparison.Ordinal))) return sector;
+            if ((sector != International || !us) && words.Any(w => n.Contains(w, StringComparison.Ordinal))) return sector;
+        if (us) return BroadUs;
         return null;
     }
 
