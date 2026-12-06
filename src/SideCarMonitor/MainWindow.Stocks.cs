@@ -28,6 +28,8 @@ public sealed partial class MainWindow
             _stocks.Start();
         }
         StocksView.Initialize(_stocks, () => _vision, () => WinRT.Interop.WindowNative.GetWindowHandle(this));
+        // The gateway is created earlier (StartAssistant), before this runs: hand it the service now.
+        if (_gateway is not null) { _gateway.Stocks = _stocks; _gateway.StocksVision = () => _vision; }
         UpdateStocksTile();
     }
 
