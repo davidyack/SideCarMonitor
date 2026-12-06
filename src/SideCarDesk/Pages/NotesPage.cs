@@ -323,6 +323,8 @@ public sealed class NotesPage(Desk desk) : DeskPage(desk)
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = true;
             core.WebMessageReceived += (_, e) => Received(e.WebMessageAsJson);
+            // Ctrl+0..9 (the rail's tile shortcuts) typed inside the editor never reach the window, so the page hands them over.
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(TileKeysScript);
             // Links open in the browser, never inside the editor.
             core.NavigationStarting += (_, e) =>
             {
@@ -340,12 +342,26 @@ public sealed class NotesPage(Desk desk) : DeskPage(desk)
         }
     }
 
+    private const string TileKeysScript = """
+        document.addEventListener('keydown', (e) => {
+          const m = /^Digit([0-9])$/.exec(e.code || '');
+          if (!m || !e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || !window.chrome?.webview) return;
+          e.preventDefault();
+          e.stopPropagation();
+          window.chrome.webview.postMessage({ type: 'tile', n: Number(m[1]) });
+        }, true);
+        """;
+
     private void Received(string json)
     {
         JsonNode? msg;
         try { msg = JsonNode.Parse(json); } catch { return; }
         switch (Str(msg, "type"))
         {
+            case "tile": // Ctrl+0..9 in the editor: save what's pending (leaving the page flushes too), then switch
+                Flush();
+                Desk.TileShortcut?.Invoke((int?)msg?["n"] ?? -1);
+                break;
             case "ready":
                 _editorReady = true;
                 if (_note is not null) SendLoad(false);

@@ -209,6 +209,7 @@ private fun NoisyRow(vm: AppViewModel, a: app.sidecarmonitor.data.XAccountInfo, 
     val scope = rememberCoroutineScope()
     var confirm by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
+    val context = LocalContext.current
     FCard(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Avatar(a.name, 36)
@@ -222,7 +223,13 @@ private fun NoisyRow(vm: AppViewModel, a: app.sidecarmonitor.data.XAccountInfo, 
                     confirm = false
                     scope.launch { status = vm.kiosk?.xUnfollow(a.id)?.let { "Couldn't: $it" } ?: "Unfollowed"; onChanged() }
                 }
-            } else if (status.isBlank()) SecondaryButton("Unfollow") { confirm = true }
+            } else {
+                // Their page on X (the X app if installed); no API call.
+                if (a.username.isNotBlank()) QuietButton("Profile") {
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://x.com/" + Uri.encode(a.username.removePrefix("@"))))) }
+                }
+                if (status.isBlank()) SecondaryButton("Unfollow") { confirm = true }
+            }
         }
     }
 }

@@ -240,6 +240,9 @@ public sealed partial class XPage : UserControl
         return actions;
     }
 
+    /// <summary>An account's page on X (opens the X app or the browser; no API call).</summary>
+    private static string ProfileUrl(string username) => $"https://x.com/{Uri.EscapeDataString(username.TrimStart('@'))}";
+
     private static void Open(string url) { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); } catch { } }
 
     private TextBlock Heading(string t) => new() { Text = t, FontSize = Font("FontTitle"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
@@ -268,7 +271,12 @@ public sealed partial class XPage : UserControl
         {
             SidePanel.Children.Add(Small("For your SideCar list:", "AccentText"));
             foreach (var a in cands.Take(25))
-                SidePanel.Children.Add(Small($"✓ {a.Name} @{a.Username}  ({a.Signal + a.YourSignal}/{a.Seen} signal)", "AccentText"));
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                row.Children.Add(Small($"✓ {a.Name} @{a.Username}  ({a.Signal + a.YourSignal}/{a.Seen} signal)", "AccentText"));
+                if (a.Username.Length > 0) row.Children.Add(Chip("Open profile", "PanelBorder", () => Open(ProfileUrl(a.Username))));
+                SidePanel.Children.Add(row);
+            }
             SidePanel.Children.Add(Small("Create list on X comes once there are enough (needs one more sign-in for the list permission)."));
         }
         if (noisy.Count > 0)
@@ -278,6 +286,7 @@ public sealed partial class XPage : UserControl
             {
                 var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
                 row.Children.Add(Small($"{a.Name} @{a.Username} ({a.Seen - a.Signal}/{a.Seen} noise)"));
+                if (a.Username.Length > 0) row.Children.Add(Chip("Open profile", "PanelBorder", () => Open(ProfileUrl(a.Username))));
                 if (_confirmUnfollow == a.Id)
                 {
                     row.Children.Add(Chip("Yes, unfollow", "AlertBrush", async () => { _confirmUnfollow = null; var err = await Task.Run(() => _feed.UnfollowAsync(a.Id)); _note = err is null ? $"Unfollowed @{a.Username}" : $"Couldn't unfollow: {err}"; Render(true); }));

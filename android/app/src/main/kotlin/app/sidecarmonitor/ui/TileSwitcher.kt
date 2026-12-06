@@ -56,11 +56,11 @@ import androidx.compose.ui.unit.sp
  */
 val LocalTileSwitcher = staticCompositionLocalOf<(() -> Unit)?> { null }
 
-/** The header button; nothing when no switcher is provided. */
+/** The header button; nothing when no switcher is provided. [beforeOpen] runs first (e.g. the note editor saves). */
 @Composable
-fun TileSwitcherButton() {
+fun TileSwitcherButton(beforeOpen: () -> Unit = {}) {
     val open = LocalTileSwitcher.current ?: return
-    IconButton(onClick = open, modifier = Modifier.size(56.dp)) { Icon(Icons.Filled.GridView, "Switch tiles") }
+    IconButton(onClick = { beforeOpen(); open() }, modifier = Modifier.size(56.dp)) { Icon(Icons.Filled.GridView, "Switch tiles") }
 }
 
 private data class SwitchTile(val screen: Screen, val label: String, val icon: ImageVector?, val color: Color)

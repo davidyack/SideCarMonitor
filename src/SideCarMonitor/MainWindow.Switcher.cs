@@ -138,6 +138,7 @@ public sealed partial class MainWindow
         if (_switcher is null || _switcherTiles is null || _switcherSlide is null) return;
         var current = CurrentPageKey();
         TouchRecent(current);
+        if (current == "notes") NotesView.SavePending(); // an open note's last edits are saved before you go anywhere
 
         var recent = _recentPages.Where(k => k != current).Take(3).ToList();
         var ordered = recent.Select(k => SwitchTiles.First(t => t.Key == k))

@@ -58,6 +58,7 @@ fun LinkedInScreen(vm: AppViewModel, onBack: () -> Unit) {
     var loaded by remember { mutableStateOf(false) }
     var person by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var nowIds by remember { mutableStateOf<List<String>>(emptyList()) }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
 
@@ -127,6 +128,9 @@ fun LinkedInScreen(vm: AppViewModel, onBack: () -> Unit) {
                                     Text(s.author, color = Fluent.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(if (s.suppressed) "Muted" else if (s.posts == 0) "No posts lately" else "${s.signal} of ${s.posts} posts were signal" + if (s.ads > 0) " · ${s.ads} ads" else "",
                                         color = Fluent.Text2, fontSize = 13.sp)
+                                }
+                                if (s.authorUrl.startsWith("https://")) QuietButton("Profile") {
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(s.authorUrl))) }
                                 }
                                 SecondaryButton(if (s.suppressed) "Unmute" else "Mute") { scope.launch { vm.kiosk?.linkedInSuppress(s.author, !s.suppressed); reload() } }
                             }

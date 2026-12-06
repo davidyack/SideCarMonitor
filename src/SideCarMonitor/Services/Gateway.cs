@@ -545,7 +545,7 @@ public sealed class Gateway : IAsyncDisposable
                 lastRun = s.LastRun, lastRunResult = s.LastRunResult, digest = s.Digest, digestAt = s.DigestAt,
                 signal = li.Signal.Take(60).Select(PostJson), noise = li.Noise.Take(60).Select(PostJson),
                 health = li.Health().ToString(),
-                sources = li.NoisySources().Take(40).Select(x => new { author = x.Author, headline = x.Headline, posts = x.Posts, signal = x.Signal, ads = x.Ads, suppressed = x.Suppressed }),
+                sources = li.NoisySources().Take(40).Select(x => new { author = x.Author, headline = x.Headline, authorUrl = x.AuthorUrl, posts = x.Posts, signal = x.Signal, ads = x.Ads, suppressed = x.Suppressed }),
                 podcast = new
                 {
                     status = s.PodcastStatus, at = s.PodcastAt, seconds = Math.Round(s.PodcastSeconds), posts = s.PodcastPostIds.Count,
