@@ -165,6 +165,62 @@ public partial class App : Application
             return;
         }
 
+        // "--stocks-test <out.json> [symbol ...]": read-only Tradier market-data calls (clock, quotes, history, time and
+        // sales, lookup) with the parsed results written out, for checking the client. The token is never written.
+        if (cl.Contains("--stocks-test", StringComparer.OrdinalIgnoreCase))
+        {
+            var rest = cl.SkipWhile(x => !x.Equals("--stocks-test", StringComparison.OrdinalIgnoreCase)).Skip(1).ToList();
+            _ = Task.Run(async () =>
+            {
+                var outPath = rest.Count > 0 ? rest[0] : Path.Combine(Path.GetTempPath(), "stocks-test.json");
+                var symbols = rest.Count > 1 ? rest.Skip(1).ToList() : ["AAPL", "MSFT", "SPY", "VTSAX", "NOSUCHSYMBOLX"];
+                var report = new System.Text.Json.Nodes.JsonObject();
+                var json = new System.Text.Json.JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase };
+                async Task Step(string name, Func<Task<object?>> call)
+                {
+                    try { report[name] = System.Text.Json.JsonSerializer.SerializeToNode(await call(), json); }
+                    catch (Exception ex) { report[name] = $"{ex.GetType().Name}: {ex.Message}"; }
+                }
+                var t = new Services.Tradier();
+                report["hasToken"] = t.HasToken;
+                report["sandbox"] = t.Sandbox;
+                report["problem"] = t.Problem;
+                Services.Tradier.MarketClock? clock = null;
+                await Step("clock", async () => clock = await t.ClockAsync());
+                await Step("quotes", async () => await t.QuotesAsync(symbols));
+                await Step("quoteSingle", async () => await t.QuotesAsync([symbols[0]]));
+                var today = DateOnly.FromDateTime(DateTime.Today);
+                await Step("historyDaily1M", async () => await t.HistoryAsync(symbols[0], "daily", today.AddMonths(-1), today));
+                await Step("historyWeekly5YCount", async () => (await t.HistoryAsync(symbols[0], "weekly", today.AddYears(-5), today)).Count);
+                await Step("historySingleDay", async () => await t.HistoryAsync(symbols[0], "daily", today.AddDays(-6), today.AddDays(-6)));
+                await Step("timesales5min", async () =>
+                {
+                    var day = clock is { } c && DateOnly.TryParse(c.Date, out var d) ? d : today;
+                    for (var back = 0; back < 6; back++)
+                    {
+                        var date = day.AddDays(-back);
+                        if (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) continue;
+                        var pts = await t.TimeSalesAsync(symbols[0], "5min", date.ToDateTime(new TimeOnly(9, 30)), date.ToDateTime(new TimeOnly(16, 0)));
+                        if (pts.Count > 0) return new { date, count = pts.Count, first = pts[0], last = pts[^1] };
+                    }
+                    return null;
+                });
+                await Step("lookupAAP", async () => (await t.LookupAsync("AAP")).Take(5).ToList());
+                Services.Tradier.LookupTypes = "stock,etf,index";
+                await Step("lookupAAPNoFunds", async () => (await t.LookupAsync("AAP")).Take(5).ToList());
+                Services.Tradier.LookupTypes = "stock,etf,index,mutual_fund";
+                await Step("lookupVTSA", async () => (await t.LookupAsync("VTSA")).Take(5).ToList());
+                await Step("searchApple", async () => (await t.SearchAsync("apple")).Take(5).ToList());
+                await Step("findApple", async () => await t.FindAsync("apple", 5));
+                await Step("findMsft", async () => await t.FindAsync("MSFT", 5));
+                await Step("lookupNone", async () => await t.LookupAsync("zzqqxxnotathing"));
+                await Step("refusedPath", () => Task.FromResult<object?>(SideCarTasks.TradierPolicy.IsAllowed("GET", "accounts/x/orders") ? "ALLOWED (bad)" : "refused"));
+                File.WriteAllText(outPath, report.ToJsonString(json));
+                Environment.Exit(0);
+            });
+            return;
+        }
+
         // "--decide-test <out.json> <question> <text> [label ...]": one call of the agent's decide tool, for checking.
         if (cl.Contains("--decide-test", StringComparer.OrdinalIgnoreCase))
         {

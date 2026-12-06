@@ -344,8 +344,13 @@
                 </Grid>
             </Button>
 
-            <!-- LinkedIn (signal from your feed, read daily) -->
-            <Button x:Name="LinkedInTile" Grid.Column="3" Style="{StaticResource MetroTile}"
+            <!-- LinkedIn (signal from your feed, read daily) above a short Stocks tile -->
+            <Grid Grid.Column="3" RowSpacing="{StaticResource Gap}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="2*" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+            <Button x:Name="LinkedInTile" Style="{StaticResource MetroTile}"
                     Background="{StaticResource TileSky}" Padding="{StaticResource TilePadding}"
                     Click="LinkedInTile_Click" AutomationProperties.Name="LinkedIn">
                 <Grid>
@@ -360,6 +365,26 @@
                     </StackPanel>
                 </Grid>
             </Button>
+            <!-- Stocks (portfolio value and today's change; green up, red down) -->
+            <Button x:Name="StocksTile" Grid.Row="1" Style="{StaticResource MetroTile}"
+                    Background="{StaticResource TileSteel}" Padding="{StaticResource TilePadding}"
+                    Click="StocksTile_Click" AutomationProperties.Name="Stocks">
+                <Grid>
+                    <FontIcon Glyph="&#xE9D2;" FontSize="{StaticResource FontIcon}" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                    <TextBlock x:Name="StocksTileValue" Text="--" FontSize="{StaticResource FontTitle}"
+                               HorizontalAlignment="Right" VerticalAlignment="Top" />
+                    <Grid VerticalAlignment="Bottom" ColumnSpacing="{StaticResource Gap}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Stocks" FontSize="{StaticResource FontBody}" VerticalAlignment="Bottom" />
+                        <TextBlock x:Name="StocksTileDetail" Grid.Column="1" Text="" FontSize="{StaticResource FontCaption}"
+                                   HorizontalAlignment="Right" VerticalAlignment="Bottom" TextTrimming="CharacterEllipsis" />
+                    </Grid>
+                </Grid>
+            </Button>
+            </Grid>
 
             <!-- Workstream (CoWorkStream Personal: what your agents are waiting on you for) above a short X tile -->
             <Grid Grid.Column="4" RowSpacing="{StaticResource Gap}">
@@ -558,6 +583,7 @@
         <controls:MailPage x:Name="MailView" Visibility="Collapsed" />
         <controls:NotesPage x:Name="NotesView" Visibility="Collapsed" />
         <controls:WorkStreamPage x:Name="WorkStreamView" Visibility="Collapsed" />
+        <controls:StocksPage x:Name="StocksView" Visibility="Collapsed" />
 
         <!-- ===================== Pair phone (QR code) ===================== -->
         <Grid x:Name="PairingPage" Visibility="Collapsed" Background="{StaticResource KioskBackground}"

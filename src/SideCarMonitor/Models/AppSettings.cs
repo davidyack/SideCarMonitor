@@ -13,6 +13,7 @@ public sealed class AppSettings
     public GatewaySettings Gateway { get; set; } = new();
     public NotesSettings Notes { get; set; } = new();
     public CoWorkStreamSettings CoWorkStream { get; set; } = new();
+    public StocksSettings Stocks { get; set; } = new();
     public List<CameraConfig> Cameras { get; set; } = [];
 
     public static string SettingsDirectory { get; } =
@@ -150,6 +151,18 @@ public sealed class CoWorkStreamSettings
     /// <summary>Quiet hours (24-hour clock): no voice or chime.</summary>
     public int QuietFrom { get; set; } = 22;
     public int QuietUntil { get; set; } = 7;
+}
+
+/// <summary>
+/// The Stocks tile: portfolios with read-only Tradier market data (token in %APPDATA%\SideCarMonitor\tradier-token.txt).
+/// </summary>
+public sealed class StocksSettings
+{
+    public bool Enabled { get; set; } = true;
+    /// <summary>Quote refresh while the market is open (pre/post sessions: 5 minutes; closed: 15 minutes).</summary>
+    public int RefreshSeconds { get; set; } = 60;
+    /// <summary>A day move this big (percent) will be called out (used from milestone 2).</summary>
+    public double BigMovePercent { get; set; } = 5;
 }
 
 /// <summary>The master copy of the notes the desk and phone apps sync with (see NoteStore).</summary>

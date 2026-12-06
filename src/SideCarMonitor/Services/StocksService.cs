@@ -1,0 +1,474 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using SideCarMonitor.Models;
+using SideCarTasks;
+
+namespace SideCarMonitor.Services;
+
+/// <summary>
+/// The Stocks tile's data: your portfolios (%APPDATA%\SideCarMonitor\portfolios.json, written atomically) and the
+/// market data for them from <see cref="Tradier"/> (read-only). Quotes for every symbol across portfolios come in one
+/// batched call: every <c>stocks.refreshSeconds</c> (60) while the market is open, every 5 minutes in the pre/post
+/// sessions, every 15 minutes otherwise (and right when the clock's next change is due). The last quotes and the clock
+/// are kept in %LOCALAPPDATA%\SideCarMonitor\stocks-cache.json so the page shows data at once and offline ("as of");
+/// daily history (a year, fetched at most once a day per symbol, for sparklines and the 1M/1Y charts) and weekly
+/// history (5Y, on demand) are in stocks-history.json. <see cref="Snapshot"/> returns all the computed figures as plain
+/// records, for the page now and for gateway / agent / brief use later.
+/// </summary>
+public sealed class StocksService
+{
+    public sealed class Holding
+    {
+        public string Symbol { get; set; } = "";
+        public decimal Shares { get; set; }
+        /// <summary>Average cost per share; null when not known.</summary>
+        public decimal? CostPerShare { get; set; }
+        public DateOnly? Acquired { get; set; }
+        public string? Note { get; set; }
+        public Holding Copy() => (Holding)MemberwiseClone();
+    }
+
+    public sealed class Portfolio
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public DateTime Created { get; set; }
+        public List<Holding> Holdings { get; set; } = [];
+        public Portfolio Copy() => new() { Id = Id, Name = Name, Created = Created, Holdings = Holdings.Select(h => h.Copy()).ToList() };
+    }
+
+    public sealed record PortfolioView(Portfolio Portfolio, PortfolioFigures Figures, IReadOnlyList<(DateOnly Date, decimal Value)> Series);
+    /// <summary>A concentration warning; <see cref="Portfolio"/> null means of the total across portfolios.</summary>
+    public sealed record ConcentrationWarning(string? Portfolio, string Symbol, decimal Weight);
+
+    public sealed record StocksSnapshot(
+        bool HasToken, string? Problem, DateTime? AsOf, Tradier.MarketClock? Clock, DateTime? ClockAt,
+        PortfolioFigures Total, IReadOnlyList<PortfolioView> Portfolios,
+        IReadOnlyList<HoldingFigures> Gainers, IReadOnlyList<HoldingFigures> Losers,
+        IReadOnlyList<ConcentrationWarning> Concentration, IReadOnlyDictionary<string, Tradier.Quote> Quotes);
+
+    public static string PortfoliosPath { get; } = Path.Combine(AppSettings.SettingsDirectory, "portfolios.json");
+    private static readonly string LocalDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarMonitor");
+    private static readonly string CachePath = Path.Combine(LocalDir, "stocks-cache.json");
+    private static readonly string HistoryPath = Path.Combine(LocalDir, "stocks-history.json");
+
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    private readonly StocksSettings _settings;
+    private readonly Lock _lock = new();
+    private List<Portfolio> _portfolios = [];
+    private Dictionary<string, Tradier.Quote> _quotes = new(StringComparer.OrdinalIgnoreCase);
+    private DateTime? _quotesAt;
+    private Tradier.MarketClock? _clock;
+    private DateTime? _clockAt;
+    private Dictionary<string, HistoryEntry> _history = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (DateTime At, IReadOnlyList<(DateTime, decimal)> Points)> _intraday = new(StringComparer.OrdinalIgnoreCase);
+    private DateTime _lastAttempt = DateTime.MinValue;
+    private bool _lastFailed;
+    private string? _problem;
+    private CancellationTokenSource? _cts;
+    private readonly SemaphoreSlim _refreshGate = new(1, 1);
+
+    public Tradier Client { get; }
+
+    /// <summary>Raised (on any thread) when portfolios, quotes or history change.</summary>
+    public event Action? Changed;
+
+    public StocksService(StocksSettings settings, Tradier? client = null)
+    {
+        _settings = settings;
+        Client = client ?? new Tradier();
+        LoadPortfolios();
+        LoadCache();
+    }
+
+    public void Start()
+    {
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+        _ = Task.Run(() => LoopAsync(ct));
+    }
+
+    public void Stop() => _cts?.Cancel();
+
+    public bool HasToken => Client.HasToken;
+
+    // ---- Portfolios ---------------------------------------------------------------------------
+
+    public IReadOnlyList<Portfolio> Portfolios { get { lock (_lock) return _portfolios.Select(p => p.Copy()).ToList(); } }
+
+    public Portfolio? Find(string id) { lock (_lock) return _portfolios.FirstOrDefault(p => p.Id == id)?.Copy(); }
+
+    public Portfolio AddPortfolio(string name)
+    {
+        var p = new Portfolio { Id = "pf_" + Guid.NewGuid().ToString("N")[..10], Name = CleanName(name), Created = DateTime.Now };
+        lock (_lock) { _portfolios.Add(p); SavePortfolios(); }
+        Changed?.Invoke();
+        return p.Copy();
+    }
+
+    public void RenamePortfolio(string id, string name) => Edit(id, p => p.Name = CleanName(name));
+
+    public void DeletePortfolio(string id)
+    {
+        lock (_lock) { _portfolios.RemoveAll(p => p.Id == id); SavePortfolios(); }
+        Changed?.Invoke();
+    }
+
+    /// <summary>Adds holdings to a portfolio; a symbol it already holds is merged (shares added, cost averaged).</summary>
+    public void AddHoldings(string id, IEnumerable<Holding> holdings)
+    {
+        var added = holdings.ToList();
+        Edit(id, p =>
+        {
+            foreach (var h in added) MergeInto(p, h.Copy());
+        });
+        if (added.Any(h => !_quotes.ContainsKey(StockMath.NormalizeSymbol(h.Symbol)))) _ = Task.Run(() => RefreshAsync(force: true));
+    }
+
+    /// <summary>Replaces the holding <paramref name="symbol"/> (a changed symbol that's already held is merged into it).</summary>
+    public void UpdateHolding(string id, string symbol, Holding updated)
+    {
+        Edit(id, p =>
+        {
+            p.Holdings.RemoveAll(h => h.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase));
+            MergeInto(p, updated.Copy());
+        });
+        if (!_quotes.ContainsKey(StockMath.NormalizeSymbol(updated.Symbol))) _ = Task.Run(() => RefreshAsync(force: true));
+    }
+
+    public void RemoveHolding(string id, string symbol) =>
+        Edit(id, p => p.Holdings.RemoveAll(h => h.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase)));
+
+    private static void MergeInto(Portfolio p, Holding h)
+    {
+        h.Symbol = StockMath.NormalizeSymbol(h.Symbol);
+        if (h.Symbol.Length == 0) return;
+        var existing = p.Holdings.FirstOrDefault(x => x.Symbol == h.Symbol);
+        if (existing is null) { p.Holdings.Add(h); return; }
+        var m = StockMath.Combine(new HoldingInput(existing.Symbol, existing.Shares, existing.CostPerShare), new HoldingInput(h.Symbol, h.Shares, h.CostPerShare));
+        existing.Shares = m.Shares;
+        existing.CostPerShare = m.CostPerShare;
+        existing.Acquired = existing.Acquired is { } a && h.Acquired is { } b ? (a < b ? a : b) : existing.Acquired ?? h.Acquired;
+        if (!string.IsNullOrWhiteSpace(h.Note)) existing.Note = string.IsNullOrWhiteSpace(existing.Note) ? h.Note : existing.Note + "; " + h.Note;
+    }
+
+    private void Edit(string id, Action<Portfolio> change)
+    {
+        lock (_lock)
+        {
+            var p = _portfolios.FirstOrDefault(x => x.Id == id);
+            if (p is null) return;
+            change(p);
+            SavePortfolios();
+        }
+        Changed?.Invoke();
+    }
+
+    private static string CleanName(string name) => string.IsNullOrWhiteSpace(name) ? "Portfolio" : name.Trim()[..Math.Min(60, name.Trim().Length)];
+
+    private void LoadPortfolios()
+    {
+        try
+        {
+            if (File.Exists(PortfoliosPath))
+                _portfolios = JsonSerializer.Deserialize<PortfolioFile>(File.ReadAllText(PortfoliosPath), Json)?.Portfolios ?? [];
+        }
+        catch (Exception ex) when (ex is JsonException or IOException)
+        {
+            SystemEvents.Report("Stocks: couldn't read portfolios.json", ex.Message, alert: true);
+            // Keep a copy so a bad file isn't overwritten by the next save.
+            try { File.Copy(PortfoliosPath, PortfoliosPath + ".bad", overwrite: true); } catch (IOException) { }
+        }
+    }
+
+    private void SavePortfolios()
+    {
+        Directory.CreateDirectory(AppSettings.SettingsDirectory);
+        WriteAtomic(PortfoliosPath, JsonSerializer.Serialize(new PortfolioFile { Portfolios = _portfolios }, Json));
+    }
+
+    private static void WriteAtomic(string path, string text)
+    {
+        var tmp = path + ".tmp";
+        File.WriteAllText(tmp, text);
+        File.Move(tmp, path, overwrite: true);
+    }
+
+    private sealed class PortfolioFile { public List<Portfolio> Portfolios { get; set; } = []; }
+
+    // ---- Quotes and refresh -------------------------------------------------------------------
+
+    public Tradier.Quote? Quote(string symbol) { lock (_lock) return _quotes.GetValueOrDefault(StockMath.NormalizeSymbol(symbol)); }
+
+    /// <summary>How long until the next quote refresh is due, from the market state.</summary>
+    private TimeSpan Interval()
+    {
+        if (_lastFailed) return TimeSpan.FromMinutes(5);
+        return _clock switch
+        {
+            { IsOpen: true } => TimeSpan.FromSeconds(Math.Max(15, _settings.RefreshSeconds)),
+            { IsExtended: true } => TimeSpan.FromMinutes(5),
+            _ => TimeSpan.FromMinutes(15),
+        };
+    }
+
+    /// <summary>The clock's next change (e.g. 09:30 open) as local time, if known.</summary>
+    private DateTime? NextChangeLocal()
+    {
+        if (_clock is not { } c || !DateOnly.TryParse(c.Date, out var date) || !TimeOnly.TryParse(c.NextChange, out var t)) return null;
+        try
+        {
+            var et = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
+            var eastern = date.ToDateTime(t);
+            var local = TimeZoneInfo.ConvertTime(eastern, et, TimeZoneInfo.Local);
+            return local < (_clockAt ?? DateTime.Now) ? local.AddDays(1) : local;
+        }
+        catch (TimeZoneNotFoundException) { return null; }
+    }
+
+    private async Task LoopAsync(CancellationToken ct)
+    {
+        var lastReload = DateTime.Now;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                if (!Client.HasToken && DateTime.Now - lastReload > TimeSpan.FromMinutes(1))
+                {
+                    lastReload = DateTime.Now;
+                    Client.Reload();
+                    if (Client.HasToken) _lastAttempt = DateTime.MinValue;
+                }
+                var due = DateTime.Now - _lastAttempt >= Interval()
+                          || (NextChangeLocal() is { } next && DateTime.Now >= next.AddSeconds(30) && _lastAttempt < next.AddSeconds(30));
+                if (due && Client.HasToken && _settings.Enabled) await RefreshAsync();
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex) { SystemEvents.Report("Stocks: refresh failed", ex.Message, dedupe: TimeSpan.FromMinutes(30)); }
+        }
+    }
+
+    /// <summary>Gets the clock (when stale) and quotes for every held symbol in one batched call, then any missing daily history.</summary>
+    public async Task RefreshAsync(bool force = false)
+    {
+        if (!Client.HasToken) { Client.Reload(); if (!Client.HasToken) { _problem = Client.Problem; Changed?.Invoke(); return; } }
+        if (!await _refreshGate.WaitAsync(force ? 15000 : 0)) return;
+        try
+        {
+            _lastAttempt = DateTime.Now;
+            if (_clock is null || _clockAt is null || DateTime.Now - _clockAt > TimeSpan.FromMinutes(5) || NextChangeLocal() is { } n && DateTime.Now >= n)
+            {
+                var clock = await Client.ClockAsync();
+                lock (_lock) { _clock = clock; _clockAt = DateTime.Now; }
+            }
+            var symbols = AllSymbols();
+            if (symbols.Count > 0)
+            {
+                var quotes = await Client.QuotesAsync(symbols);
+                lock (_lock)
+                {
+                    foreach (var q in quotes) _quotes[q.Symbol] = q;
+                    _quotesAt = DateTime.Now;
+                }
+            }
+            _lastFailed = false;
+            _problem = null;
+            SaveCache();
+            Changed?.Invoke();
+            await EnsureDailyHistoryAsync(symbols);
+        }
+        catch (Tradier.TradierException ex)
+        {
+            _lastFailed = true;
+            _problem = ex.Message;
+            Changed?.Invoke();
+        }
+        finally { _refreshGate.Release(); }
+    }
+
+    private List<string> AllSymbols()
+    {
+        lock (_lock) return _portfolios.SelectMany(p => p.Holdings).Select(h => h.Symbol).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>Quotes these symbols now (for validating new holdings). Null when there's no token (nothing can be checked).</summary>
+    public async Task<IReadOnlyDictionary<string, Tradier.Quote>?> CheckSymbolsAsync(IEnumerable<string> symbols, CancellationToken ct = default)
+    {
+        if (!Client.HasToken) Client.Reload();
+        if (!Client.HasToken) return null;
+        var quotes = await Client.QuotesAsync(symbols, ct);
+        lock (_lock) foreach (var q in quotes) _quotes[q.Symbol] = q;
+        return quotes.ToDictionary(q => q.Symbol, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private void LoadCache()
+    {
+        try
+        {
+            if (File.Exists(CachePath) && JsonSerializer.Deserialize<CacheFile>(File.ReadAllText(CachePath), Json) is { } c)
+            {
+                _quotes = new Dictionary<string, Tradier.Quote>(c.Quotes ?? [], StringComparer.OrdinalIgnoreCase);
+                _quotesAt = c.QuotesAt;
+                _clock = c.Clock;
+                _clockAt = c.ClockAt;
+            }
+            if (File.Exists(HistoryPath) && JsonSerializer.Deserialize<Dictionary<string, HistoryEntry>>(File.ReadAllText(HistoryPath), Json) is { } h)
+                _history = new Dictionary<string, HistoryEntry>(h, StringComparer.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or NotSupportedException) { }
+    }
+
+    private void SaveCache()
+    {
+        try
+        {
+            Directory.CreateDirectory(LocalDir);
+            string text;
+            lock (_lock) text = JsonSerializer.Serialize(new CacheFile { Quotes = new(_quotes), QuotesAt = _quotesAt, Clock = _clock, ClockAt = _clockAt }, Json);
+            WriteAtomic(CachePath, text);
+        }
+        catch (IOException) { }
+    }
+
+    private void SaveHistory()
+    {
+        try
+        {
+            Directory.CreateDirectory(LocalDir);
+            string text;
+            lock (_lock) text = JsonSerializer.Serialize(_history, Json);
+            WriteAtomic(HistoryPath, text);
+        }
+        catch (IOException) { }
+    }
+
+    private sealed class CacheFile
+    {
+        public Dictionary<string, Tradier.Quote>? Quotes { get; set; }
+        public DateTime? QuotesAt { get; set; }
+        public Tradier.MarketClock? Clock { get; set; }
+        public DateTime? ClockAt { get; set; }
+    }
+
+    private sealed class HistoryEntry
+    {
+        public DateOnly Fetched { get; set; }
+        public DateOnly Start { get; set; }
+        public List<Tradier.Bar> Bars { get; set; } = [];
+    }
+
+    // ---- History and charts -------------------------------------------------------------------
+
+    private static string Key(string symbol, string interval) => $"{StockMath.NormalizeSymbol(symbol)}|{interval}";
+
+    /// <summary>A year of daily closes for each symbol, fetched at most once a day (sparklines, 1M and 1Y charts).</summary>
+    private async Task EnsureDailyHistoryAsync(IEnumerable<string> symbols)
+    {
+        var changed = false;
+        foreach (var s in symbols)
+        {
+            try { changed |= await LoadHistoryAsync(s, "daily", DateOnly.FromDateTime(DateTime.Today.AddYears(-1).AddDays(-7))) is not null; }
+            catch (Tradier.TradierException) { break; }
+        }
+        if (changed) Changed?.Invoke();
+    }
+
+    /// <summary>Bars for symbol/interval from <paramref name="start"/>, from the cache when fetched today and covering
+    /// that start; otherwise fetched (returns null when the cache already had it, so callers know nothing changed).</summary>
+    private async Task<IReadOnlyList<Tradier.Bar>?> LoadHistoryAsync(string symbol, string interval, DateOnly start)
+    {
+        var key = Key(symbol, interval);
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        lock (_lock)
+            if (_history.TryGetValue(key, out var e) && e.Fetched == today && e.Start <= start) return null;
+        var bars = await Client.HistoryAsync(symbol, interval, start, today);
+        lock (_lock) _history[key] = new HistoryEntry { Fetched = today, Start = start, Bars = bars.ToList() };
+        SaveHistory();
+        return bars;
+    }
+
+    private IReadOnlyList<Tradier.Bar> CachedBars(string symbol, string interval)
+    {
+        lock (_lock) return _history.TryGetValue(Key(symbol, interval), out var e) ? e.Bars : [];
+    }
+
+    /// <summary>Chart points for a holding: "1D" (5-minute time and sales of the latest session), "1M", "1Y" (daily), "5Y" (weekly).</summary>
+    public async Task<IReadOnlyList<(DateTime Time, decimal Price)>> ChartAsync(string symbol, string range, CancellationToken ct = default)
+    {
+        symbol = StockMath.NormalizeSymbol(symbol);
+        if (range == "1D") return await IntradayAsync(symbol, ct);
+        var (interval, start) = range switch
+        {
+            "1M" => ("daily", DateTime.Today.AddMonths(-1)),
+            "5Y" => ("weekly", DateTime.Today.AddYears(-5)),
+            _ => ("daily", DateTime.Today.AddYears(-1)),
+        };
+        try { await LoadHistoryAsync(symbol, interval, DateOnly.FromDateTime(interval == "daily" ? DateTime.Today.AddYears(-1).AddDays(-7) : start)); }
+        catch (Tradier.TradierException) when (CachedBars(symbol, interval).Count > 0) { } // offline: show what's cached
+        var from = DateOnly.FromDateTime(start);
+        return CachedBars(symbol, interval).Where(b => b.Date >= from).Select(b => (b.Date.ToDateTime(TimeOnly.MinValue), b.Close)).ToList();
+    }
+
+    private async Task<IReadOnlyList<(DateTime, decimal)>> IntradayAsync(string symbol, CancellationToken ct)
+    {
+        lock (_lock)
+            if (_intraday.TryGetValue(symbol, out var c) && DateTime.Now - c.At < TimeSpan.FromMinutes(2)) return c.Points;
+        // The latest session: the clock's date, or the last few days back when today has no trades yet (weekend, holiday, pre-market).
+        var day = _clock is { } clk && DateOnly.TryParse(clk.Date, out var d) ? d : DateOnly.FromDateTime(DateTime.Today);
+        IReadOnlyList<Tradier.TimePoint> points = [];
+        for (var back = 0; back < 6 && points.Count == 0; back++)
+        {
+            var date = day.AddDays(-back);
+            if (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) continue;
+            points = await Client.TimeSalesAsync(symbol, "5min", date.ToDateTime(new TimeOnly(9, 30)), date.ToDateTime(new TimeOnly(16, 0)), ct);
+        }
+        var result = points.Select(p => (p.Time, p.Price)).ToList();
+        lock (_lock) _intraday[symbol] = (DateTime.Now, result);
+        return result;
+    }
+
+    // ---- Snapshot -----------------------------------------------------------------------------
+
+    /// <summary>Everything the page (and later the gateway, agent tools and briefs) shows, computed from the saved data.</summary>
+    public StocksSnapshot Snapshot()
+    {
+        List<Portfolio> portfolios;
+        Dictionary<string, Tradier.Quote> quotes;
+        lock (_lock)
+        {
+            portfolios = _portfolios.Select(p => p.Copy()).ToList();
+            quotes = new Dictionary<string, Tradier.Quote>(_quotes, StringComparer.OrdinalIgnoreCase);
+        }
+        PriceInput? Price(string s) => quotes.TryGetValue(s, out var q) && q.Last is not null ? new PriceInput(q.Last, q.PrevClose) : null;
+        static IEnumerable<HoldingInput> Inputs(Portfolio p) => p.Holdings.Select(h => new HoldingInput(h.Symbol, h.Shares, h.CostPerShare));
+
+        var monthAgo = DateOnly.FromDateTime(DateTime.Today.AddMonths(-1));
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var views = new List<PortfolioView>();
+        var warnings = new List<ConcentrationWarning>();
+        foreach (var p in portfolios)
+        {
+            var figures = StockMath.Portfolio(Inputs(p), Price);
+            var closes = p.Holdings.Select(h => h.Symbol).Distinct().ToDictionary(
+                s => s, s => (IReadOnlyList<(DateOnly, decimal)>)CachedBars(s, "daily").Where(b => b.Date >= monthAgo).Select(b => (b.Date, b.Close)).ToList());
+            var series = StockMath.ValueSeries(Inputs(p), closes).ToList();
+            // Today's live value as the last point when the history stops before today.
+            if (series.Count > 0 && series[^1].Date < today && figures.Priced > 0 && _quotesAt?.Date == DateTime.Today) series.Add((today, figures.Value));
+            views.Add(new PortfolioView(p, figures, series));
+            warnings.AddRange(StockMath.Concentrated(figures).Select(c => new ConcentrationWarning(p.Name, c.Symbol, c.Weight)));
+        }
+        var total = StockMath.Total(portfolios.Select(Inputs), Price);
+        if (portfolios.Count > 1) warnings.AddRange(StockMath.Concentrated(total).Select(c => new ConcentrationWarning(null, c.Symbol, c.Weight)));
+
+        return new StocksSnapshot(Client.HasToken, Client.HasToken ? _problem : Client.Problem, _quotesAt, _clock, _clockAt,
+            total, views, StockMath.Movers(total.Holdings, 3, gainers: true), StockMath.Movers(total.Holdings, 3, gainers: false), warnings, quotes);
+    }
+}

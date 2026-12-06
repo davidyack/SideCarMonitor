@@ -1,0 +1,62 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
+using SideCarMonitor.Controls;
+using SideCarMonitor.Services;
+
+namespace SideCarMonitor;
+
+/// <summary>
+/// Stocks tile: your portfolios with read-only Tradier market data (see Services/StocksService.cs and Tradier.cs).
+/// The tile shows the total value and today's change (green up, red down, with ▲/▼); the page has insights,
+/// portfolio cards, holdings, charts and the CSV / screenshot imports.
+/// </summary>
+public sealed partial class MainWindow
+{
+    private StocksService? _stocks;
+
+    private void StartStocks()
+    {
+        StocksView.HomeRequested += ShowHome;
+        if (_settings.Stocks.Enabled)
+        {
+            _stocks = new StocksService(_settings.Stocks);
+            _stocks.Changed += () => DispatcherQueue.TryEnqueue(() =>
+            {
+                UpdateStocksTile();
+                if (StocksView.Visibility == Visibility.Visible) StocksView.Refresh();
+            });
+            _stocks.Start();
+        }
+        StocksView.Initialize(_stocks, () => _vision, () => WinRT.Interop.WindowNative.GetWindowHandle(this));
+        UpdateStocksTile();
+    }
+
+    private void StocksTile_Click(object sender, RoutedEventArgs e) => ShowStocks();
+
+    private void ShowStocks()
+    {
+        HideOverlayPages();
+        HomePage.Visibility = Visibility.Collapsed;
+        StocksView.Visibility = Visibility.Visible;
+        StocksView.Show();
+    }
+
+    private void UpdateStocksTile()
+    {
+        Brush Tile(string key) => (Brush)Application.Current.Resources[key];
+        if (_stocks is not { } s) { StocksTileValue.Text = "--"; StocksTileDetail.Text = "Off"; StocksTile.Background = Tile("TileSteel"); return; }
+        var snap = s.Snapshot();
+        var t = snap.Total;
+        if (snap.Portfolios.Count == 0 || t.Priced == 0)
+        {
+            StocksTileValue.Text = "--";
+            StocksTileDetail.Text = !snap.HasToken ? "Add token" : snap.Portfolios.Count == 0 ? "Add a portfolio" : "Waiting";
+            StocksTile.Background = Tile("TileSteel");
+            return;
+        }
+        StocksTileValue.Text = StocksPage.TileMoney(t.Value);
+        StocksTileDetail.Text = StocksPage.TileChange(t.DayChange, t.DayChangePercent);
+        // White text on these tile colours stays readable (both well above 4.5:1); the arrow carries the direction too.
+        StocksTile.Background = Tile(t.DayChange > 0 ? "TileEmerald" : t.DayChange < 0 ? "TileCrimson" : "TileSteel");
+    }
+}
