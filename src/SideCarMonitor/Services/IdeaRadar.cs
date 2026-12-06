@@ -248,11 +248,12 @@ public sealed class IdeaRadar(AgentHost agent, string profile)
 
     /// <summary>
     /// Share > Idea: something you shared (a link, a post, a picture's description) goes into the next analysis batch as a
-    /// post from "You (shared)", so it can back an existing idea as evidence or start a new one.
+    /// post from "You (shared)", so it can back an existing idea as evidence or start a new one. A shared LinkedIn post is
+    /// attributed to its real <paramref name="author"/> instead.
     /// </summary>
-    public void AddShared(string text, string? link)
+    public void AddShared(string text, string? link, string? author = null)
     {
-        var post = new Post("shared", "S" + Guid.NewGuid().ToString("N")[..10], "You (shared)", text.Trim(), link ?? "", DateTime.Now);
+        var post = new Post("shared", "S" + Guid.NewGuid().ToString("N")[..10], string.IsNullOrWhiteSpace(author) ? "You (shared)" : author.Trim(), text.Trim(), link ?? "", DateTime.Now);
         lock (Data.Shared) Data.Shared.Add(post);
         Save();
     }

@@ -585,6 +585,7 @@ public sealed class Gateway : IAsyncDisposable
     {
         id = p.Id, author = p.Author, authorUrl = p.AuthorUrl, headline = p.Headline, age = p.Age, context = p.Context,
         text = p.Text, link = p.Link, promoted = p.Promoted, signal = p.IsSignal, yours = p.YourLabel, score = Math.Round(p.Score, 2),
+        shared = p.SharedByYou, postLink = p.HasPostLink, analysis = p.Analysis,
     };
 
     private void MapLinkedIn(WebApplication app)
@@ -608,6 +609,29 @@ public sealed class Gateway : IAsyncDisposable
                     segments = s.PodcastSegments.Select(g => new { start = g.Start, posts = g.PostIds }),
                 },
             });
+        });
+
+        // "Analyze post and comments" (share sheet, post cards): reads the post and up to 50 comments, files it under its
+        // author, and returns the agent's analysis (kept on the post; asking again returns it). Can take a few minutes.
+        app.MapPost("/api/linkedin/analyze-post", async (JsonObject b, CancellationToken ct) =>
+        {
+            if (LinkedIn is not { } li) return Results.Json(new { error = "LinkedIn isn't set up on the kiosk." }, statusCode: 503);
+            var url = b["url"] is JsonValue v && v.TryGetValue<string>(out var s) ? s.Trim() : "";
+            // From a post card: its id (and link); the analysis is kept on that post.
+            var postId = b["id"] is JsonValue iv && iv.TryGetValue<string>(out var id) && li.State.Posts.ContainsKey(id) ? id : null;
+            if (url.Length == 0 && postId is not null) url = li.State.Posts[postId].Link;
+            if (!LinkedInReader.IsPostUrl(url)) return Results.Json(new { error = "That isn't a LinkedIn post link." }, statusCode: 400);
+            try
+            {
+                var r = await li.AnalyzePostAsync(url, ct, postId);
+                return Results.Json(new
+                {
+                    id = r.PostId, url = r.Url, author = r.Author, headline = r.Headline, title = r.Title, analysis = r.Analysis,
+                    commentsRead = r.CommentsRead, commentCount = r.CommentCount,
+                });
+            }
+            catch (LinkedInChallengeException ex) { return Results.Json(new { error = ex.Message }, statusCode: 409); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { return Results.Json(new { error = ex.Message }, statusCode: 502); }
         });
 
         app.MapPost("/api/linkedin/suppress", (JsonObject b) =>

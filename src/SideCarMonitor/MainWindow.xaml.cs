@@ -1500,7 +1500,7 @@ public sealed partial class MainWindow : Window
         UpdateIdeasTile();
         _share = new ShareService(_agent, _vision)
         {
-            Tasks = _taskService, Ideas = _ideas, PmCollab = pmc.SignedIn ? pmc : null, Notes = () => Notes,
+            Tasks = _taskService, Ideas = _ideas, PmCollab = pmc.SignedIn ? pmc : null, Notes = () => Notes, LinkedIn = _linkedIn,
         };
         LinkedInView.HomeRequested += ShowHome;
         IdeasView.HomeRequested += ShowHome;
@@ -2096,7 +2096,7 @@ public sealed partial class MainWindow : Window
             _gateway.Mail = _mail;
             _gateway.Cameras = Cameras;
             // Without the assistant, Share still saves to-dos and notes.
-            _gateway.Share = _share ??= new ShareService(_agent, _vision) { Tasks = _taskService, Ideas = _ideas, Notes = () => Notes };
+            _gateway.Share = _share ??= new ShareService(_agent, _vision) { Tasks = _taskService, Ideas = _ideas, Notes = () => Notes, LinkedIn = _linkedIn };
             _gateway.Notes = Notes;
             _gateway.Forecast = WeatherForPhone;
             _gateway.WeatherNext = () => NextWeatherChange(_wxCloud?.Outlook, DateTime.Now);

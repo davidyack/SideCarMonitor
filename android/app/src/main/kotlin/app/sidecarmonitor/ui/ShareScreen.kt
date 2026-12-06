@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,6 +64,9 @@ private val actions = listOf(
     ShareAction("pmcollab", "Send to PMCollab", "A signal in your Brain", Icons.Filled.RocketLaunch),
 )
 
+private val analyzeAction = ShareAction("analyze-linkedin", "Analyze post and comments",
+    "The gist, agreement, pushback and people worth following up", Icons.Filled.Forum)
+
 private val kindLabels = mapOf(
     "article" to "Article", "x-post" to "X post", "linkedin-post" to "LinkedIn post", "travel" to "Travel", "invite" to "Invite",
     "receipt" to "Receipt", "image" to "Picture", "company" to "Company", "video" to "Video", "text" to "Text", "other" to "Something else",
@@ -74,7 +78,7 @@ private val kindLabels = mapOf(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ShareScreen(state: ShareUi, onAction: (String, String?) -> Unit, onClose: () -> Unit, onAsk: () -> Unit) {
+fun ShareScreen(state: ShareUi, onAction: (String, String?) -> Unit, onClose: () -> Unit, onAsk: () -> Unit, onAnalyzePost: () -> Unit = {}) {
     var asking by rememberSaveable { mutableStateOf<String?>(null) } // "remind" / "calendar" while picking when
     var whenText by rememberSaveable { mutableStateOf("") }
     val suggested = state.analysis?.suggested.orEmpty().filter { k -> actions.any { it.key == k } }
@@ -120,6 +124,26 @@ fun ShareScreen(state: ShareUi, onAction: (String, String?) -> Unit, onClose: ()
                     .padding(14.dp), color = if (state.resultOk) Fluent.Good else Fluent.Critical, fontSize = 16.sp)
             }
 
+            // LinkedIn post: Analyze post and comments first (live on the kiosk), then its result with Save / To-do.
+            if (state.isLinkedInPost) {
+                val analysis = state.postAnalysis
+                if (analysis == null)
+                    ActionRow(analyzeAction, highlighted = true, working = state.postAnalyzing,
+                        enabled = !state.postAnalyzing && state.working == null && !state.preparing,
+                        hint = if (state.postAnalyzing) "Reading the comments on the kiosk… (a minute or two)" else analyzeAction.hint) { onAnalyzePost() }
+                else FCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Eyebrow("Post and comments")
+                        Markdown(analysis)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PrimaryButton("Save to Notes", enabled = state.working == null) { onAction("note", null) }
+                            PrimaryButton("Make a to-do", enabled = state.working == null) { onAction("todo", null) }
+                        }
+                    }
+                }
+                state.postAnalysisError?.let { Text(it, color = Fluent.Critical, fontSize = 14.sp, lineHeight = 19.sp) }
+            }
+
             // Actions
             ordered.forEach { a ->
                 ActionRow(a, highlighted = a.key in highlighted, working = state.working == a.key, enabled = state.working == null && !state.preparing) {
@@ -140,7 +164,7 @@ fun ShareScreen(state: ShareUi, onAction: (String, String?) -> Unit, onClose: ()
 }
 
 @Composable
-private fun ActionRow(a: ShareAction, highlighted: Boolean, working: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun ActionRow(a: ShareAction, highlighted: Boolean, working: Boolean, enabled: Boolean, hint: String? = null, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clip(Fluent.CardShape)
         .background(if (highlighted) Fluent.AccentSoft else Fluent.Card)
         .border(1.dp, if (highlighted) Fluent.Accent else Fluent.Stroke, Fluent.CardShape)
@@ -152,7 +176,7 @@ private fun ActionRow(a: ShareAction, highlighted: Boolean, working: Boolean, en
         }
         Column(Modifier.weight(1f)) {
             Text(a.label, color = if (enabled || working) Fluent.Text else Fluent.Disabled, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            Text(if (highlighted && a.key != "ask") "Suggested · ${a.hint}" else a.hint, color = Fluent.Caption, fontSize = 13.sp)
+            Text(hint ?: if (highlighted && a.key != "ask") "Suggested · ${a.hint}" else a.hint, color = Fluent.Caption, fontSize = 13.sp)
         }
     }
 }

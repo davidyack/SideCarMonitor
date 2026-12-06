@@ -38,7 +38,29 @@ public partial class App : Application
 
         // LinkedIn setup: "--linkedin-login" opens the dedicated Chrome profile for you to sign in once;
         // "--linkedin-test <out.json>" reads the feed once and writes what it found (for checking the reader).
+        // "--linkedin-post-test <url> <out.json>" reads one post and its comments (page summary in linkedin-post-diag.*).
         var cl = Environment.GetCommandLineArgs();
+        if (cl.Contains("--linkedin-post-test", StringComparer.OrdinalIgnoreCase))
+        {
+            var rest = cl.SkipWhile(a => !a.Equals("--linkedin-post-test", StringComparison.OrdinalIgnoreCase)).Skip(1).ToList();
+            _ = Task.Run(async () =>
+            {
+                var log = Path.Combine(Path.GetDirectoryName(TasksPath)!, "linkedin.log");
+                try
+                {
+                    var detail = await Services.LinkedInReader.ReadPostAsync(rest.ElementAtOrDefault(0) ?? "", 50, default, diagnose: true);
+                    File.WriteAllText(rest.ElementAtOrDefault(1) ?? Path.Combine(Path.GetTempPath(), "linkedin-post-test.json"),
+                        System.Text.Json.JsonSerializer.Serialize(detail, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                    File.AppendAllText(log, $"{DateTimeOffset.Now:u} post test: {detail.Comments.Count} comments, text {detail.Text.Length} chars\n");
+                }
+                catch (Exception ex)
+                {
+                    File.AppendAllText(log, $"{DateTimeOffset.Now:u} post test {ex.GetType().Name}: {ex.Message}\n");
+                }
+                Environment.Exit(0);
+            });
+            return;
+        }
         if (cl.Contains("--linkedin-login", StringComparer.OrdinalIgnoreCase) || cl.Contains("--linkedin-test", StringComparer.OrdinalIgnoreCase))
         {
             _ = Task.Run(async () =>

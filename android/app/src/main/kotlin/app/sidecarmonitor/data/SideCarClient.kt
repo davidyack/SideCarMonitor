@@ -94,6 +94,8 @@ data class LiPost(
     val id: String, val author: String = "", val authorUrl: String = "", val headline: String = "", val age: String = "",
     val context: String = "", val text: String = "", val link: String = "", val promoted: Boolean = false,
     val signal: Boolean = false, val yours: String? = null, val score: Double = 0.0,
+    /** You shared it to SideCar ("Shared by you"); [postLink]: the link is the post itself (comments can be analyzed). */
+    val shared: Boolean = false, val postLink: Boolean = false, val analysis: String = "",
 )
 
 @Serializable
@@ -671,6 +673,27 @@ class SideCarClient(private val pairing: Pairing) {
             null to "No answer yet; it may still arrive. Reopen Ask in a minute."
         } catch (e: java.io.IOException) {
             null to "Can't reach the kiosk right now."
+        }
+    }
+
+    /**
+     * Analyze a LinkedIn post and its comments (POST /api/linkedin/analyze-post: the kiosk reads up to 50 comments in its
+     * signed-in browser, then a background agent turn; a few minutes). [id] is a kept post's id (from a post card).
+     * Sent once, never queued. Returns (analysis, null) or (null, what to show).
+     */
+    suspend fun linkedInAnalyzePost(url: String?, id: String? = null): Pair<String?, String?> = withContext(Dispatchers.IO) {
+        val body = buildJsonObject { url?.let { put("url", it) }; id?.let { put("id", it) } }.toString().toRequestBody("application/json".toMediaType())
+        try {
+            askClient.newCall(Request.Builder().url("$base/api/linkedin/analyze-post").post(body).build()).execute().use { r ->
+                val o = runCatching { json.parseToJsonElement(r.body.string()).jsonObject }.getOrNull()
+                val analysis = o?.get("analysis")?.jsonPrimitive?.content
+                if (r.isSuccessful && !analysis.isNullOrBlank()) analysis to null
+                else null to (o?.get("error")?.jsonPrimitive?.content ?: if (r.code == 404) NOT_ON_KIOSK else "The kiosk returned HTTP ${r.code}")
+            }
+        } catch (e: java.net.SocketTimeoutException) {
+            null to "No analysis yet; the kiosk may still be working on it. Try again in a minute (it's kept once done)."
+        } catch (e: java.io.IOException) {
+            null to "Analyzing needs the kiosk, and it's out of reach right now."
         }
     }
 

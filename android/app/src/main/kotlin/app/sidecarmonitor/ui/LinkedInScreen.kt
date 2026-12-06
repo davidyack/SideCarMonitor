@@ -148,7 +148,8 @@ fun LinkedInScreen(vm: AppViewModel, onBack: () -> Unit) {
                             onLabel = { scope.launch { vm.linkedInLabel(p.id, !p.signal); reload() } },
                             onProfile = if (p.authorUrl.isNotBlank()) ({ person = p.authorUrl }) else null,
                             onMute = if (!p.promoted && p.author.isNotBlank() && i?.sources?.any { it.author == p.author && it.suppressed } != true)
-                                ({ scope.launch { vm.kiosk?.linkedInSuppress(p.author, true); reload() } }) else null)
+                                ({ scope.launch { vm.kiosk?.linkedInSuppress(p.author, true); reload() } }) else null,
+                            analyze = vm.kiosk?.let { k -> { k.linkedInAnalyzePost(p.link, p.id) } })
                     }
                     if (posts.isEmpty() && i != null) item { Text(if (tab == "signal") "Nothing here yet." else "No noise.", color = Fluent.Text2) }
                     if (tab == "signal" && i != null) item { FeedHealth(i.health, i.sources.count { !it.suppressed }) { tab = "sources" } }
@@ -194,17 +195,38 @@ fun FeedHealth(health: String, noisy: Int, onReview: () -> Unit) {
 
 /** A post: what was said first, who and when quietly under it, actions behind ⋯. */
 @Composable
-private fun LiCard(p: LiPost, nowDiscussing: Boolean, onLabel: (() -> Unit)?, onProfile: (() -> Unit)?, onMute: (() -> Unit)? = null) {
+private fun LiCard(p: LiPost, nowDiscussing: Boolean, onLabel: (() -> Unit)?, onProfile: (() -> Unit)?, onMute: (() -> Unit)? = null,
+                   analyze: (suspend () -> Pair<String?, String?>)? = null) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
+    // Analyze comments (posts with their own link): the kiosk reads the comments and sums them up; kept on the post.
+    var analysis by remember(p.id) { mutableStateOf(p.analysis) }
+    var analyzing by remember(p.id) { mutableStateOf(false) }
+    var analyzeError by remember(p.id) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     FCard(Modifier.fillMaxWidth().then(if (nowDiscussing) Modifier.border(2.dp, Fluent.Accent, Fluent.CardShape) else Modifier)) {
         Column(Modifier.padding(start = 16.dp, top = 16.dp, end = 4.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            val tags = listOfNotNull("Now discussing".takeIf { nowDiscussing }, "Promoted".takeIf { p.promoted }, p.context.takeIf { it.isNotBlank() })
+            val tags = listOfNotNull("Now discussing".takeIf { nowDiscussing }, "Shared by you".takeIf { p.shared }, "Promoted".takeIf { p.promoted }, p.context.takeIf { it.isNotBlank() })
             if (tags.isNotEmpty()) Row(Modifier.padding(end = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 tags.forEachIndexed { n, t -> if (n == 0 && nowDiscussing) FTag(t, Color(0xFF8FDCFF), Fluent.AccentSoft) else FTag(t) }
             }
             Text(p.text, Modifier.padding(end = 12.dp), color = Color(0xFFFAFAFA), fontSize = 17.sp, lineHeight = 25.sp, fontWeight = FontWeight.Medium,
                 maxLines = if (nowDiscussing) 3 else 6, overflow = TextOverflow.Ellipsis)
+            if (!nowDiscussing && analysis.isNotBlank()) Column(Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Eyebrow("Post and comments")
+                Markdown(analysis)
+            }
+            if (!nowDiscussing && analysis.isBlank() && p.postLink && analyze != null) Column(Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SecondaryButton(if (analyzing) "Reading the comments…" else "Analyze comments", enabled = !analyzing) {
+                    analyzing = true; analyzeError = null
+                    scope.launch {
+                        val (a, e) = analyze()
+                        analyzing = false
+                        if (a != null) analysis = a else analyzeError = e
+                    }
+                }
+                analyzeError?.let { Text(it, color = Fluent.Critical, fontSize = 13.sp, lineHeight = 18.sp) }
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Avatar(p.author)
                 Text(p.author, color = Color(0xFFE0E0E0), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
@@ -252,7 +274,10 @@ private fun PersonView(vm: AppViewModel, url: String, onBack: () -> Unit) {
                 }
             }
             item { Text("Their posts (${p?.posts?.size ?: 0})", color = Fluent.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
-            items(p?.posts.orEmpty(), key = { it.id }) { post -> LiCard(post, nowDiscussing = false, onLabel = null, onProfile = null) }
+            items(p?.posts.orEmpty(), key = { it.id }) { post ->
+                LiCard(post, nowDiscussing = false, onLabel = null, onProfile = null,
+                    analyze = vm.kiosk?.let { k -> { k.linkedInAnalyzePost(post.link, post.id) } })
+            }
         }
     }
 }
