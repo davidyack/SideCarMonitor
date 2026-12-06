@@ -64,6 +64,17 @@ fun LinkedInScreen(vm: AppViewModel, onBack: () -> Unit) {
     suspend fun reload() { info = vm.linkedIn(); loaded = true }
     LaunchedEffect(Unit) { while (true) { reload(); delay(if (info?.running == true || info?.podcast?.status == "preparing") 5_000 else 60_000) } }
 
+    // View: the briefing as text, posts one tap away.
+    var reading by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (reading) info?.let { li ->
+        androidx.activity.compose.BackHandler { reading = false }
+        BriefingReader("LinkedIn briefing", "linkedin", li.podcast, vm.kiosk, clear = { vm.linkedInPodcastClear() },
+            onClose = { reading = false }, onChanged = { scope.launch { reload() } }) { json ->
+            vm.kiosk?.liPostFrom(json)?.let { p -> LiCard(p, nowDiscussing = false, onLabel = null, onProfile = null) }
+        }
+        return
+    }
+
     person?.let { url ->
         BackHandler { person = null }
         PersonView(vm, url) { person = null }
@@ -146,6 +157,7 @@ fun LinkedInScreen(vm: AppViewModel, onBack: () -> Unit) {
                 podcast = li.podcast, memoryKeyPrefix = "li",
                 audio = { vm.linkedInPodcastAudio() }, prepare = { vm.linkedInPodcastPrepare() }, clear = { vm.linkedInPodcastClear() },
                 interrupt = { pos, heard -> vm.podcastInterrupt(pos, heard) },
+                onView = { reading = true },
                 modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 820.dp).padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
                 onNow = { ids -> if (ids != nowIds) { nowIds = ids; if (ids.isNotEmpty()) scope.launch { listState.animateScrollToItem(0) } } },
                 onChanged = { scope.launch { reload() } },

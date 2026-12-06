@@ -10,6 +10,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -104,11 +105,25 @@ data class LinkedInInfo(
 data class LiPodcast(
     val status: String = "", val at: String? = null, val seconds: Double = 0.0, val posts: Int = 0,
     val cleared: Boolean = false, val candidates: Int = 0, val hasNews: Boolean = false,
+    /** A written briefing exists (View can show it); its audio is recorded (Play starts at once). */
+    val text: Boolean = false, val audio: Boolean = false,
     /** Where each paragraph starts (seconds) and the posts it covers, for "Now discussing". */
     val segments: List<PodSegment> = emptyList(),
 ) {
     fun postsAt(seconds: Double): List<String> = segments.lastOrNull { it.start <= seconds + 0.3 }?.posts.orEmpty()
 }
+
+/** One run of a written briefing paragraph: text ([t]) or a post reference ([p], where its icon goes). */
+@Serializable
+data class BriefingPart(val t: String? = null, val p: String? = null)
+
+/** A written briefing for View: paragraphs, and the details of every post they refer to (decoded per feed). */
+@Serializable
+data class BriefingTextInfo(
+    val at: String? = null, val cleared: Boolean = false, val hasNews: Boolean = false, val available: Boolean = false,
+    val paragraphs: List<List<BriefingPart>> = emptyList(),
+    val posts: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap(),
+)
 
 @Serializable
 data class PodSegment(val start: Double = 0.0, val posts: List<String> = emptyList())
@@ -327,6 +342,28 @@ class SideCarClient(private val pairing: Pairing) {
     fun cameraLiveUrl(index: Int, hd: Boolean): String = "$base/api/cameras/$index/live" + (if (hd) "?hd=1" else "")
     fun videoDataSource(): androidx.media3.datasource.DataSource.Factory =
         androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(liveClient)
+
+    // ---- Briefing View (read the briefing instead of hearing it); [feed] is "x" or "linkedin" ----
+
+    /** Writes the briefing's text if there's no current one (no audio). Returns at once; poll [briefingText]. */
+    suspend fun briefingTextPrepare(feed: String) = withContext(Dispatchers.IO) {
+        runCatching { live("POST", "/api/$feed/podcast/text", "{}".toRequestBody("application/json".toMediaType())) }
+    }
+
+    suspend fun briefingText(feed: String): BriefingTextInfo? = withContext(Dispatchers.IO) {
+        runCatching { live("GET", "/api/$feed/podcast/text") }.getOrNull()?.takeIf { it.first < 400 }?.let { json.decodeFromString<BriefingTextInfo>(it.second) }
+    }
+
+    /** Tag from the reading view: a follow-up to-do for that post. Returns what to show. */
+    suspend fun briefingTagPost(feed: String, postId: String): String = withContext(Dispatchers.IO) {
+        val body = buildJsonObject { put("id", postId); put("text", "") }.toString()
+        val (code, text) = live("POST", "/api/$feed/podcast/tag-post", body.toRequestBody("application/json".toMediaType()))
+        if (code >= 400) "Couldn't save the follow-up (HTTP $code)"
+        else runCatching { json.parseToJsonElement(text).jsonObject["reply"]?.jsonPrimitive?.content }.getOrNull() ?: "Saved a follow-up to-do"
+    }
+
+    fun xPostFrom(e: kotlinx.serialization.json.JsonElement): XPost? = runCatching { json.decodeFromJsonElement<XPost>(e) }.getOrNull()
+    fun liPostFrom(e: kotlinx.serialization.json.JsonElement): LiPost? = runCatching { json.decodeFromJsonElement<LiPost>(e) }.getOrNull()
 
     /** Live raw bytes (a note's image), or null if the kiosk doesn't have it. Throws IOException when out of reach. */
     fun liveBytes(path: String): ByteArray? {

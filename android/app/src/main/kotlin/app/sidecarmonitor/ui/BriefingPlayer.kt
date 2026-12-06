@@ -62,6 +62,8 @@ fun BriefingDock(
     clear: suspend () -> Unit,
     interrupt: suspend (Double, (String) -> Unit) -> String,
     modifier: Modifier = Modifier,
+    /** View: read the briefing instead (the dock shows a View button beside Play). */
+    onView: (() -> Unit)? = null,
     onNow: (List<String>) -> Unit = {},
     onChanged: () -> Unit,
 ) {
@@ -111,7 +113,7 @@ fun BriefingDock(
     val active = player != null && loadedFor == podcast.at && ready
     val preparing = podcast.status == "preparing" || waiting
     val failed = podcast.status.startsWith("failed")
-    if (!active && !preparing && !failed && !ready && podcast.candidates == 0) return // nothing to hear
+    if (!active && !preparing && !failed && !ready && !podcast.text && podcast.candidates == 0) return // nothing to hear or read
 
     fun clock(ms: Int) = "${ms / 60000}:${"%02d".format(ms / 1000 % 60)}"
     val minutes = (podcast.seconds / 60).toInt().coerceAtLeast(1)
@@ -134,6 +136,7 @@ fun BriefingDock(
                 Text(title, color = Fluent.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 Text(note.ifBlank { subtitle }, color = Fluent.Text2, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            if (!preparing && onView != null) ViewBriefingButton(onView)
             if (active) {
                 QuietButton(if (listening) "Listening…" else "Tag") {
                     if (listening) return@QuietButton
@@ -163,7 +166,7 @@ fun BriefingDock(
                     preparing -> CircularProgressIndicator(Modifier.size(24.dp), color = Fluent.Accent, strokeWidth = 2.5.dp)
                     failed && !active -> Icon(Icons.Filled.Refresh, "Try again", tint = Fluent.OnAccent)
                     active && playing -> Icon(Icons.Filled.Pause, "Pause", tint = Fluent.OnAccent)
-                    else -> Icon(Icons.Filled.PlayArrow, "Play briefing", tint = Fluent.OnAccent, modifier = Modifier.size(28.dp))
+                    else -> Icon(Icons.Filled.PlayArrow, "Play", tint = Fluent.OnAccent, modifier = Modifier.size(28.dp))
                 }
             }
         }

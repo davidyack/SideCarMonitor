@@ -62,6 +62,17 @@ fun XScreen(vm: AppViewModel, onBack: () -> Unit) {
     suspend fun reload() { info = runCatching { vm.kiosk?.x() }.getOrNull(); loaded = true }
     LaunchedEffect(Unit) { while (true) { reload(); delay(if (info?.busy == true || info?.podcast?.status == "preparing") 4_000 else 60_000) } }
 
+    // View: the briefing as text, posts one tap away.
+    var reading by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (reading) info?.let { x ->
+        androidx.activity.compose.BackHandler { reading = false }
+        BriefingReader("X briefing", "x", x.podcast, vm.kiosk, clear = { vm.kiosk?.xPodcastClear() },
+            onClose = { reading = false }, onChanged = { scope.launch { reload() } }) { json ->
+            vm.kiosk?.xPostFrom(json)?.let { p -> XCard(vm, p, nowDiscussing = false, onAnalyze = { analysisFor = p }) { scope.launch { reload() } } }
+        }
+        return
+    }
+
     analysisFor?.let { p ->
         BackHandler { analysisFor = null }
         AnalysisView(vm, p) { analysisFor = null; scope.launch { reload() } }
@@ -125,6 +136,7 @@ fun XScreen(vm: AppViewModel, onBack: () -> Unit) {
                 podcast = x.podcast, memoryKeyPrefix = "x",
                 audio = { vm.kiosk?.xPodcastAudio() }, prepare = { vm.kiosk?.xPodcastPrepare() }, clear = { vm.kiosk?.xPodcastClear() },
                 interrupt = { pos, heard -> vm.xInterrupt(pos, heard) },
+                onView = { reading = true },
                 modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 820.dp).padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
                 onNow = { ids -> if (ids != nowIds) { nowIds = ids; if (ids.isNotEmpty()) scope.launch { listState.animateScrollToItem(0) } } },
                 onChanged = { scope.launch { reload() } },
