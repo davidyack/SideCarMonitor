@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -16,8 +17,10 @@ namespace SideCarDesk.Pages;
 /// <summary>
 /// The Stocks tile: your portfolios with market data from the kiosk (the Tradier token never leaves it). Left:
 /// Insights (total, today, gain, market, movers, concentration) and a card per portfolio with a month sparkline.
-/// Right: the selected portfolio's holdings (sort, Add holding with symbol search, Import CSV, screenshot, Rename,
-/// Delete) or a holding's price, ranges, volume, 1D/1M/1Y/5Y chart and your position (Edit, Remove). Imports are
+/// Right: the selected portfolio's holdings (sort; every action under "…": Add holding, Import CSV, screenshots, Rename,
+/// Delete) or a holding's price, ranges, volume, 1D/1M/1Y/5Y chart and your position (Edit, Remove); cash, CDs / bonds
+/// and other holdings show their manual price "as of", maturity and rate instead. The header has + (Add portfolio,
+/// with its ways to fill it) and the eye: dollar amounts are masked until revealed, for 30 s after the last input. Imports are
 /// parsed on the kiosk, live only (a file picker or a dropped .csv; screenshots, several for a long list, picked, pasted
 /// with Ctrl+V or dropped onto a list with thumbnails, then read one by one), and open a review dialog (Add more
 /// screenshots merges more in); the reviewed rows and every other change go through the outbox (Desk.Send).
@@ -34,8 +37,49 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
     private string _range = "1m";
     private string _sort = "value";
     private bool _importing;
+    // A new portfolio's name while its import (CSV or screenshots) is read: the review saves into a new one with it.
+    private string? _newName;
+
+    // Privacy: account dollar amounts show as Masked until the eye is clicked; they hide again 30 s after the last
+    // click, key or scroll on the page, and when the page is left. Never saved.
+    private const string Masked = "$•••••";
+    private bool _revealed;
+    private readonly DispatcherTimer _revealTimer = new() { Interval = TimeSpan.FromSeconds(30) };
+    private readonly Button _eye = new() { Padding = new Thickness(10, 6, 10, 6) };
 
     public override string Title => "Stocks";
+
+    private string A(double? v) => v is null ? "--" : _revealed ? Money(v) : Masked;
+
+    private string AChange(double? v, double? pct)
+    {
+        if (v is not { } d) return "--";
+        if (_revealed) return Change(d, pct);
+        var arrow = (pct ?? d) > 0 ? "▲ " : (pct ?? d) < 0 ? "▼ " : "";
+        return arrow + Masked + (pct is not null ? $" ({Pct(pct)})" : "");
+    }
+
+    private void SetReveal(bool on)
+    {
+        _revealTimer.Stop();
+        var changed = _revealed != on;
+        _revealed = on;
+        if (on) _revealTimer.Start();
+        _eye.Content = new FontIcon { Glyph = on ? "" : "", FontSize = 16 };
+        var label = on ? "Hide amounts" : "Show amounts for 30 seconds";
+        AutomationProperties.SetName(_eye, label);
+        ToolTipService.SetToolTip(_eye, label);
+        if (changed) Draw();
+    }
+
+    private void KeepRevealed()
+    {
+        if (!_revealed) return;
+        _revealTimer.Stop();
+        _revealTimer.Start();
+    }
+
+    public override void Hidden() => SetReveal(false);
 
     private static readonly CultureInfo Us = CultureInfo.GetCultureInfo("en-US");
 
@@ -86,11 +130,15 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         var top = new Grid { ColumnSpacing = 12, Margin = new Thickness(24, 4, 24, 8) };
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         top.ColumnDefinitions.Add(new ColumnDefinition());
-        top.Children.Add(Row(
-            Btn("Add portfolio", AddPortfolioAsync, "", accent: true),
-            Btn("Import CSV", () => PickCsvAsync(), ""),
-            Btn("From screenshot", () => PickImageAsync(), ""),
-            Btn("Paste screenshot", () => PasteAsync(fromButton: true), "")));
+        // Header: a compact + (add a portfolio, with its import choices) and the eye that shows the dollar amounts.
+        var plus = new Button { Content = new FontIcon { Glyph = "", FontSize = 16 }, Padding = new Thickness(10, 6, 10, 6), Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+        AutomationProperties.SetName(plus, "Add portfolio");
+        ToolTipService.SetToolTip(plus, "Add portfolio");
+        plus.Click += async (_, _) => await AddPortfolioAsync();
+        _eye.Click += (_, _) => SetReveal(!_revealed);
+        _revealTimer.Tick += (_, _) => SetReveal(false);
+        SetReveal(false);
+        top.Children.Add(Row(plus, _eye));
         _status.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(_status, 1);
         top.Children.Add(_status);
@@ -137,6 +185,10 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
             args.Handled = await PasteAsync(fromButton: false);
         };
         root.KeyboardAccelerators.Add(paste);
+        // Any click, key or scroll on the page restarts the 30 seconds while the amounts show.
+        root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => KeepRevealed()), handledEventsToo: true);
+        root.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler((_, _) => KeepRevealed()), handledEventsToo: true);
+        root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, _) => KeepRevealed()), handledEventsToo: true);
         return root;
     }
 
@@ -183,10 +235,20 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         var priced = Int(t, "priced") > 0;
         var ins = new StackPanel { Spacing = 4 };
         ins.Children.Add(Muted("Insights", 13));
-        ins.Children.Add(new TextBlock { Text = priced ? Money(D(t, "value")) : "--", FontSize = 32, FontWeight = FontWeights.SemiBold });
-        ins.Children.Add(Colored("Today " + Change(priced ? D(t, "dayChange") : null, D(t, "dayChangePct")), UpDown(D(t, "dayChange"))));
+        ins.Children.Add(new TextBlock { Text = priced ? A(D(t, "value")) : "--", FontSize = 32, FontWeight = FontWeights.SemiBold });
+        ins.Children.Add(Colored("Today " + AChange(priced ? D(t, "dayChange") : null, D(t, "dayChangePct")), UpDown(D(t, "dayChange"))));
         if (D(t, "gain") is { } gain)
-            ins.Children.Add(Colored("Gain " + Change(gain, D(t, "gainPct")) + (Int(t, "costCovered") < Int(t, "priced") ? $" · {Int(t, "costCovered")} of {Int(t, "priced")} with cost" : ""), UpDown(gain), 14));
+            ins.Children.Add(Colored("Gain " + AChange(gain, D(t, "gainPct")) + (Int(t, "costCovered") < Int(t, "priced") ? $" · {Int(t, "costCovered")} of {Int(t, "priced")} with cost" : ""), UpDown(gain), 14));
+        if (!_revealed && priced) ins.Children.Add(Muted("Amounts are hidden: click the eye to show them for 30 seconds.", 12));
+        var alloc = _data["insights"]?["allocation"];
+        if (D(alloc, "cashPct") is { } cp && D(alloc, "fixedPct") is { } fp && (cp > 0 || fp > 0))
+            ins.Children.Add(Muted($"Cash {cp.ToString("0.#", Us)}% · Fixed income {fp.ToString("0.#", Us)}%", 13));
+        foreach (var mt in Arr(_data["insights"], "maturities"))
+        {
+            var matured = Int(mt, "days") < 0;
+            ins.Children.Add(Colored($"{(matured ? "⚠" : "⏳")} {Str(mt, "name") ?? Str(mt, "symbol")}: {Str(mt, "note")} ({Str(mt, "date")})" + (D(mt, "value") is { } mv ? " · " + A(mv) : ""),
+                matured ? "WarnBrush" : "MutedText", 13));
+        }
         var m = _data["market"];
         var market = m is null ? null : (Str(m, "description") is { Length: > 0 } d ? d : Str(m, "state"))
             + (Str(m, "nextChange") is { Length: > 0 } nc && Str(m, "nextState") is { Length: > 0 } ns ? $" · {ns} at {nc} ET" : "");
@@ -202,7 +264,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         _left.Children.Add(Card(ins));
 
         var portfolios = Arr(_data, "portfolios").Where(p => p is not null).ToList();
-        if (portfolios.Count == 0) _left.Children.Add(Muted("No portfolios yet. Add one, or import a CSV or a screenshot from your broker (or drop the file here)."));
+        if (portfolios.Count == 0) _left.Children.Add(Muted("No portfolios yet. Click + to add one (enter holdings, import a CSV or screenshots), or drop your broker's file here."));
         foreach (var p in portfolios) _left.Children.Add(PortfolioCard(p!));
     }
 
@@ -230,15 +292,15 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(140) });
         var text = new StackPanel { Spacing = 2 };
         text.Children.Add(Heading(Str(p, "name") ?? "Portfolio", 17));
-        text.Children.Add(new TextBlock { Text = priced ? Money(D(p, "value")) : "--", FontSize = 22 });
-        text.Children.Add(Colored(Change(priced ? D(p, "dayChange") : null, D(p, "dayChangePct")), UpDown(D(p, "dayChange")), 14));
-        if (D(p, "gain") is { } gain) text.Children.Add(Colored("Gain " + Change(gain, D(p, "gainPct")), UpDown(gain), 13));
+        text.Children.Add(new TextBlock { Text = priced ? A(D(p, "value")) : "--", FontSize = 22 });
+        text.Children.Add(Colored(AChange(priced ? D(p, "dayChange") : null, D(p, "dayChangePct")), UpDown(D(p, "dayChange")), 14));
+        if (D(p, "gain") is { } gain) text.Children.Add(Colored("Gain " + AChange(gain, D(p, "gainPct")), UpDown(gain), 13));
         var movers = Arr(p, "topMovers").Select(mv => $"{Str(mv, "symbol")} {Pct(D(mv, "changePct"))}").ToList();
         var n = Int(p, "holdingsCount");
         text.Children.Add(Muted($"{n} holding{(n == 1 ? "" : "s")}" + (movers.Count > 0 ? " · " + string.Join("  ", movers) : ""), 13));
         g.Children.Add(text);
         var line = Arr(p, "sparkline").Select(v => v is JsonValue jv && jv.TryGetValue<double>(out var d) ? d : (double?)null).OfType<double>().ToList();
-        if (line.Count >= 2)
+        if (line.Count >= 2 && _revealed) // the portfolio's value line is an account total: only while revealed
         {
             var chart = LineChart(line, 60, Res(line[^1] >= line[0] ? "OkBrush" : "AlertBrush"));
             chart.VerticalAlignment = VerticalAlignment.Center;
@@ -271,21 +333,25 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         var p = _portfolio;
         var holdings = Arr(p, "holdings").Where(h => h is not null).Select(h => h!).ToList();
         var priced = holdings.Any(h => D(h, "value") is not null);
-        _right.Children.Add(Heading(Str(p, "name") ?? "Portfolio", 22));
-        _right.Children.Add(new TextBlock { Text = priced ? Money(D(p, "value")) : "--", FontSize = 30, FontWeight = FontWeights.SemiBold });
-        _right.Children.Add(Colored("Today " + Change(priced ? D(p, "dayChange") : null, D(p, "dayChangePct")), UpDown(D(p, "dayChange"))));
-        if (D(p, "gain") is { } gain) _right.Children.Add(Colored("Gain " + Change(gain, D(p, "gainPct")), UpDown(gain)));
+        // Name with every portfolio action under "…" (Add holding, Import CSV, From screenshots, Paste, Rename, Delete).
+        var title = new Grid { ColumnSpacing = 8 };
+        title.ColumnDefinitions.Add(new ColumnDefinition());
+        title.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        title.Children.Add(Heading(Str(p, "name") ?? "Portfolio", 22));
+        var more = PortfolioMenuButton();
+        Grid.SetColumn(more, 1);
+        title.Children.Add(more);
+        _right.Children.Add(title);
+        _right.Children.Add(new TextBlock { Text = priced ? A(D(p, "value")) : "--", FontSize = 30, FontWeight = FontWeights.SemiBold });
+        _right.Children.Add(Colored("Today " + AChange(priced ? D(p, "dayChange") : null, D(p, "dayChangePct")), UpDown(D(p, "dayChange"))));
+        if (D(p, "gain") is { } gain) _right.Children.Add(Colored("Gain " + AChange(gain, D(p, "gainPct")), UpDown(gain)));
+        var palloc = p["allocation"];
+        if (D(palloc, "cashPct") is { } pcp && D(palloc, "fixedPct") is { } pfp && (pcp > 0 || pfp > 0))
+            _right.Children.Add(Muted($"Cash {pcp.ToString("0.#", Us)}% · Fixed income {pfp.ToString("0.#", Us)}%", 13));
         foreach (var c in Arr(p, "concentration"))
             _right.Children.Add(Colored($"⚠ {Str(c, "symbol")} is {D(c, "weight") ?? 0:0}% of this portfolio", "WarnBrush", 14));
         var line = Arr(p, "sparkline").Select(v => v is JsonValue jv && jv.TryGetValue<double>(out var d) ? d : (double?)null).OfType<double>().ToList();
-        if (line.Count >= 2) _right.Children.Add(LineChart(line, 90, Res(line[^1] >= line[0] ? "OkBrush" : "AlertBrush")));
-
-        _right.Children.Add(Actions(
-            Btn("Add holding", () => HoldingDialogAsync(null), "", accent: true),
-            Btn("Import CSV", () => PickCsvAsync(), ""),
-            Btn("From screenshot", () => PickImageAsync(), ""),
-            Btn("Rename", RenameAsync, ""),
-            Btn("Delete", DeleteAsync, "")));
+        if (line.Count >= 2 && _revealed) _right.Children.Add(LineChart(line, 90, Res(line[^1] >= line[0] ? "OkBrush" : "AlertBrush")));
 
         var sorts = new (string Key, string Label)[] { ("value", "Value"), ("day", "Today"), ("gain", "Gain"), ("weight", "Weight"), ("symbol", "A–Z") };
         _right.Children.Add(Tabs(sorts.Select(s => s.Label), sorts.First(s => s.Key == _sort).Label, label => { _sort = sorts.First(s => s.Label == label).Key; DrawRight(); }));
@@ -298,9 +364,36 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
             "symbol" => holdings.OrderBy(h => Str(h, "symbol"), StringComparer.Ordinal),
             _ => holdings.OrderByDescending(h => D(h, "value") ?? -1),
         };
-        if (holdings.Count == 0) _right.Children.Add(Muted("No holdings yet. Add one, import a CSV, or drop a screenshot of your positions here."));
+        if (holdings.Count == 0) _right.Children.Add(Muted("No holdings yet. Use … to add one, import a CSV or read screenshots, or drop a file here."));
         foreach (var h in sorted) _right.Children.Add(HoldingRow(h));
         if (Str(p, "problem") is { } problem) _right.Children.Add(Colored(problem, "WarnBrush", 13));
+    }
+
+    private static bool IsManual(JsonNode? h) => Flag(h, "manual");
+
+    /// <summary>What a manual holding is called: its name, or its symbol / CUSIP when the key isn't made up.</summary>
+    private static string HoldingTitle(JsonNode? h)
+    {
+        var sym = Str(h, "symbol") ?? "";
+        if (!IsManual(h)) return sym;
+        var name = Str(h, "name");
+        if (Str(h, "kind") == "cash") return name is { Length: > 0 } n && n != "--" ? n : "Cash";
+        return sym.StartsWith("FI-", StringComparison.Ordinal) || sym.StartsWith("OT-", StringComparison.Ordinal) ? name ?? sym : sym;
+    }
+
+    private static string KindLabel(string? kind) => kind switch { "cash" => "Cash", "fixed" => "CD/Bond", "other" => "Other", _ => "Stock" };
+
+    /// <summary>"CD/Bond · 4.15% · Matures in 99 days · manual price · as of Dec 6".</summary>
+    private static string ManualLine(JsonNode h)
+    {
+        var parts = new List<string?> { KindLabel(Str(h, "kind")) };
+        if (Str(h, "kind") == "fixed")
+        {
+            if (D(h, "rate") is { } r) parts.Add(r.ToString("0.###", Us) + "%");
+            parts.Add(Str(h, "maturityNote"));
+        }
+        parts.Add("manual price" + (Str(h, "asOf") is { } a && DateTime.TryParse(a, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? " · as of " + d.ToString("MMM d", Us) : ""));
+        return string.Join(" · ", parts.Where(s => !string.IsNullOrEmpty(s)));
     }
 
     private Button HoldingRow(JsonNode h)
@@ -309,10 +402,17 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         g.ColumnDefinitions.Add(new ColumnDefinition());
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var weight = D(h, "weight") is { } w ? $"{w.ToString("0.0", Us)}%" : null;
-        g.Children.Add(Line(Str(h, "symbol") ?? "", string.Join(" · ", new[] { Str(h, "description"), $"{Shares(D(h, "shares"))} sh", weight }.Where(s => !string.IsNullOrEmpty(s)))));
+        var manual = IsManual(h);
+        var detail = manual
+            ? string.Join(" · ", new[] { ManualLine(h), weight }.Where(s => !string.IsNullOrEmpty(s)))
+            : string.Join(" · ", new[] { Str(h, "description"), $"{Shares(D(h, "shares"))} sh", weight }.Where(s => !string.IsNullOrEmpty(s)));
+        var line = Line(HoldingTitle(h), detail);
+        if (manual && Str(h, "maturityNote") is { } mn && mn.StartsWith("Matured", StringComparison.Ordinal) && line.Children.Count > 1 && line.Children[1] is TextBlock tb) tb.Foreground = Res("WarnBrush");
+        g.Children.Add(line);
         var right = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        right.Children.Add(new TextBlock { Text = Money(D(h, "value")), HorizontalAlignment = HorizontalAlignment.Right, FontSize = 15 });
-        right.Children.Add(new TextBlock { Text = Pct(D(h, "changePct")) is { Length: > 0 } pc ? pc : "--", Foreground = Res(UpDown(D(h, "changePct"))), HorizontalAlignment = HorizontalAlignment.Right, FontSize = 13 });
+        right.Children.Add(new TextBlock { Text = A(D(h, "value")), HorizontalAlignment = HorizontalAlignment.Right, FontSize = 15 });
+        if (!manual)
+            right.Children.Add(new TextBlock { Text = Pct(D(h, "changePct")) is { Length: > 0 } pc ? pc : "--", Foreground = Res(UpDown(D(h, "changePct"))), HorizontalAlignment = HorizontalAlignment.Right, FontSize = 13 });
         if (D(h, "gainPct") is { } gp) right.Children.Add(new TextBlock { Text = "Gain " + Pct(gp), Foreground = Res(UpDown(gp)), HorizontalAlignment = HorizontalAlignment.Right, FontSize = 12 });
         Grid.SetColumn(right, 1);
         g.Children.Add(right);
@@ -321,10 +421,76 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         return b;
     }
 
+    /// <summary>The portfolio's "…": Add holding (with its import choices), Import CSV, From screenshots, Paste, Rename, Delete.</summary>
+    private Button PortfolioMenuButton()
+    {
+        var more = new Button { Content = new FontIcon { Glyph = "", FontSize = 16 }, Padding = new Thickness(10, 6, 10, 6) };
+        AutomationProperties.SetName(more, "Portfolio actions");
+        ToolTipService.SetToolTip(more, "Portfolio actions");
+        var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
+        void Item(string glyph, string text, Func<Task> click)
+        {
+            var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph } };
+            item.Click += async (_, _) => await click();
+            menu.Items.Add(item);
+        }
+        Item("", "Add holding…", () => AddChoiceAsync(null));
+        Item("", "Import CSV…", PickCsvAsync);
+        Item("", "From screenshots…", PickImageAsync);
+        Item("", "Paste screenshot", () => PasteAsync(fromButton: true));
+        menu.Items.Add(new MenuFlyoutSeparator());
+        Item("", "Rename…", RenameAsync);
+        Item("", "Delete…", DeleteAsync);
+        more.Flyout = menu;
+        return more;
+    }
+
+    /// <summary>
+    /// The Add screen: a new portfolio (<paramref name="newName"/> asked for here) or the selected one, then how to fill
+    /// it: enter a holding, import a CSV, read screenshots, paste one, or (new only) leave it empty.
+    /// </summary>
+    private async Task AddChoiceAsync(string? newName)
+    {
+        var isNew = newName is not null;
+        var name = new TextBox { Header = "Name", PlaceholderText = "e.g. Brokerage, Roth IRA, 401(k)", Text = newName ?? "", MinWidth = 420 };
+        var how = new RadioButtons { Header = isNew ? "Then" : "How" };
+        how.Items.Add(isNew ? "Enter holdings" : "Enter a holding (stock, cash, CD/bond or other)");
+        how.Items.Add("Import a CSV from your broker");
+        how.Items.Add("Read screenshots of your holdings");
+        how.Items.Add("Paste a screenshot from the clipboard");
+        if (isNew) how.Items.Add("Create it empty");
+        how.SelectedIndex = 0;
+        var content = isNew ? Stack(12, name, how, Muted("You can also drop a .csv or screenshots onto the page.", 12)) : Stack(12, how, Muted("You can also drop a .csv or screenshots onto the page, or paste with Ctrl+V.", 12));
+        if (!await Desk.DialogAsync(isNew ? "Add portfolio" : $"Add to {Str(_portfolio, "name") ?? "the portfolio"}", content, "Continue", 560)) return;
+        var pick = how.SelectedIndex;
+        var label = string.IsNullOrWhiteSpace(name.Text) ? "Portfolio" : name.Text.Trim();
+        if (isNew && pick is 0 or 4)
+        {
+            // Enter holdings / empty: the portfolio is made now (outbox), then the holding form opens on it.
+            var id = NewPortfolioId();
+            var r = await Desk.Send("/api/stocks/portfolios", new JsonObject { ["name"] = label, ["id"] = id }, "New portfolio", $"Created {label}");
+            if (!r.Accepted) return;
+            _pid = id; _symbol = null;
+            await ReloadAsync();
+            if (pick == 0) await HoldingDialogAsync(null, id);
+            return;
+        }
+        // Imports: the review saves into a new portfolio with this name (or the selected one).
+        _newName = isNew ? label : null;
+        switch (pick)
+        {
+            case 0: await HoldingDialogAsync(null); break;
+            case 1: await PickCsvAsync(); _newName = null; break;
+            case 2: await PickImageAsync(); break;
+            case 3: await PasteAsync(fromButton: true); break;
+        }
+    }
+
     private void DrawHolding()
     {
         var sym = _symbol!;
         var held = Arr(_portfolio, "holdings").FirstOrDefault(h => Str(h, "symbol") == sym);
+        if (held is not null && IsManual(held)) { DrawManualHolding(held); return; }
         _right.Children.Add(Btn("Back to " + (Str(_portfolio, "name") ?? "the portfolio"), () => { _symbol = null; DrawRight(); }, ""));
         _right.Children.Add(Heading(sym, 24));
         var desc = Muted(Str(held, "description") ?? "", 14);
@@ -356,11 +522,11 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
             var pos = new StackPanel { Spacing = 4 };
             pos.Children.Add(Muted("Your position", 13));
             pos.Children.Add(Stat("Shares", Shares(D(held, "shares"))));
-            pos.Children.Add(Stat("Value", Money(D(held, "value"))));
-            pos.Children.Add(Stat("Today", Change(D(held, "dayChange"), D(held, "changePct")), UpDown(D(held, "dayChange"))));
+            pos.Children.Add(Stat("Value", A(D(held, "value"))));
+            pos.Children.Add(Stat("Today", AChange(D(held, "dayChange"), D(held, "changePct")), UpDown(D(held, "dayChange"))));
             pos.Children.Add(Stat("Cost per share", D(held, "costPerShare") is { } cps ? Money(cps) : "Not known"));
-            if (D(held, "costBasis") is { } cb) pos.Children.Add(Stat("Cost basis", Money(cb)));
-            if (D(held, "gain") is { } g) pos.Children.Add(Stat("Gain", Change(g, D(held, "gainPct")), UpDown(g)));
+            if (D(held, "costBasis") is { } cb) pos.Children.Add(Stat("Cost basis", A(cb)));
+            if (D(held, "gain") is { } g) pos.Children.Add(Stat("Gain", AChange(g, D(held, "gainPct")), UpDown(g)));
             if (D(held, "weight") is { } w) pos.Children.Add(Stat("Weight", w.ToString("0.0", Us) + "%"));
             if (Str(held, "acquired") is { } acq) pos.Children.Add(Stat("Acquired", acq));
             if (Str(held, "note") is { Length: > 0 } note) pos.Children.Add(Stat("Note", note));
@@ -372,6 +538,49 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
 
         _ = LoadChartAsync(sym, chartHost, chartLabels);
         _ = LoadQuoteAsync(sym, desc, price, change, stats);
+    }
+
+    /// <summary>Cash, a CD / bond or other: no quote or chart, the price you or the import set ("as of"), maturity and rate.</summary>
+    private void DrawManualHolding(JsonNode held)
+    {
+        var sym = Str(held, "symbol")!;
+        var kind = Str(held, "kind");
+        _right.Children.Add(Btn("Back to " + (Str(_portfolio, "name") ?? "the portfolio"), () => { _symbol = null; DrawRight(); }, ""));
+        _right.Children.Add(Heading(HoldingTitle(held), 24));
+        _right.Children.Add(Muted(ManualLine(held), 14));
+        var matured = Str(held, "maturityNote") is { } mn && mn.StartsWith("Matured", StringComparison.Ordinal);
+        if (matured) _right.Children.Add(Colored("⚠ " + Str(held, "maturityNote"), "WarnBrush", 15));
+        _right.Children.Add(new TextBlock { Text = A(D(held, "value")), FontSize = 30, FontWeight = FontWeights.SemiBold });
+        var pos = new StackPanel { Spacing = 4 };
+        switch (kind)
+        {
+            case "cash":
+                pos.Children.Add(Stat("Amount", A(D(held, "value"))));
+                break;
+            case "fixed":
+                pos.Children.Add(Stat("Face value", A(D(held, "faceValue") ?? D(held, "shares"))));
+                pos.Children.Add(Stat("Price", D(held, "price") is { } pp ? pp.ToString("0.###", Us) + "% of par" : "Not set"));
+                pos.Children.Add(Stat("Rate", D(held, "rate") is { } r ? r.ToString("0.###", Us) + "%" : "--"));
+                pos.Children.Add(Stat("Maturity", Str(held, "maturity") ?? "--"));
+                if (!matured && Str(held, "maturityNote") is { } note) pos.Children.Add(Stat("", note));
+                if (D(held, "costBasis") is { } cb) pos.Children.Add(Stat("Cost", A(cb)));
+                if (D(held, "gain") is { } g) pos.Children.Add(Stat("Gain", AChange(g, D(held, "gainPct")), UpDown(g)));
+                if (!sym.StartsWith("FI-", StringComparison.Ordinal)) pos.Children.Add(Stat("CUSIP", sym));
+                break;
+            default:
+                pos.Children.Add(Stat("Shares", Shares(D(held, "shares"))));
+                pos.Children.Add(Stat("Price", D(held, "price") is { } op ? Money(op) : "Not set"));
+                pos.Children.Add(Stat("Cost per share", D(held, "costPerShare") is { } cps ? Money(cps) : "Not known"));
+                if (D(held, "gain") is { } g2) pos.Children.Add(Stat("Gain", AChange(g2, D(held, "gainPct")), UpDown(g2)));
+                break;
+        }
+        if (D(held, "weight") is { } w) pos.Children.Add(Stat("Weight", w.ToString("0.0", Us) + "%"));
+        if (Str(held, "note") is { Length: > 0 } n) pos.Children.Add(Stat("Note", n));
+        pos.Children.Add(Muted("No day change: the price is what you or the import set. Update it when your statement changes.", 12));
+        pos.Children.Add(Actions(
+            Btn(kind == "cash" ? "Edit amount" : "Edit price / value", () => HoldingDialogAsync(held), "", accent: true),
+            Btn("Remove", () => RemoveAsync(sym), "")));
+        _right.Children.Add(Card(pos));
     }
 
     private static Grid Stat(string label, string value, string brush = "TextFillColorPrimaryBrush")
@@ -503,20 +712,65 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         }
     }
 
-    /// <summary>Add a holding (null) or edit one. Add searches symbols and company names on the kiosk as you type.</summary>
-    private async Task HoldingDialogAsync(JsonNode? held)
+    /// <summary>
+    /// Add a holding (null) or edit one, of any kind: Stock / ETF (symbol search on the kiosk as you type; one that
+    /// doesn't quote is refused), Cash (name, amount), CD / Bond (name, CUSIP, face value, price % of par or value, rate,
+    /// maturity, total cost) or Other (symbol or name, shares, price per share or value, cost).
+    /// </summary>
+    private async Task HoldingDialogAsync(JsonNode? held, string? portfolioId = null)
     {
-        if (_pid is not { } id) return;
-        var symbol = new AutoSuggestBox { Header = "Symbol or company", Text = Str(held, "symbol") ?? "", IsEnabled = held is null, MinWidth = 420 };
-        var shares = new TextBox { Header = "Shares", Text = Shares(D(held, "shares")) };
-        var cost = new TextBox { Header = "Cost per share (optional)", Text = D(held, "costPerShare") is { } c ? Shares(c) : "" };
+        if ((portfolioId ?? _pid) is not { } id) return;
+        var manualKey = held is not null && IsManual(held) && Str(held, "symbol") is { } hs && (hs.StartsWith("FI-") || hs.StartsWith("OT-") || hs.StartsWith("CASH"));
+        var kinds = new[] { ("stock", "Stock / ETF"), ("cash", "Cash"), ("fixed", "CD / Bond"), ("other", "Other") };
+        var kind = new ComboBox { Header = "What is it?", MinWidth = 200 };
+        foreach (var k in kinds) kind.Items.Add(k.Item2);
+        kind.SelectedIndex = Math.Max(0, Array.FindIndex(kinds, k => k.Item1 == (Str(held, "kind") ?? "stock")));
+        var symbol = new AutoSuggestBox { Header = "Symbol or company", Text = manualKey ? "" : Str(held, "symbol") ?? "", MinWidth = 420 };
+        var name = new TextBox { Header = "Name", Text = Str(held, "name") ?? "" };
+        var shares = new TextBox { Header = "Shares", Text = Str(held, "kind") is null or "stock" or "other" ? Shares(D(held, "shares")) : "" };
+        var amount = new TextBox { Header = "Amount", Text = Str(held, "kind") == "cash" ? Shares(D(held, "shares")) : "" };
+        var face = new TextBox { Header = "Face value", Text = Str(held, "kind") == "fixed" ? Shares(D(held, "shares")) : "" };
+        var price = new TextBox { Header = "Price", Text = D(held, "price") is { } pr ? Shares(pr) : "" };
+        var value = new TextBox { Header = "Or current value", Text = "" };
+        var cost = new TextBox { Header = "Cost per share (optional)", Text = Str(held, "kind") != "fixed" && D(held, "costPerShare") is { } c ? Shares(c) : "" };
+        var total = new TextBox { Header = "Total cost (optional)", Text = Str(held, "kind") == "fixed" && D(held, "costBasis") is { } cb ? Shares(cb) : "" };
+        var rate = new TextBox { Header = "Rate % (optional)", Text = D(held, "rate") is { } r ? Shares(r) : "" };
+        var maturity = new TextBox { Header = "Maturity, YYYY-MM-DD", Text = Str(held, "maturity") ?? "" };
         var acquired = new TextBox { Header = "Acquired, YYYY-MM-DD (optional)", Text = Str(held, "acquired") ?? "" };
+        var hint = Muted("", 12);
+        void Show()
+        {
+            var k = kinds[Math.Max(0, kind.SelectedIndex)].Item1;
+            Visibility V(bool on) => on ? Visibility.Visible : Visibility.Collapsed;
+            symbol.Header = k switch { "fixed" => "CUSIP (optional)", "other" => "Symbol (optional)", _ => "Symbol or company" };
+            symbol.Visibility = V(k != "cash");
+            name.Header = k == "fixed" ? "Name / description (e.g. Bank of X CD 4.5% 03/15/2027)" : "Name";
+            name.Visibility = V(k != "stock");
+            shares.Visibility = V(k is "stock" or "other");
+            amount.Visibility = V(k == "cash");
+            face.Visibility = V(k == "fixed");
+            price.Header = k == "fixed" ? "Price (% of par, e.g. 99.85)" : "Price per share";
+            price.Visibility = value.Visibility = V(k is "fixed" or "other");
+            cost.Visibility = V(k is "stock" or "other");
+            total.Visibility = V(k == "fixed");
+            rate.Visibility = maturity.Visibility = V(k == "fixed");
+            acquired.Visibility = V(k is "stock" or "other");
+            hint.Text = k switch
+            {
+                "stock" => held is null ? "A new symbol is checked on the kiosk: one that doesn't quote is refused (pick Other for mutual funds)." : "Leave cost empty if you don't know it.",
+                "cash" => "Cash, core cash, sweep or a money market fund: the amount, as of today.",
+                "fixed" => "Value = face × price / 100, as of today. Past its maturity it's flagged so you can update or remove it.",
+                _ => "Anything that doesn't quote: shares × your price per share, as of today.",
+            };
+        }
+        kind.SelectionChanged += (_, _) => Show();
+        Show();
         var lookupNote = Muted("", 12);
         CancellationTokenSource? typing = null;
         var found = new List<(string Symbol, string Label)>();
         symbol.TextChanged += async (s, e) =>
         {
-            if (e.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
+            if (e.Reason != AutoSuggestionBoxTextChangeReason.UserInput || kind.SelectedIndex != 0) return;
             typing?.Cancel();
             var cts = typing = new CancellationTokenSource();
             var q = s.Text.Trim();
@@ -538,32 +792,82 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
             var pick = found.FirstOrDefault(f => f.Label == e.SelectedItem as string);
             if (pick.Symbol is { Length: > 0 }) s.Text = pick.Symbol;
         };
-        var content = Stack(10, symbol, lookupNote, shares, cost, acquired,
-            Muted(held is null ? "A new symbol is checked on the kiosk: one that doesn't quote is refused." : "Leave cost empty if you don't know it.", 12));
-        if (!await Desk.DialogAsync(held is null ? "Add holding" : $"Edit {Str(held, "symbol")}", content, held is null ? "Add" : "Save", 560)) return;
+        var content = Stack(10, kind, symbol, lookupNote, name, shares, amount, face, price, value, cost, total, rate, maturity, acquired, hint);
+        var titleText = held is null ? "Add holding" : $"Edit {HoldingTitle(held)}";
+        if (!await Desk.DialogAsync(titleText, new ScrollViewer { Content = content, MaxHeight = 640 }, held is null ? "Add" : "Save", 560)) return;
 
-        var sym = (held is null ? symbol.Text : Str(held, "symbol") ?? "").Trim().ToUpperInvariant();
-        var pick = found.FirstOrDefault(f => f.Label == sym);
-        if (pick.Symbol is { Length: > 0 }) sym = pick.Symbol;
-        var n = ParseNum(shares.Text);
-        var cps = cost.Text.Trim().Length == 0 ? null : ParseNum(cost.Text);
-        if (sym.Length == 0 || sym.Contains(' ')) { Desk.Say("Give the symbol (e.g. MSFT).", error: true); return; }
-        if (n is not > 0) { Desk.Say("Shares must be more than 0.", error: true); return; }
-        if (cost.Text.Trim().Length > 0 && cps is not >= 0) { Desk.Say("Cost per share isn't a number.", error: true); return; }
-        DateOnly? date = null;
-        if (acquired.Text.Trim().Length > 0)
+        var kd = kinds[Math.Max(0, kind.SelectedIndex)].Item1;
+        var sym = symbol.Text.Trim().ToUpperInvariant();
+        var chosen = found.FirstOrDefault(f => f.Label == symbol.Text);
+        if (chosen.Symbol is { Length: > 0 }) sym = chosen.Symbol;
+        double? Opt(TextBox t) => t.Text.Trim().Length == 0 ? null : ParseNum(t.Text);
+        bool Bad(TextBox t) => t.Text.Trim().Length > 0 && ParseNum(t.Text) is not >= 0;
+        if (new[] { shares, amount, face, price, value, cost, total, rate }.Any(t => t.Visibility == Visibility.Visible && Bad(t))) { Desk.Say("One of the numbers isn't valid.", error: true); return; }
+        string? DateText(TextBox t, string what, out bool bad)
         {
-            if (!DateOnly.TryParse(acquired.Text.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)) { Desk.Say("Acquired must be a date like 2024-03-15.", error: true); return; }
-            date = d;
+            bad = false;
+            if (t.Visibility != Visibility.Visible || t.Text.Trim().Length == 0) return null;
+            if (DateOnly.TryParse(t.Text.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)) return d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            Desk.Say($"{what} must be a date like 2027-03-15.", error: true);
+            bad = true;
+            return null;
         }
-        var body = new JsonObject
+        var acq = DateText(acquired, "Acquired", out var badAcq);
+        var mat = DateText(maturity, "Maturity", out var badMat);
+        if (badAcq || badMat) return;
+        var body = new JsonObject { ["kind"] = kd };
+        var label = sym;
+        switch (kd)
         {
-            ["symbol"] = sym, ["shares"] = n, ["costPerShare"] = cps,
-            ["acquired"] = date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-        };
+            case "cash":
+                if (Opt(amount) is not > 0) { Desk.Say("Give the amount (more than 0).", error: true); return; }
+                body["amount"] = Opt(amount);
+                body["name"] = name.Text.Trim().Length > 0 ? name.Text.Trim() : "Cash";
+                if (held is not null) body["symbol"] = Str(held, "symbol");
+                label = name.Text.Trim().Length > 0 ? name.Text.Trim() : "Cash";
+                break;
+            case "fixed":
+                if (Opt(face) is not > 0) { Desk.Say("Give the face value (more than 0).", error: true); return; }
+                if (sym.Length == 0 && name.Text.Trim().Length == 0) { Desk.Say("Give it a name or a CUSIP.", error: true); return; }
+                if (Opt(price) is null && Opt(value) is null && held is null) { Desk.Say("Give the price (% of par) or the current value.", error: true); return; }
+                body["faceValue"] = Opt(face);
+                if (Opt(price) is { } pp) body["price"] = pp;
+                if (Opt(value) is { } vv) body["value"] = vv;
+                body["name"] = name.Text.Trim().Length > 0 ? name.Text.Trim() : null;
+                body["rate"] = Opt(rate);
+                body["maturity"] = mat;
+                if (Opt(total) is { } tc) body["totalCost"] = tc;
+                body["symbol"] = sym.Length > 0 ? sym : held is not null && manualKey ? Str(held, "symbol") : null;
+                label = name.Text.Trim().Length > 0 ? name.Text.Trim() : sym;
+                break;
+            case "other":
+                if (Opt(shares) is not > 0) { Desk.Say("Shares must be more than 0.", error: true); return; }
+                if (sym.Length == 0 && name.Text.Trim().Length == 0) { Desk.Say("Give it a symbol or a name.", error: true); return; }
+                if (Opt(price) is null && Opt(value) is null && held is null) { Desk.Say("Give the price per share or the current value.", error: true); return; }
+                body["shares"] = Opt(shares);
+                if (Opt(price) is { } op) body["price"] = op;
+                if (Opt(value) is { } ov) body["value"] = ov;
+                body["name"] = name.Text.Trim().Length > 0 ? name.Text.Trim() : null;
+                body["costPerShare"] = Opt(cost);
+                body["acquired"] = acq;
+                body["symbol"] = sym.Length > 0 ? sym : held is not null && manualKey ? Str(held, "symbol") : null;
+                label = sym.Length > 0 ? sym : name.Text.Trim();
+                break;
+            default:
+                if (sym.Length == 0 || sym.Contains(' ')) { Desk.Say("Give the symbol (e.g. MSFT).", error: true); return; }
+                if (Opt(shares) is not > 0) { Desk.Say("Shares must be more than 0.", error: true); return; }
+                body["symbol"] = sym;
+                body["shares"] = Opt(shares);
+                body["costPerShare"] = Opt(cost);
+                body["acquired"] = acq;
+                break;
+        }
         var path = held is null ? $"/api/stocks/portfolios/{Enc(id)}/holdings" : $"/api/stocks/portfolios/{Enc(id)}/holdings/{Enc(Str(held, "symbol")!)}/update";
-        if ((await Desk.Send(path, body, held is null ? "Add holding" : "Edit holding", held is null ? $"Added {sym}" : $"Saved {sym}")).Accepted)
+        if ((await Desk.Send(path, body, held is null ? "Add holding" : "Edit holding", held is null ? $"Added {label}" : $"Saved {label}")).Accepted)
+        {
+            if (held is not null && IsManual(held)) _symbol = null;
             await ReloadAsync();
+        }
     }
 
     private static double? ParseNum(string s) =>
@@ -794,7 +1098,7 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
             back.IsEnabled = !_importing;
             items.Add(back);
         }
-        var cancel = Btn(_parked is not null ? "Discard import" : "Cancel", () => { _parked = null; ClearShots(); DrawShots(); }, "");
+        var cancel = Btn(_parked is not null ? "Discard import" : "Cancel", () => { _parked = null; _newName = null; ClearShots(); DrawShots(); }, "");
         cancel.IsEnabled = !_importing;
         items.Add(cancel);
         inner.Children.Add(Actions(items.ToArray()));
@@ -896,14 +1200,20 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         await ReviewAsync(result, source, target, name);
     }
 
-    private sealed record ReviewRow(CheckBox Include, TextBox Symbol, TextBox Shares, TextBox Cost, JsonNode Original);
+    private sealed record ReviewRow(CheckBox Include, ComboBox Kind, TextBox Symbol, TextBox Shares, TextBox Cost, TextBox Price, JsonNode Original);
+
+    private static readonly string[] ReviewKinds = ["stock", "cash", "fixed", "other"];
 
     /// <summary>
-    /// Tick the rows to keep, fix symbol / shares / cost, pick the portfolio, then save (outbox). Add more screenshots
-    /// sets the review aside (rows as edited) and opens the screenshot list; reading them merges into it and reopens this.
+    /// Tick the rows to keep, fix kind / symbol / shares (amount, face value) / cost / price, pick the portfolio, then save
+    /// (outbox). Cash, CDs and anything that doesn't quote are kept with the file's price ("as of" today). Saving into an
+    /// existing portfolio updates holdings it already has (re-importing an account doesn't double it) unless you untick
+    /// that. Add more screenshots sets the review aside (rows as edited) and opens the screenshot list; reading them
+    /// merges into it and reopens this.
     /// </summary>
     private async Task ReviewAsync(JsonNode review, string source, int? targetIndex = null, string? newName = null)
     {
+        if (_newName is not null) { targetIndex ??= 0; newName ??= _newName; _newName = null; }
         var portfolios = Arr(_data, "portfolios").Where(p => p is not null).Select(p => (Id: Str(p, "id")!, Name: Str(p, "name") ?? "Portfolio")).ToList();
         var target = new ComboBox { Header = "Save into", MinWidth = 260 };
         target.Items.Add("New portfolio");
@@ -911,37 +1221,71 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         var current = portfolios.FindIndex(p => p.Id == _pid);
         target.SelectedIndex = targetIndex is { } ti && ti >= 0 && ti <= portfolios.Count ? ti : current >= 0 ? current + 1 : 0;
         var name = new TextBox { Header = "New portfolio's name", Text = newName ?? "Imported", MinWidth = 260 };
-        name.Visibility = target.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
-        target.SelectionChanged += (_, _) => name.Visibility = target.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var replace = new CheckBox { Content = "Update holdings already in it to these amounts (don't add to them)", IsChecked = true, VerticalAlignment = VerticalAlignment.Bottom };
+        void ShowTarget()
+        {
+            name.Visibility = target.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
+            replace.Visibility = target.SelectedIndex == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        ShowTarget();
+        target.SelectionChanged += (_, _) => ShowTarget();
 
         var head = new StackPanel { Spacing = 6 };
         var rowsJson = Arr(review, "rows").Where(r => r is not null).Select(r => r!).ToList();
         var manyPictures = rowsJson.Select(r => Int(r, "picture")).Where(p => p > 0).Distinct().Count() > 1;
         head.Children.Add(Muted($"{source} · {Str(review, "format")} · {rowsJson.Count} row{(rowsJson.Count == 1 ? "" : "s")}" + (Flag(review, "checked") ? "" : " · symbols not checked"), 13));
         foreach (var w in Arr(review, "warnings")) if (w?.GetValue<string>() is { } ws) head.Children.Add(Colored(ws, "WarnBrush", 13));
-        head.Children.Add(Row(target, name));
+        head.Children.Add(Row(target, name, replace));
 
         var grid = new Grid { ColumnSpacing = 8, RowSpacing = 6 };
-        foreach (var width in new[] { 40.0, 120, 120, 120 }) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(width) });
+        foreach (var width in new[] { 40.0, 120, 130, 120, 110, 100 }) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(width) });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
+        var headers = new[] { "", "Kind", "Symbol", "Shares / amount", "Cost / share", "Price" };
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (var col = 0; col < headers.Length; col++)
+        {
+            var t = Muted(headers[col], 12);
+            Grid.SetColumn(t, col);
+            grid.Children.Add(t);
+        }
         var rows = new List<ReviewRow>();
-        var i = 0;
+        var i = 1;
         foreach (var r in rowsJson)
         {
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var kindBox = new ComboBox { MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+            foreach (var k in ReviewKinds) kindBox.Items.Add(KindLabel(k));
+            kindBox.SelectedIndex = Math.Max(0, Array.IndexOf(ReviewKinds, Str(r, "kind") ?? (Flag(r, "isCash") ? "cash" : "stock")));
             var row = new ReviewRow(
                 new CheckBox { IsChecked = Flag(r, "include"), MinWidth = 0, VerticalAlignment = VerticalAlignment.Center },
+                kindBox,
                 new TextBox { Text = Str(r, "symbol") ?? "", PlaceholderText = "Symbol" },
                 new TextBox { Text = Shares(D(r, "shares")), PlaceholderText = "Shares" },
                 new TextBox { Text = D(r, "costPerShare") is { } c ? Shares(c) : "", PlaceholderText = "Cost/sh" },
+                new TextBox { Text = D(r, "price") is { } pr && Str(r, "kind") is "fixed" or "other" ? Shares(pr) : "", PlaceholderText = "Price" },
                 r);
+            void ShowKind()
+            {
+                var k = ReviewKinds[Math.Max(0, row.Kind.SelectedIndex)];
+                row.Shares.PlaceholderText = k switch { "cash" => "Amount", "fixed" => "Face value", _ => "Shares" };
+                row.Price.PlaceholderText = k == "fixed" ? "% of par" : "Price";
+                row.Price.Visibility = k is "fixed" or "other" ? Visibility.Visible : Visibility.Collapsed;
+                row.Cost.Visibility = k == "cash" ? Visibility.Collapsed : Visibility.Visible;
+                if (k == "other" && row.Price.Text.Length == 0 && D(r, "price") is { } fp) row.Price.Text = Shares(fp);
+            }
+            row.Kind.SelectionChanged += (_, _) => ShowKind();
+            ShowKind();
             rows.Add(row);
             var flag = Str(r, "flag");
             var pictureNote = manyPictures && Int(r, "picture") is > 0 and var pn ? $"Picture {pn}" : null;
-            var info = Muted(string.Join(" · ", new[] { Str(r, "description"), Str(r, "account"), pictureNote, flag }.Where(s => !string.IsNullOrEmpty(s))), 12);
+            var terms = Str(r, "kind") == "fixed"
+                ? string.Join(" · ", new[] { D(r, "rate") is { } rt ? rt.ToString("0.###", Us) + "%" : null, Str(r, "maturity") is { } m ? "matures " + m : null }.Where(s => s is not null))
+                : null;
+            var amountNote = Str(r, "kind") is "cash" or "fixed" && D(r, "value") is { } v ? "Value " + A(v) : null;
+            var info = Muted(string.Join(" · ", new[] { Str(r, "description"), terms, amountNote, Str(r, "account"), pictureNote, flag }.Where(s => !string.IsNullOrEmpty(s))), 12);
             if (flag is not null and not "No cost basis") info.Foreground = Res("WarnBrush");
             info.VerticalAlignment = VerticalAlignment.Center;
-            UIElement[] cells = [row.Include, row.Symbol, row.Shares, row.Cost, info];
+            UIElement[] cells = [row.Include, row.Kind, row.Symbol, row.Shares, row.Cost, row.Price, info];
             for (var col = 0; col < cells.Length; col++)
             {
                 Grid.SetRow((FrameworkElement)cells[col], i);
@@ -951,10 +1295,12 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
             i++;
         }
         if (rows.Count == 0) head.Children.Add(Muted("Nothing to import was found."));
+        head.Children.Add(Muted("Cash is saved as its amount, CDs and bonds as face value × price (% of par), Other at the price shown, as of today.", 12));
         var isImage = Str(review, "format")?.StartsWith("Screenshot", StringComparison.Ordinal) == true;
         if (isImage) head.Children.Add(Muted("More of the list on another screen? Add more screenshots: they're read and merged into this review (repeated rows dropped).", 12));
         var content = Stack(12, head, new ScrollViewer { Content = grid, MaxHeight = 560 });
-        var choice = await Desk.DialogChoiceAsync("Review import", content, "Save ticked rows", isImage ? "Add more screenshots" : null, 1000);
+        var choice = await Desk.DialogChoiceAsync("Review import", content, "Save ticked rows", isImage ? "Add more screenshots" : null, 1100);
+        string KindOf(ReviewRow r) => ReviewKinds[Math.Max(0, r.Kind.SelectedIndex)];
         if (choice == ContentDialogResult.Secondary)
         {
             // Set the review aside as edited; the screenshot list opens for more pictures.
@@ -964,10 +1310,13 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
                 var o = r.Original.DeepClone().AsObject();
                 o["include"] = r.Include.IsChecked == true;
                 o["symbol"] = r.Symbol.Text.Trim().ToUpperInvariant();
+                o["kind"] = KindOf(r);
+                o["isCash"] = KindOf(r) == "cash";
                 var sh = ParseNum(r.Shares.Text);
                 var cost = ParseNum(r.Cost.Text);
                 if (sh != D(r.Original, "shares")) { o["shares"] = sh; o.Remove("totalCost"); }
                 if (cost != D(r.Original, "costPerShare")) { o["costPerShare"] = cost; o.Remove("totalCost"); }
+                if (ParseNum(r.Price.Text) is { } pr) o["price"] = pr;
                 edited.Add(o);
             }
             var parked = review.DeepClone();
@@ -985,19 +1334,32 @@ public sealed class StocksPage(Desk desk) : DeskPage(desk)
         var keep = new JsonArray();
         foreach (var r in rows.Where(r => r.Include.IsChecked == true))
         {
+            var k = KindOf(r);
             var sym = r.Symbol.Text.Trim().ToUpperInvariant();
             var n = ParseNum(r.Shares.Text);
-            if (sym.Length == 0 || sym.Contains(' ') || n is not > 0) continue;
-            var o = new JsonObject { ["symbol"] = sym, ["shares"] = n };
-            if (ParseNum(r.Cost.Text) is >= 0 and var c) o["costPerShare"] = c;
+            if (n is not > 0) continue;
+            if (k == "stock" && (sym.Length == 0 || sym.Contains(' '))) continue;
+            var o = new JsonObject { ["symbol"] = sym.Contains(' ') ? null : sym, ["shares"] = n, ["kind"] = k };
+            if (k != "cash" && ParseNum(r.Cost.Text) is >= 0 and var c) o["costPerShare"] = c;
+            if (k is "fixed" or "other")
+            {
+                if (ParseNum(r.Price.Text) is not { } pr) continue;
+                o["price"] = pr;
+            }
+            if (k != "stock")
+            {
+                o["name"] = Str(r.Original, "description") is { Length: > 0 } d && d != "--" ? d : k == "cash" ? "Cash" : null;
+                if (k == "fixed") { o["maturity"] = Str(r.Original, "maturity"); o["rate"] = D(r.Original, "rate"); }
+            }
             if (Str(r.Original, "account") is { } a) o["note"] = $"Imported from {a}";
             keep.Add(o);
         }
-        if (keep.Count == 0) { Desk.Say("Nothing to save: tick rows with a symbol and shares.", error: true); return; }
+        if (keep.Count == 0) { Desk.Say("Nothing to save: tick rows with a symbol (or name) and an amount.", error: true); return; }
         var isNew = target.SelectedIndex <= 0;
         var id = isNew ? NewPortfolioId() : portfolios[target.SelectedIndex - 1].Id;
         var body = new JsonObject { ["rows"] = keep };
         if (isNew) body["name"] = string.IsNullOrWhiteSpace(name.Text) ? "Imported" : name.Text.Trim();
+        else body["mode"] = replace.IsChecked == true ? "replace" : "add";
         var count = keep.Count;
         if ((await Desk.Send($"/api/stocks/portfolios/{Enc(id)}/holdings/bulk", body, "Import holdings", $"Saved {count} holding{(count == 1 ? "" : "s")}")).Accepted)
         {

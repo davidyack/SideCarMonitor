@@ -1,8 +1,12 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 
 namespace SideCarDesk;
 
-/// <summary>Stocks home tile: total value and today's change from the kiosk (/api/summary), green up, red down, ▲/▼.</summary>
+/// <summary>
+/// Stocks home tile: today's change in percent from the kiosk (/api/summary), green up, red down, ▲/▼, plus the top
+/// mover and the market state. Privacy: never a dollar amount (the summary doesn't carry any).
+/// </summary>
 public sealed partial class MainWindow
 {
     private void DrawStocksTile()
@@ -16,15 +20,19 @@ public sealed partial class MainWindow
             StocksTile.Background = Res("TileSteel");
             return;
         }
-        double? Num(string k) => st[k] is JsonValue v && v.TryGetValue<double>(out var d) ? d : null;
-        var value = Num("value");
-        var change = Num("dayChange") ?? 0;
-        var priced = Int(st, "priced") > 0 && value is not null;
-        StocksValue.Text = priced ? Pages.StocksPage.Short(value) : "--";
-        StocksDetail.Text = priced ? Pages.StocksPage.Change(change, Num("dayChangePct"))
+        static double? Num(JsonNode? n, string k) => n?[k] is JsonValue v && v.TryGetValue<double>(out var d) ? d : null;
+        var us = CultureInfo.GetCultureInfo("en-US");
+        var pct = Num(st, "dayChangePct");
+        var priced = Int(st, "priced") > 0 && pct is not null;
+        static string Arrow(double v) => v > 0 ? "▲" : v < 0 ? "▼" : "–";
+        StocksValue.Text = priced ? $"{Arrow(pct!.Value)} {Math.Abs(pct.Value).ToString("0.00", us)}%" : "--";
+        var top = st["topMover"];
+        var mover = Num(top, "changePct") is { } mp ? $"{Str(top, "symbol")} {Arrow(mp)}{Math.Abs(mp).ToString("0.0", us)}%" : null;
+        var market = Str(st, "market") switch { "open" => "Open", "premarket" => "Pre-market", "postmarket" => "After hours", null => null, _ => "Closed" };
+        StocksDetail.Text = priced ? string.Join(" · ", new[] { mover, market }.Where(s => !string.IsNullOrEmpty(s)))
             : Int(st, "portfolios") == 0 ? "Add a portfolio"
             : !Flag(st, "connected") ? Str(st, "problem") ?? "No market data"
             : "Waiting";
-        StocksTile.Background = Res(!priced || change == 0 ? "TileSteel" : change > 0 ? "TileEmerald" : "TileCrimson");
+        StocksTile.Background = Res(!priced || pct == 0 ? "TileSteel" : pct > 0 ? "TileEmerald" : "TileCrimson");
     }
 }
