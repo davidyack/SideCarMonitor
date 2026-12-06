@@ -472,7 +472,7 @@ internal sealed class IdeasList(Desk desk, string? source)
             if (!_built)
             {
                 _built = true;
-                var names = new[] { ("all", "All"), ("pmcollab", "PMCollab"), ("wild", "Wild ideas"), ("deferred", "Deferred") };
+                var names = new[] { ("all", "All"), ("pmcollab", "PMCollab"), ("wild", "Wild ideas"), ("deferred", "Deferred"), ("sent", "Sent") };
                 _root.Children.Add(Tabs(names.Select(n => n.Item2), "All", label =>
                 {
                     _filter = names.First(n => n.Item2 == label).Item1;
@@ -505,12 +505,19 @@ internal sealed class IdeasList(Desk desk, string? source)
         var ideas = Arr(info, "ideas").Where(i => source is null || Arr(i, "evidence").Any(e => (Str(e, "source") == "x") == (source == "x"))).ToList();
         if (_filter == "deferred")
             _list.Children.Add(Muted("Deferred ideas keep gathering evidence and being re-scored; they come back on their own once they've substantially improved (score up 15, or 3 new voices)."));
-        else if (Int(info, "deferredCount") is var dc and > 0)
-            _list.Children.Add(Muted($"{dc} deferred idea{(dc == 1 ? "" : "s")} still maturing (Deferred tab)."));
-        if (ideas.Count == 0) _list.Children.Add(Muted("No ideas here yet."));
+        else if (_filter == "sent")
+            _list.Children.Add(Muted("Sent to your PMCollab Brain, newest first: off the list for good (no more re-scoring). You can still ask about them."));
+        else
+        {
+            var notes = new List<string>();
+            if (Int(info, "deferredCount") is var dc and > 0) notes.Add($"{dc} deferred idea{(dc == 1 ? "" : "s")} still maturing (Deferred tab)");
+            if (Int(info, "sentCount") is var sc and > 0) notes.Add($"{sc} sent to PMCollab (Sent tab)");
+            if (notes.Count > 0) _list.Children.Add(Muted(string.Join(" · ", notes) + "."));
+        }
+        if (ideas.Count == 0) _list.Children.Add(Muted(_filter == "sent" ? "Nothing sent to PMCollab yet." : "No ideas here yet."));
         var canSend = Flag(info, "pmcollab");
         var n = 0;
-        foreach (var idea in ideas) _list.Children.Add(IdeaCard(idea, ++n, canSend));
+        foreach (var idea in ideas) _list.Children.Add(IdeaCard(idea, _filter is "sent" or "deferred" ? 0 : ++n, canSend));
     }
 
     private Border IdeaCard(JsonNode? i, int rank, bool canSend)
@@ -519,7 +526,8 @@ internal sealed class IdeasList(Desk desk, string? source)
         var pm = Flag(i, "pmcollab");
         var panel = new StackPanel { Spacing = 4 };
         var deferred = Flag(i, "deferred");
-        var meta = $"#{rank}  {Str(i, "kindLabel")}  ·  score {Int(i, "score")}"
+        var sent = Flag(i, "sent");
+        var meta = (rank > 0 ? $"#{rank}  " : "") + $"{Str(i, "kindLabel")}  ·  score {Int(i, "score")}"
                    + (Str(i, "effort") is { Length: > 0 } effort ? $"  ·  effort {effort}" : "")
                    + $"  ·  {Int(i, "sources")} voice{(Int(i, "sources") == 1 ? "" : "s")}" + (Flag(i, "bothFeeds") ? " (LinkedIn + X)" : "")
                    + (Str(i, "status") == "todo" ? "  ·  on your to-do list" : Str(i, "status") == "new" ? "  ·  new" : "")
@@ -577,19 +585,32 @@ internal sealed class IdeasList(Desk desk, string? source)
                 HorizontalContentAlignment = HorizontalAlignment.Left, IsExpanded = posts.Count <= 3,
             });
         }
+        var sentAt = When(i, "sentAt") is { } sa ? $" {sa:MMM d, h:mm tt}" : "";
         switch (Str(i, "signal"))
         {
             case null: break;
-            case "unknown": panel.Children.Add(new TextBlock { Text = "PMCollab: not sure it arrived; check your Brain", FontSize = 13, Foreground = Res("WarnBrush") }); break;
-            default: panel.Children.Add(new TextBlock { Text = "In your PMCollab Brain ✓", FontSize = 13, Foreground = Res("AccentText") }); break;
+            case "sending": panel.Children.Add(new TextBlock { Text = "Sending to PMCollab…", FontSize = 13, Foreground = Res("AccentText") }); break;
+            case "unknown": panel.Children.Add(new TextBlock { Text = $"Sent to PMCollab{sentAt}, but not sure it arrived: check your Brain", FontSize = 13, Foreground = Res("WarnBrush"), TextWrapping = TextWrapping.Wrap }); break;
+            case var sid:
+                panel.Children.Add(new TextBlock
+                {
+                    Text = $"In your PMCollab Brain ✓  sent{sentAt}" + (sid is { Length: > 0 } && sid != "sent" ? $"  ·  signal {sid}" : ""),
+                    FontSize = 13, Foreground = Res("AccentText"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                });
+                break;
         }
 
-        var actions = new List<UIElement>();
+        var qaCount = Arr(i, "qa").Count();
+        var actions = new List<UIElement>
+        {
+            Btn(qaCount > 0 ? $"Ask ({qaCount})" : "Ask", async () => { await AskDialogAsync(i); await LoadAsync(); }, glyph: "", background: "TileTeal"),
+        };
         if (Str(i, "status") != "todo")
             actions.Add(Btn("Make to-do", async () =>
             {
                 if ((await desk.Send($"/api/ideas/{id}/action", new JsonObject { ["action"] = "todo" }, "Make to-do", "Added to your to-dos.")).Accepted) await LoadAsync();
             }, glyph: "", background: "TileEmerald"));
+        if (sent) { panel.Children.Add(Actions(actions.ToArray())); return Card(panel); }
         if (deferred)
             actions.Add(Btn("Undo defer", async () =>
             {
@@ -608,12 +629,126 @@ internal sealed class IdeasList(Desk desk, string? source)
         if (canSend && Str(i, "signal") is null)
             actions.Add(Btn("Send to PMCollab", async () =>
             {
-                if (!await desk.ConfirmAsync("Send to PMCollab", $"Send “{Str(i, "title")}” to your PMCollab Brain as an agent-found signal? It's sent once and can't be undone.", "Send")) return;
+                if (!await desk.ConfirmAsync("Send to PMCollab", $"Send “{Str(i, "title")}” to your PMCollab Brain as an agent-found signal? It's sent once and can't be undone, and the idea moves to Sent.", "Send")) return;
                 // Not retry-safe on the PMCollab side, so never queued: if it can't go now, it isn't sent.
-                await desk.Send($"/api/ideas/{id}/action", new JsonObject { ["action"] = "pmcollab" }, "Send to PMCollab", "Sent to your PMCollab Brain.", queue: false);
+                await desk.Send($"/api/ideas/{id}/action", new JsonObject { ["action"] = "pmcollab" }, "Send to PMCollab", "Sent to your PMCollab Brain; it's under Sent now.", queue: false);
                 await LoadAsync();
             }, glyph: "", background: "TileCobalt"));
         panel.Children.Add(Actions(actions.ToArray()));
         return Card(panel);
+    }
+
+    private static readonly string[] QuickQuestions = ["Who would pay for this?", "What's the smallest test?", "Who else is doing this?"];
+
+    /// <summary>
+    /// Ask: a per-idea Q&amp;A dialog (earlier questions and answers, quick questions, a box and Send). Each question goes
+    /// to POST /api/ideas/{id}/ask, a user agent turn with the idea's full context that may research; sent once, never
+    /// queued or retried (the answer is the point, and a retry would ask twice).
+    /// </summary>
+    private async Task AskDialogAsync(JsonNode? i)
+    {
+        var id = Str(i, "id") ?? "";
+        var thread = new StackPanel { Spacing = 10 };
+        var scroll = new ScrollViewer { Content = thread, Height = 420, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        void ScrollToEnd() { thread.UpdateLayout(); scroll.ChangeView(null, scroll.ScrollableHeight, null, disableAnimation: true); }
+        void AddQuestion(string q, DateTime? at) => thread.Children.Add(new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Right, MaxWidth = 640, Padding = new Thickness(12, 8, 12, 8), CornerRadius = new CornerRadius(8),
+            Background = Res("UserBubble"),
+            Child = new TextBlock { Text = q + (at is { } d ? $"   ({d:MMM d})" : ""), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = 14 },
+        });
+        void AddAnswer(string a) => thread.Children.Add(new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(12, 8, 12, 8), CornerRadius = new CornerRadius(8),
+            Background = Res("DeskBackground"), Child = Markdown(a),
+        });
+        var earlier = Arr(i, "qa").ToList();
+        foreach (var qa in earlier) { AddQuestion(Str(qa, "question") ?? "", When(qa, "at")); AddAnswer(Str(qa, "answer") ?? ""); }
+        if (earlier.Count == 0)
+            thread.Children.Add(Muted("Ask anything about this idea: SideCar has its pitch, score history, research and every source post, and can look things up on the web."));
+
+        var box = new TextBox { PlaceholderText = "Ask a follow-up (Enter to send)", TextWrapping = TextWrapping.Wrap, MinWidth = 520 };
+        var status = Muted("", 13);
+        var busy = false;
+        async Task SendAsync(string question)
+        {
+            question = question.Trim();
+            if (busy || question.Length == 0) return;
+            busy = true;
+            box.Text = "";
+            AddQuestion(question, null);
+            status.Text = "SideCar is thinking (it may look things up)…";
+            ScrollToEnd();
+            try
+            {
+                var (code, body) = await desk.Client.PostOnceAsync($"/api/ideas/{Uri.EscapeDataString(id)}/ask", new JsonObject { ["question"] = question }, TimeSpan.FromMinutes(7));
+                if (code < 400 && Str(body, "reply") is { Length: > 0 } reply) { AddAnswer(reply); status.Text = ""; }
+                else
+                {
+                    status.Text = Str(body, "error") ?? (code == 404 ? "The kiosk doesn't know Ask yet (update it)." : $"The kiosk returned HTTP {code}.");
+                    box.Text = question;
+                }
+            }
+            catch (Exception ex) when (ex is Services.KioskOfflineException or TimeoutException or UnauthorizedAccessException)
+            {
+                status.Text = ex is TimeoutException ? "No answer yet; it may still arrive: reopen Ask in a minute." : ex.Message;
+                box.Text = question;
+            }
+            finally { busy = false; ScrollToEnd(); }
+        }
+        box.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; _ = SendAsync(box.Text); } };
+        var quick = Actions(QuickQuestions.Select(q => (UIElement)Btn(q, () => { _ = SendAsync(q); })).ToArray());
+        var input = new Grid { ColumnSpacing = 8 };
+        input.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        input.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var send = Btn("Send", () => { _ = SendAsync(box.Text); }, accent: true);
+        Grid.SetColumn(send, 1);
+        input.Children.Add(box);
+        input.Children.Add(send);
+        var content = new StackPanel { Spacing = 10, Width = 820 };
+        if (Str(i, "pitch") is { Length: > 0 } pitch) content.Children.Add(Muted(pitch, 13));
+        content.Children.Add(scroll);
+        content.Children.Add(quick);
+        content.Children.Add(input);
+        content.Children.Add(status);
+        scroll.Loaded += (_, _) => ScrollToEnd();
+        await desk.ShowAsync("Ask about: " + (Str(i, "title") ?? "this idea"), content);
+    }
+
+    /// <summary>Light markdown for answers: paragraphs, # headings, - and 1. lists, **bold**, `code`, [links](https://...) and bare links.</summary>
+    private static StackPanel Markdown(string text)
+    {
+        var panel = new StackPanel { Spacing = 6 };
+        foreach (var raw in text.Replace("\r", "").Split('\n'))
+        {
+            var line = raw.TrimEnd();
+            if (line.Trim().Length == 0) continue;
+            var t = new TextBlock { FontSize = 14, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+            var bullet = System.Text.RegularExpressions.Regex.Match(line, @"^\s*[-*•]\s+");
+            var number = System.Text.RegularExpressions.Regex.Match(line, @"^\s*(\d+)[.)]\s+");
+            if (line.TrimStart().StartsWith('#')) { line = line.TrimStart().TrimStart('#').Trim(); t.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold; t.FontSize = 15; }
+            else if (bullet.Success) { line = line[bullet.Length..]; t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "•  " }); t.Margin = new Thickness(10, 0, 0, 0); }
+            else if (number.Success) { line = line[number.Length..]; t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = number.Groups[1].Value + ".  " }); t.Margin = new Thickness(10, 0, 0, 0); }
+            var at = 0;
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(line, @"\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?://[^)\s]+)\)|(https?://[^\s)]+)"))
+            {
+                if (m.Index > at) t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = line[at..m.Index] });
+                if (m.Groups[1].Success) t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = m.Groups[1].Value, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                else if (m.Groups[2].Success) t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = m.Groups[2].Value, FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas") });
+                else
+                {
+                    var label = m.Groups[3].Success ? m.Groups[3].Value : m.Groups[5].Value;
+                    var url = m.Groups[3].Success ? m.Groups[4].Value : m.Groups[5].Value;
+                    var link = new Microsoft.UI.Xaml.Documents.Hyperlink();
+                    if (Uri.TryCreate(url, UriKind.Absolute, out var uri)) link.NavigateUri = uri;
+                    link.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = label });
+                    t.Inlines.Add(link);
+                }
+                at = m.Index + m.Length;
+            }
+            if (at < line.Length) t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = line[at..] });
+            panel.Children.Add(t);
+        }
+        return panel;
     }
 }

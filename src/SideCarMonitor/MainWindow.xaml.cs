@@ -1459,6 +1459,7 @@ public sealed partial class MainWindow : Window
             LinkedInView.Ideas = _ideas;
             IdeasView.Initialize(_ideas);
             XView.Ideas = _ideas;
+            Controls.IdeaCards.Voice = _voice; // Ask's Speak button
         }
         UpdateIdeasTile();
         _share = new ShareService(_agent, _vision)

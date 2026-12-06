@@ -411,19 +411,21 @@ public sealed class Gateway : IAsyncDisposable
                 }),
             });
         });
-        // Idea radar: ranked PMCollab opportunities and wild ideas (filter all | pmcollab | wild | deferred), with every
-        // source post, the score history and trend, and Make to-do / Not useful / Defer / Undefer / Send to PMCollab.
+        // Idea radar: ranked PMCollab opportunities and wild ideas (filter all | pmcollab | wild | deferred | sent), with every
+        // source post, the score history and trend, the Q&A (Ask), and Make to-do / Not useful / Defer / Undefer / Send to
+        // PMCollab. Sent ideas are only in filter=sent.
         app.MapGet("/api/ideas", (string? filter) =>
         {
             if (Ideas is not { } r) return Results.Json(new { available = false });
             return Results.Json(new
             {
                 available = true, busy = r.Busy, lastRun = r.Data.LastRun, lastResult = r.Data.LastResult, pmcollab = r.PmCollab is not null,
-                deferredCount = r.DeferredCount,
+                deferredCount = r.DeferredCount, sentCount = r.SentCount,
                 ideas = r.Ranked(filter ?? "all").Take(60).Select(i => new
                 {
                     i.Id, i.Kind, i.KindLabel, i.Title, i.Pitch, i.Why, i.WhoPays, i.Smallest, i.Effort, i.Score, i.Status, pmcollab = i.IsPmCollab,
-                    signal = i.SignalId,
+                    signal = i.SignalId, sent = i.IsSent, sentAt = i.SignalAt,
+                    qa = i.Qa.Select(q => new { at = q.At, question = q.Question, answer = q.Answer }),
                     sources = i.Authors, bothFeeds = i.BothFeeds, rank = Math.Round(i.Rank, 1),
                     trend = i.Trend, lastChange = i.LastChange, research = i.LastResearch,
                     history = i.History.TakeLast(6).Select(h => new { at = h.At, score = h.Score, reason = h.Reason }),
@@ -448,6 +450,16 @@ public sealed class Gateway : IAsyncDisposable
             }
             var error = r.MakeTask(id);
             return error is null ? Results.Ok(new { ok = true }) : Results.Json(new { error }, statusCode: 400);
+        });
+        // Ask about one idea: a user agent turn with the idea's full context and earlier Q&A; the answer is saved on the idea.
+        app.MapPost("/api/ideas/{id}/ask", async (string id, JsonObject b) =>
+        {
+            if (Ideas is not { } r) return Results.NotFound();
+            if (_deps.Agent is null) return Results.Json(new { error = "The assistant isn't running." }, statusCode: 503);
+            var question = b["question"] is JsonValue v && v.TryGetValue<string>(out var q) ? q.Trim() : "";
+            if (question.Length == 0) return Results.BadRequest(new { error = "Type a question first." });
+            var (reply, error) = await r.AskAsync(id, question);
+            return reply is not null ? Results.Json(new { reply }) : Results.Json(new { error }, statusCode: 400);
         });
         app.MapGet("/api/weather/forecast", () => Results.Json(Forecast?.Invoke() ?? new { error = "No forecast" }));
     }
