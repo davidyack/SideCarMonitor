@@ -26,17 +26,19 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
 
     public override string Title => "Mail";
 
-    // ---- Folded digests, remembered on this PC (open by default) ----
+    // ---- Folded digests, remembered on this PC (like the kiosk and phone: the newest open, older ones folded, until you choose) ----
 
     private static readonly string ViewStatePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarDesk", "mail-view.json");
-    private readonly HashSet<string> _folded = LoadFolded();
+    private readonly HashSet<string> _folded = LoadSet("folded");
+    private readonly HashSet<string> _expanded = LoadSet("expanded");
+    private string? _newestId;
 
-    private static HashSet<string> LoadFolded()
+    private static HashSet<string> LoadSet(string key)
     {
         try
         {
-            return File.Exists(ViewStatePath) && JsonNode.Parse(File.ReadAllText(ViewStatePath))?["folded"] is JsonArray a
+            return File.Exists(ViewStatePath) && JsonNode.Parse(File.ReadAllText(ViewStatePath))?[key] is JsonArray a
                 ? a.Select(n => n?.ToString() ?? "").Where(s => s.Length > 0).ToHashSet() : [];
         }
         catch (Exception) { return []; }
@@ -47,17 +49,24 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(ViewStatePath)!);
-            File.WriteAllText(ViewStatePath, new JsonObject { ["folded"] = new JsonArray(_folded.Select(i => (JsonNode)JsonValue.Create(i)).ToArray()) }.ToJsonString());
+            File.WriteAllText(ViewStatePath, new JsonObject
+            {
+                ["folded"] = new JsonArray(_folded.Select(i => (JsonNode)JsonValue.Create(i)).ToArray()),
+                ["expanded"] = new JsonArray(_expanded.Select(i => (JsonNode)JsonValue.Create(i)).ToArray()),
+            }.ToJsonString());
         }
         catch (Exception) { }
     }
 
     private void ToggleFolded(string id)
     {
-        if (!_folded.Remove(id)) _folded.Add(id);
+        if (IsFolded(id)) { _folded.Remove(id); _expanded.Add(id); }
+        else { _expanded.Remove(id); _folded.Add(id); }
         SaveFolded();
         DrawCards();
     }
+
+    private bool IsFolded(string id) => _folded.Contains(id) || (!_expanded.Contains(id) && id != _newestId);
 
     protected override UIElement Build()
     {
@@ -123,7 +132,8 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         var digests = Arr(_mail, "digests").ToList();
         if (!Flag(_mail, "available")) return;
         var live = digests.Select(g => Str(g, "id")).OfType<string>().ToHashSet();
-        if (_folded.RemoveWhere(i => !live.Contains(i)) > 0) SaveFolded(); // forget digests that are gone
+        if (_folded.RemoveWhere(i => !live.Contains(i)) + _expanded.RemoveWhere(i => !live.Contains(i)) > 0) SaveFolded(); // forget digests that are gone
+        _newestId = digests.Count > 0 ? Str(digests[0], "id") : null;
         if (digests.Count == 0)
         {
             _cards.Children.Add(Muted("All caught up. New mail is sorted every hour."));
@@ -145,7 +155,7 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
     private UIElement DigestCard(JsonNode g)
     {
         var id = Str(g, "id") ?? "";
-        var folded = _folded.Contains(id);
+        var folded = IsFolded(id);
         var panel = new StackPanel { Spacing = 10 };
 
         var top = new Grid { ColumnSpacing = 8 };
