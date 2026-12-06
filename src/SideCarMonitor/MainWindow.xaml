@@ -568,6 +568,14 @@
                                     <TextBlock Text="Pair phone" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
+                            <Button Click="ScheduledMenu_Click"
+                                    Width="{StaticResource MenuButtonWidth}" Height="{StaticResource TouchTarget}"
+                                    FontSize="{StaticResource FontBody}" HorizontalContentAlignment="Left">
+                                <StackPanel Orientation="Horizontal" Spacing="{StaticResource Gap}">
+                                    <FontIcon Glyph="&#xE823;" FontSize="{StaticResource FontIcon}" />
+                                    <TextBlock Text="Scheduled jobs" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
                             <Button Click="QuitButton_Click"
                                     Width="{StaticResource MenuButtonWidth}" Height="{StaticResource TouchTarget}"
                                     FontSize="{StaticResource FontBody}" HorizontalContentAlignment="Left">
@@ -596,6 +604,7 @@
         <controls:NotesPage x:Name="NotesView" Visibility="Collapsed" />
         <controls:WorkStreamPage x:Name="WorkStreamView" Visibility="Collapsed" />
         <controls:StocksPage x:Name="StocksView" Visibility="Collapsed" />
+        <controls:ScheduledPage x:Name="ScheduledView" Visibility="Collapsed" />
 
         <!-- ===================== Pair phone (QR code) ===================== -->
         <Grid x:Name="PairingPage" Visibility="Collapsed" Background="{StaticResource KioskBackground}"

@@ -167,6 +167,9 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>Settings menu: the jobs SideCar scheduled for itself on the kiosk.</summary>
+    private void Scheduled_Click(object sender, RoutedEventArgs e) => Show("Scheduled");
+
     private async void Unpair_Click(object sender, RoutedEventArgs e)
     {
         _refreshTimer.Stop();
@@ -256,6 +259,7 @@ public sealed partial class MainWindow : Window
             "X" => new XPage(_desk),
             "Ideas" => new IdeasPage(_desk),
             "Workstream" => new WorkStreamPage(_desk),
+            "Scheduled" => new ScheduledPage(_desk),
             "Stocks" => new StocksPage(_desk),
             "Notes" => new NotesPage(_desk),
             "Calendar" => new CalendarPage(_desk),

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Thermostat
@@ -518,12 +519,16 @@ private fun DetailRow(label: String, value: String) {
 }
 
 @Composable
-fun SettingsScreen(state: UiState, onScan: () -> Unit, onUnpair: () -> Unit, onBack: () -> Unit) {
+fun SettingsScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onScan: () -> Unit, onUnpair: () -> Unit, onBack: () -> Unit) {
+    var showScheduled by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    if (showScheduled) { ScheduledScreen(vm) { showScheduled = false }; return }
     Column(Modifier.fillMaxSize()) {
         PageHeader("Settings", onBack)
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // Same as long-pressing a home tile: Home opens in edit mode (this device and orientation only).
             BigButton("Edit home tiles", Icons.Filled.Home, SideCarColors.Teal) { homeEditRequested = true; onBack() }
+            // Work SideCar scheduled for itself on the kiosk ("check the weather Sunday afternoon"), with Cancel.
+            BigButton("Scheduled jobs", Icons.Filled.Schedule, SideCarColors.Mauve) { showScheduled = true }
             Text(if (state.connected) "Connected to the kiosk ${state.connectionLabel}" else "Not connected", fontSize = 16.sp)
             BigButton("Pair again (scan QR)", Icons.Filled.QrCodeScanner, SideCarColors.Cobalt, onScan)
             BigButton("Unpair this phone", Icons.Filled.Close, SideCarColors.Steel, onUnpair)

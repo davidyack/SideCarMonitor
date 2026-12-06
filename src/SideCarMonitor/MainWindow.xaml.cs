@@ -1280,6 +1280,7 @@ public sealed partial class MainWindow : Window
         WorkStreamView.Visibility = Visibility.Collapsed;
         StocksView.Visibility = Visibility.Collapsed;
         MailView.Visibility = Visibility.Collapsed;
+        ScheduledView.Visibility = Visibility.Collapsed;
         if (NotesView.Visibility == Visibility.Visible) { NotesView.Hide(); NotesView.Visibility = Visibility.Collapsed; }
     }
     private string _activityFilter = "all";
@@ -1389,6 +1390,7 @@ public sealed partial class MainWindow : Window
             StatusText.Text = $"{live} of {_tiles.Count} cameras live";
         UpdateLiveTiles(live);
         CheckReminders();
+        CheckScheduledJobs();
         CheckBriefs();
         CheckMeetings();
         CheckIdeas();
@@ -1459,6 +1461,7 @@ public sealed partial class MainWindow : Window
         WorkStreamView.Visibility = Visibility.Collapsed;
         StocksView.Visibility = Visibility.Collapsed;
         MailView.Visibility = Visibility.Collapsed;
+        ScheduledView.Visibility = Visibility.Collapsed;
         CalendarView.Visibility = Visibility.Collapsed;
         LinkedInView.Visibility = Visibility.Collapsed;
         ActivityView.Visibility = Visibility.Collapsed;
@@ -1569,6 +1572,7 @@ public sealed partial class MainWindow : Window
         UpdateLinkedInTile();
         _reminders = new ReminderService(_taskService);
         _reminders.Changed += () => DispatcherQueue.TryEnqueue(UpdateReminderBar);
+        StartScheduledJobs();
         _calendar = new CalendarService();
         // Mail triage (CTC), ported from DailMailManager v4: hourly, on Microsoft-Decision.
         if (_judge is not null && _agent is not null && _calendar.Has("CTC"))
@@ -1613,6 +1617,8 @@ public sealed partial class MainWindow : Window
                 ? Task.FromResult<object?>(new { error = "The decision model isn't set up (assistant.decisionDeployment)." })
                 : Task.Run<object?>(() => _decide.HandleAsync(call.Args as System.Text.Json.Nodes.JsonObject)),
             "context_tools" or "context_call" => ContextDevAsync(call),
+            "schedule_task" or "list_scheduled" or "cancel_scheduled" =>
+                Task.FromResult<object?>(_scheduled?.Handle(call, _agent?.TurnText(call.Turn)) ?? new { error = "Scheduled jobs aren't available." }),
             _ when call.Name.StartsWith("reminder_") => Task.FromResult<object?>(_reminders?.Handle(call, _agent?.TurnText(call.Turn)) ?? new { error = "Reminders aren't available." }),
             _ when call.Name.StartsWith("calendar_") => _calendarTools is null
                 ? Task.FromResult<object?>(new { error = "Calendars aren't set up." })
@@ -2183,6 +2189,7 @@ public sealed partial class MainWindow : Window
             _gateway.Home = _home;
             _gateway.LinkedIn = _linkedIn;
             _gateway.Reminders = _reminders;
+            _gateway.Scheduled = _scheduled;
             _gateway.X = _x;
             _gateway.Calendar = _calendar;
             _gateway.CalendarTools = _calendarTools;

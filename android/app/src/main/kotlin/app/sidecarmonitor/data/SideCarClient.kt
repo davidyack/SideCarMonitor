@@ -713,6 +713,12 @@ class SideCarClient(private val pairing: Pairing) {
         } catch (e: java.io.IOException) { "Kiosk out of reach, try again" }
     }
 
+    // ---- Scheduled jobs (work SideCar scheduled for itself on the kiosk) ----
+    /** The jobs (through the read cache, so a short outage shows the saved list). Cancel goes through the Outbox. */
+    suspend fun scheduled(): ScheduledInfo = withContext(Dispatchers.IO) {
+        call(Request.Builder().url("$base/api/scheduled").build()).use { json.decodeFromString(it.body.string()) }
+    }
+
     // ---- Stocks (market data and your portfolios from the kiosk; the Tradier token stays there) ----
     /** The landing page: totals, insights and a card per portfolio (through the read cache: offline shows the saved copy). */
     suspend fun stocks(): StocksInfo = withContext(Dispatchers.IO) {
