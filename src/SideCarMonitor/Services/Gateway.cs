@@ -420,7 +420,7 @@ public sealed class Gateway : IAsyncDisposable
         });
         // A digest line's To-do: {digest, items: [mail item ids as in /api/mail], text} -> {ok, id, title}. Sent through the
         // phone's and desk's outbox with an Idempotency-Key (the middleware replays the first answer for a repeat).
-        app.MapPost("/api/mail/todo", (JsonObject b) =>
+        app.MapPost("/api/mail/todo", async (JsonObject b) =>
         {
             if (Mail is not { } m) return Results.Json(new { error = "Mail triage isn't running on the kiosk." }, statusCode: 503);
             string? S(string k) => b[k] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
@@ -429,7 +429,7 @@ public sealed class Gateway : IAsyncDisposable
                 : [];
             try
             {
-                var t = m.AddTodo(S("digest"), ids, S("text"));
+                var t = await OnUiAsync(() => m.AddTodo(S("digest"), ids, S("text"))); // tasks change on the UI thread, like /api/tasks
                 return Results.Json(new { ok = true, id = t.Id, title = t.Title });
             }
             catch (SideCarMonitor.Mail.MailTriage.TodoException ex) { return Results.Json(new { error = ex.Message }, statusCode: ex.Status); }
