@@ -39,17 +39,21 @@ public sealed partial class Gateway
         dayChange = R(h.DayChange), value = R(h.Value),
     };
 
-    /// <summary>For /api/summary: the home tiles' total, today's change and whether the kiosk has market data.</summary>
+    /// <summary>For /api/summary: today's change in percent, the market state, the top mover and whether the kiosk has
+    /// market data. Privacy: no dollar amounts here, so a home tile can never show an account total.</summary>
     private object? StocksSummary()
     {
         if (Stocks is not { } s) return null;
         var snap = s.Snapshot();
         var t = snap.Total;
+        var top = snap.Gainers.Concat(snap.Losers).OrderByDescending(h => Math.Abs(h.DayChangePercent ?? 0)).FirstOrDefault();
         return new
         {
-            value = R(t.Value), dayChange = R(t.DayChange), dayChangePct = R(t.DayChangePercent),
+            dayChangePct = R(t.DayChangePercent),
             connected = snap.HasToken && snap.Problem is null, problem = snap.Problem,
             portfolios = snap.Portfolios.Count, priced = t.Priced, asOf = snap.AsOf,
+            market = snap.Clock?.State,
+            topMover = top is null ? null : new { symbol = top.Symbol, changePct = R(top.DayChangePercent) },
         };
     }
 
@@ -77,6 +81,8 @@ public sealed partial class Gateway
                 up = snap.Gainers.Select(h => MoverJson(h, snap.Quotes)),
                 down = snap.Losers.Select(h => MoverJson(h, snap.Quotes)),
                 concentration = snap.Concentration.Select(c => new { portfolio = c.Portfolio, symbol = c.Symbol, weight = R(c.Weight, 1) }),
+                allocation = AllocationJson(snap.Allocation),
+                maturities = snap.Maturities.Select(MaturityJson),
             },
             portfolios = snap.Portfolios.Select(v => new
             {
@@ -107,22 +113,40 @@ public sealed partial class Gateway
             cost = R(v.Figures.Cost), gain = R(v.Figures.Gain), gainPct = R(v.Figures.GainPercent),
             sparkline = v.Series.Select(p => R(p.Value)),
             concentration = StockMath.Concentrated(v.Figures).Select(c => new { symbol = c.Symbol, weight = R(c.Weight, 1) }),
+            allocation = AllocationJson(v.Allocation),
             holdings = v.Figures.Holdings.Select(h =>
             {
-                var q = snap.Quotes.GetValueOrDefault(h.Symbol);
                 var held = bySymbol.GetValueOrDefault(h.Symbol);
+                var manual = held?.IsManual == true;
+                var q = manual ? null : snap.Quotes.GetValueOrDefault(h.Symbol);
+                var kind = held?.KindOrStock ?? HoldingKinds.Stock;
                 return new
                 {
-                    symbol = h.Symbol, description = q?.Description, type = q?.Type,
-                    last = h.Price, prevClose = h.PrevClose,
-                    change = h.Price is { } p && h.PrevClose is { } pc ? p - pc : (decimal?)null, changePct = R(h.DayChangePercent),
+                    symbol = h.Symbol, description = q?.Description ?? held?.Name, type = q?.Type,
+                    // last is the price per unit as shown: other per share, fixed % of par, cash 1.
+                    last = manual ? (kind == HoldingKinds.Cash ? 1m : held!.Price) : h.Price, prevClose = h.PrevClose,
+                    change = manual ? 0m : h.Price is { } p && h.PrevClose is { } pc ? p - pc : (decimal?)null, changePct = R(h.DayChangePercent),
                     dayChange = R(h.DayChange), value = R(h.Value), gain = R(h.Gain), gainPct = R(h.GainPercent), weight = R(h.Weight, 1),
                     shares = h.Shares, costPerShare = h.CostPerShare, costBasis = R(h.Cost),
                     acquired = held?.Acquired?.ToString("yyyy-MM-dd"), note = held?.Note,
+                    kind, manual, name = held?.Name, price = manual ? held!.Price : null,
+                    asOf = manual ? held!.AsOf?.ToString("yyyy-MM-dd") : null,
+                    faceValue = kind == HoldingKinds.Fixed ? h.Shares : (decimal?)null,
+                    maturity = held?.Maturity?.ToString("yyyy-MM-dd"), rate = held?.Rate,
+                    daysToMaturity = HoldingKinds.DaysToMaturity(held?.Maturity, DateOnly.FromDateTime(DateTime.Today)),
+                    maturityNote = HoldingKinds.MaturityNote(held?.Maturity, DateOnly.FromDateTime(DateTime.Today)),
                 };
             }),
         };
     }
+
+    private static object AllocationJson(Allocation a) => new { cashPct = R(a.CashPercent, 1), fixedPct = R(a.FixedPercent, 1), cash = R(a.Cash), @fixed = R(a.Fixed) };
+
+    private static object MaturityJson(Maturity m) => new
+    {
+        symbol = m.Symbol, name = m.Name, date = m.Date.ToString("yyyy-MM-dd"), days = m.Days, value = R(m.Value),
+        note = HoldingKinds.MaturityNote(m.Date, DateOnly.FromDateTime(DateTime.Today)),
+    };
 
     private static object QuoteJson(Tradier.Quote q) => new
     {
@@ -156,26 +180,74 @@ public sealed partial class Gateway
 
     /// <summary>A holding from a request body; error says what's wrong. Cost is per share (<c>costPerShare</c>, alias
     /// <c>costBasisPerShare</c>), or worked out from <c>totalCost</c>.</summary>
+    /// <remarks>
+    /// Kinds (<c>kind</c>: stock (default) | cash | fixed | other): cash takes <c>amount</c> (or <c>value</c> / <c>shares</c>);
+    /// fixed takes <c>faceValue</c> (or <c>shares</c>), <c>price</c> (% of par) or <c>value</c>, <c>maturity</c>, <c>rate</c>;
+    /// other takes <c>shares</c> and <c>price</c> (or <c>value</c>). <c>name</c> describes them, and without a symbol the
+    /// key comes from it (<see cref="HoldingKinds.KeyFor"/>). A new price or value is "as of" <c>asOf</c> or today.
+    /// </remarks>
     private static (StocksService.Holding? Holding, string? Error) HoldingFrom(JsonObject b, StocksService.Holding? existing = null)
     {
-        var symbol = StockMath.NormalizeSymbol(Str(b, "symbol") ?? existing?.Symbol);
-        if (!StockImportReview.IsValidSymbol(symbol)) return (null, "That symbol isn't valid");
-        var shares = Dec(b, "shares") ?? existing?.Shares;
-        if (shares is not > 0 || shares > 1_000_000_000m) return (null, "Shares must be more than 0");
+        var kind = b.ContainsKey("kind") ? HoldingKinds.Normalize(Str(b, "kind")) : existing?.KindOrStock ?? HoldingKinds.Stock;
+        var manual = HoldingKinds.IsManual(kind);
+        string? Cut(string k, int max) => Str(b, k) is { } t ? (t.Length > max ? t[..max] : t) : null;
+        var name = b.ContainsKey("name") ? Cut("name", 120) : b.ContainsKey("description") && manual ? Cut("description", 120) : existing?.Name;
+        var rawSymbol = Str(b, "symbol") ?? existing?.Symbol;
+        var symbol = manual ? HoldingKinds.KeyFor(kind, existing is not null && Str(b, "symbol") is null ? existing.Symbol : rawSymbol, name) : StockMath.NormalizeSymbol(rawSymbol);
+        if (!StockImportReview.IsValidSymbol(symbol)) return (null, manual ? "Give it a name or a symbol" : "That symbol isn't valid");
+
+        var value = Dec(b, "value") ?? Dec(b, "currentValue");
+        var shares = kind switch
+        {
+            HoldingKinds.Cash => Dec(b, "amount") ?? value ?? Dec(b, "shares"),
+            HoldingKinds.Fixed => Dec(b, "faceValue") ?? Dec(b, "shares"),
+            _ => Dec(b, "shares"),
+        } ?? existing?.Shares;
+        if (shares is not > 0 || shares > 1_000_000_000m)
+            return (null, kind switch { HoldingKinds.Cash => "The amount must be more than 0", HoldingKinds.Fixed => "Face value must be more than 0", _ => "Shares must be more than 0" });
+
+        decimal? price = existing?.Price;
+        var asOf = existing?.AsOf;
+        var newPrice = kind switch
+        {
+            HoldingKinds.Fixed or HoldingKinds.Other => Dec(b, "price") ?? HoldingKinds.PriceFromValue(kind, value, shares),
+            _ => null,
+        };
+        if (newPrice is not null) { price = newPrice; asOf = Date(b, "asOf") ?? DateOnly.FromDateTime(DateTime.Today); }
+        else if (b.ContainsKey("asOf")) asOf = Date(b, "asOf") ?? asOf;
+        if (!manual || kind == HoldingKinds.Cash) price = null;
+        if (kind == HoldingKinds.Cash && (Dec(b, "amount") ?? value ?? Dec(b, "shares")) is not null && newPrice is null)
+            asOf = Date(b, "asOf") ?? DateOnly.FromDateTime(DateTime.Today);
+        if (price is < 0 or > 100_000_000m) return (null, "The price isn't valid");
+        if (manual && asOf is null) asOf = DateOnly.FromDateTime(DateTime.Today);
+
         decimal? cost;
         if (b.ContainsKey("costPerShare") || b.ContainsKey("costBasisPerShare") || b.ContainsKey("totalCost"))
         {
             cost = Dec(b, "costPerShare") ?? Dec(b, "costBasisPerShare");
-            if (cost is null && Dec(b, "totalCost") is { } total) cost = Math.Round(total / shares.Value, 6);
+            var total = Dec(b, "totalCost");
+            if (kind == HoldingKinds.Fixed) cost = StockImportReview.FixedUnitCost(total, cost, shares);
+            else if (cost is null && total is { } t) cost = Math.Round(t / shares.Value, 6);
         }
         else cost = existing?.CostPerShare;
+        if (kind == HoldingKinds.Cash) cost = null;
         if (cost is < 0 or > 100_000_000m) return (null, "Cost per share isn't valid");
         var note = b.ContainsKey("note") ? Str(b, "note") : existing?.Note;
         if (note is { Length: > 200 }) note = note[..200];
+        var rate = b.ContainsKey("rate") ? Dec(b, "rate") : existing?.Rate;
+        if (rate is < 0 or > 100) return (null, "The rate isn't valid");
+        var maturity = b.ContainsKey("maturity") ? Date(b, "maturity") : existing?.Maturity;
+        if (kind == HoldingKinds.Fixed && (maturity is null || rate is null) && HoldingKinds.ParseTerms(name) is var terms)
+        {
+            maturity ??= terms.Maturity;
+            rate ??= terms.Rate;
+        }
         return (new StocksService.Holding
         {
             Symbol = symbol, Shares = shares.Value, CostPerShare = cost,
             Acquired = b.ContainsKey("acquired") ? Date(b, "acquired") : existing?.Acquired, Note = note,
+            Kind = manual ? kind : null, Name = name, Price = price, AsOf = manual ? asOf : null,
+            Maturity = kind == HoldingKinds.Fixed ? maturity : null, Rate = kind == HoldingKinds.Fixed ? rate : null,
         }, null);
     }
 
@@ -215,6 +287,7 @@ public sealed partial class Gateway
         {
             symbol = r.Symbol, description = r.Description, shares = r.Shares, costPerShare = r.CostPerShare, totalCost = r.TotalCost,
             isCash = r.IsCash, account = r.Account, known = r.Known, include = r.Include, flag = r.Flag, picture = r.Picture,
+            kind = r.Kind, price = r.Price, value = R(r.Value), maturity = r.Maturity?.ToString("yyyy-MM-dd"), rate = r.Rate,
         }),
         pictures,
     };
@@ -228,8 +301,10 @@ public sealed partial class Gateway
         var sym = StockMath.NormalizeSymbol(Str(o, "symbol"));
         if (sym.Length > 15) sym = sym[..15];
         string? Cut(string k, int max) => Str(o, k) is { } t ? (t.Length > max ? t[..max] : t) : null;
+        var kind = Str(o, "kind") is { } k ? HoldingKinds.Normalize(k) : (B("isCash") ?? false) ? HoldingKinds.Cash : HoldingKinds.Stock;
         return new ReviewedHolding(sym, Cut("description", 200), Dec(o, "shares"), Dec(o, "costPerShare"), Dec(o, "totalCost"),
-            B("isCash") ?? false, Cut("account", 100), B("known"), B("include") ?? false, Cut("flag", 120), picture);
+            kind == HoldingKinds.Cash, Cut("account", 100), B("known"), B("include") ?? false, Cut("flag", 120), picture,
+            kind, Dec(o, "price"), Dec(o, "value"), Date(o, "maturity"), Dec(o, "rate"));
     }
 
     private void MapStocks(WebApplication app)
@@ -336,12 +411,13 @@ public sealed partial class Gateway
             if (b is null) return err!;
             var (h, error) = HoldingFrom(b);
             if (h is null) return Refuse(error!);
-            try
-            {
-                if (await s.CheckSymbolsAsync([h.Symbol], ct) is { } q && !q.ContainsKey(h.Symbol))
-                    return Refuse($"{h.Symbol} doesn't quote on Tradier");
-            }
-            catch (Tradier.TradierException) { /* can't check now: keep it, it shows as unpriced */ }
+            if (!h.IsManual)
+                try
+                {
+                    if (await s.CheckSymbolsAsync([h.Symbol], ct) is { } q && !q.ContainsKey(h.Symbol))
+                        return Refuse($"{h.Symbol} doesn't quote on Tradier. Add it as Other with a price per share (mutual funds aren't covered).");
+                }
+                catch (Tradier.TradierException) { /* can't check now: keep it, it shows as unpriced */ }
             s.AddHoldings(id, [h]);
             return Results.Json(new { ok = true, symbol = h.Symbol });
         });
@@ -368,7 +444,8 @@ public sealed partial class Gateway
             return Results.Json(new { ok = true });
         });
 
-        // Save reviewed import rows: {rows: [{symbol, shares, costPerShare?, totalCost?, acquired?, note?}], name?}.
+        // Save reviewed import rows: {rows: [{symbol, shares, costPerShare?, totalCost?, acquired?, note?, kind?, name?, price?,
+        // value?, faceValue?, amount?, maturity?, rate?, asOf?}], name?, mode?: "add" | "replace"}.
         // id "new" (or an unknown device-made id) creates the portfolio first, named `name`.
         app.MapPost("/api/stocks/portfolios/{id}/holdings/bulk", async (string id, HttpRequest req) =>
         {
@@ -392,7 +469,9 @@ public sealed partial class Gateway
                 if (id != "new" && !StocksService.IsValidPortfolioId(id)) return Refuse("That portfolio doesn't exist", 404);
                 id = s.AddPortfolio(Str(b, "name") ?? "Imported", id == "new" ? null : id).Id;
             }
-            s.AddHoldings(id, holdings);
+            // mode "replace": a holding already in the portfolio is updated to the imported amount (re-importing the same
+            // account doesn't double it); "add" (the default, older clients) adds the shares.
+            s.ImportHoldings(id, holdings, replace: string.Equals(Str(b, "mode"), "replace", StringComparison.OrdinalIgnoreCase));
             return Results.Json(new { ok = true, id, saved = holdings.Count, skipped });
         });
 

@@ -33,8 +33,10 @@ public class StockImportReviewTests
         Assert.False(r[2].Known);
         Assert.Equal("Unknown symbol", r[2].Flag);
 
-        Assert.False(r[3].Include);
-        Assert.Equal("Cash / money market", r[3].Flag);
+        Assert.True(r[3].Include);                    // cash is kept now, as its amount
+        Assert.Null(r[3].Flag);
+        Assert.Equal(HoldingKinds.Cash, r[3].Kind);
+        Assert.Equal(1000m, r[3].Shares);
 
         Assert.False(r[4].Include);
         Assert.Equal("No shares", r[4].Flag);

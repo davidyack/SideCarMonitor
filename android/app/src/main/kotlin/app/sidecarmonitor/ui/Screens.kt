@@ -258,16 +258,17 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
                 else -> if (ws.connected) "All clear" else "Offline"
             }, label = "Workstream")
     }
-    // Stocks: total value and today's change from the kiosk (green up, red down, ▲/▼). Hidden when it's off on the kiosk.
+    // Stocks: today's change in percent (green up, red down, ▲/▼) and the top mover / market. Privacy: never a dollar
+    // amount (the kiosk's summary doesn't send any). Hidden when it's off on the kiosk.
     val st = summary?.stocks
     val stocksTile: (@Composable (Modifier) -> Unit)? = if (st == null) null else { m ->
-        val priced = st.priced > 0 && st.value != null
-        val up = (st.dayChange ?: 0.0)
+        val priced = st.priced > 0 && st.dayChangePct != null
+        val up = (st.dayChangePct ?: 0.0)
         Tile(if (!priced || up == 0.0) SideCarColors.Steel else if (up > 0) SideCarColors.Emerald else SideCarColors.Crimson, m,
             onClick = { onOpen(Screen.Stocks) }, icon = androidx.compose.material.icons.Icons.AutoMirrored.Filled.ShowChart,
-            value = if (priced) app.sidecarmonitor.data.StockFormat.short(st.value) else "--",
+            value = if (priced) app.sidecarmonitor.data.StockFormat.tilePct(st.dayChangePct) else "--",
             detail = when {
-                priced -> app.sidecarmonitor.data.StockFormat.change(st.dayChange, st.dayChangePct)
+                priced -> app.sidecarmonitor.data.StockFormat.tileDetail(st)
                 st.portfolios == 0 -> "Add a portfolio"
                 !st.connected -> st.problem ?: "No market data"
                 else -> "Waiting"
