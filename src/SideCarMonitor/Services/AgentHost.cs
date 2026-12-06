@@ -64,7 +64,7 @@ public sealed class AgentHost : IAsyncDisposable
     /// <summary>Saved chats; every turn sent with a conversation id is recorded here.</summary>
     public ChatStore Chats { get; } = new();
 
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _turnConversation = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Conversation, bool Local)> _turnConversation = new();
 
     public AgentHost(AssistantSettings settings, TokenCredential credential, DispatcherQueue ui)
     {
@@ -286,7 +286,7 @@ public sealed class AgentHost : IAsyncDisposable
         {
             Chats.AddUser(conversation, userText ?? text, local, attachments);
             if (_turnConversation.Count > 200) _turnConversation.Clear();
-            _turnConversation[id] = conversation;
+            _turnConversation[id] = (conversation, local);
         }
         if (fromUser && !id.StartsWith("review-", StringComparison.Ordinal))
         {
@@ -339,7 +339,9 @@ public sealed class AgentHost : IAsyncDisposable
                 case "ready": _ready?.TrySetResult(); break;
                 case "delta": Post(() => Delta?.Invoke(id, text)); break;
                 case "message":
-                    if (_turnConversation.TryGetValue(id, out var conv)) Chats.AddAssistant(conv, text, (string?)msg?["model"]);
+                    // Saved as "local/<name>" for Local replies, so apps can tag them whatever the model is called.
+                    if (_turnConversation.TryGetValue(id, out var turn))
+                        Chats.AddAssistant(turn.Conversation, text, turn.Local ? $"local/{(string?)msg?["model"]}" : (string?)msg?["model"]);
                     Post(() => Message?.Invoke(id, text));
                     break;
                 case "idle":
