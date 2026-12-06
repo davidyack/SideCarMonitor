@@ -26,6 +26,39 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
 
     public override string Title => "Mail";
 
+    // ---- Folded digests, remembered on this PC (open by default) ----
+
+    private static readonly string ViewStatePath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarDesk", "mail-view.json");
+    private readonly HashSet<string> _folded = LoadFolded();
+
+    private static HashSet<string> LoadFolded()
+    {
+        try
+        {
+            return File.Exists(ViewStatePath) && JsonNode.Parse(File.ReadAllText(ViewStatePath))?["folded"] is JsonArray a
+                ? a.Select(n => n?.ToString() ?? "").Where(s => s.Length > 0).ToHashSet() : [];
+        }
+        catch (Exception) { return []; }
+    }
+
+    private void SaveFolded()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ViewStatePath)!);
+            File.WriteAllText(ViewStatePath, new JsonObject { ["folded"] = new JsonArray(_folded.Select(i => (JsonNode)JsonValue.Create(i)).ToArray()) }.ToJsonString());
+        }
+        catch (Exception) { }
+    }
+
+    private void ToggleFolded(string id)
+    {
+        if (!_folded.Remove(id)) _folded.Add(id);
+        SaveFolded();
+        DrawCards();
+    }
+
     protected override UIElement Build()
     {
         _undoBar.Background = Res("PanelBackground");
@@ -89,6 +122,8 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         _cards.ColumnDefinitions.Clear();
         var digests = Arr(_mail, "digests").ToList();
         if (!Flag(_mail, "available")) return;
+        var live = digests.Select(g => Str(g, "id")).OfType<string>().ToHashSet();
+        if (_folded.RemoveWhere(i => !live.Contains(i)) > 0) SaveFolded(); // forget digests that are gone
         if (digests.Count == 0)
         {
             _cards.Children.Add(Muted("All caught up. New mail is sorted every hour."));
@@ -110,14 +145,25 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
     private UIElement DigestCard(JsonNode g)
     {
         var id = Str(g, "id") ?? "";
+        var folded = _folded.Contains(id);
         var panel = new StackPanel { Spacing = 10 };
 
         var top = new Grid { ColumnSpacing = 8 };
         top.ColumnDefinitions.Add(new ColumnDefinition());
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        top.Children.Add(Stack(2,
+        // Click the title side to fold the digest to this line, or open it again.
+        var head = new Grid { ColumnSpacing = 10, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition());
+        head.Children.Add(new FontIcon { Glyph = folded ? "\uE76C" : "\uE70D", FontSize = 14, VerticalAlignment = VerticalAlignment.Center });
+        var titles = Stack(2,
             Heading(Str(g, "title") ?? "Digest", 19),
-            Muted($"{When(g, "at"):ddd MMM d, h:mm tt} · {Int(g, "sorted")} sorted, {Int(g, "kept")} kept in the Inbox", 13)));
+            Muted($"{When(g, "at"):ddd MMM d, h:mm tt} · {Int(g, "sorted")} sorted, {Int(g, "kept")} kept in the Inbox", 13));
+        Grid.SetColumn(titles, 1);
+        head.Children.Add(titles);
+        head.Tapped += (_, _) => ToggleFolded(id);
+        ToolTipService.SetToolTip(head, folded ? "Open this digest" : "Fold this digest");
+        top.Children.Add(head);
         var acts = Row();
         if (Flag(g, "audio"))
             acts.Children.Add(Btn("Play", () => Desk.Player.PlayAsync($"mail:{id}", Str(g, "title") ?? "Mail digest",
@@ -126,6 +172,7 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         Grid.SetColumn(acts, 1);
         top.Children.Add(acts);
         panel.Children.Add(top);
+        if (folded) return Card(panel);
 
         if (Str(g, "counts") is { Length: > 0 } counts) panel.Children.Add(Muted(counts, 13));
 

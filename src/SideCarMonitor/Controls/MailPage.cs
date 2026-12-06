@@ -109,30 +109,88 @@ public sealed partial class MailPage : UserControl
         }
         var digests = _mail.OpenDigests();
         if (digests.Count == 0) _list.Children.Add(Caption("All caught up: no digests waiting. A new one is made after each hourly run that sorts mail.", "MutedText"));
-        // Newest digest open; the rest collapsed to one line each (tap to open).
-        if (!digests.Any(g => _open.Contains(g.Id)) && digests.Count > 0) _open.Add(digests[0].Id);
-        foreach (var g in digests) _list.Children.Add(DigestCard(g, _open.Contains(g.Id)));
+        // Tap a digest's header to fold or open it, remembered per digest on this PC (mail-view.json). Without a choice the
+        // newest is open and the rest are folded to their header line.
+        PruneView(digests.Select(g => g.Id));
+        var newest = digests.Count > 0 ? digests[0].Id : null;
+        foreach (var g in digests) _list.Children.Add(DigestCard(g, IsOpen(g.Id, newest)));
         if (keepScroll) _scroll.ChangeView(null, offset, null, disableAnimation: true);
     }
 
-    private readonly HashSet<string> _open = [];
     private List<string>? _undoAll;
+
+    // ---- Folded / open digests, remembered on this PC ----
+
+    private static readonly string ViewStatePath = System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarMonitor", "mail-view.json");
+    private readonly HashSet<string> _folded = LoadView("folded");
+    private readonly HashSet<string> _expanded = LoadView("expanded");
+
+    private bool IsOpen(string id, string? newest) => _expanded.Contains(id) || (!_folded.Contains(id) && id == newest);
+
+    private void ToggleDigest(string id, bool open)
+    {
+        if (open) { _expanded.Remove(id); _folded.Add(id); }
+        else { _folded.Remove(id); _expanded.Add(id); }
+        SaveView();
+        Render();
+    }
+
+    /// <summary>Forgets digests that are gone (archived or regrouped).</summary>
+    private void PruneView(IEnumerable<string> ids)
+    {
+        var live = ids.ToHashSet();
+        if (_folded.RemoveWhere(i => !live.Contains(i)) + _expanded.RemoveWhere(i => !live.Contains(i)) > 0) SaveView();
+    }
+
+    private static HashSet<string> LoadView(string key)
+    {
+        try
+        {
+            if (!System.IO.File.Exists(ViewStatePath)) return [];
+            var root = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(ViewStatePath)).RootElement;
+            return root.TryGetProperty(key, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.Array
+                ? v.EnumerateArray().Select(e => e.GetString() ?? "").Where(s => s.Length > 0).ToHashSet() : [];
+        }
+        catch (Exception) { return []; }
+    }
+
+    private void SaveView()
+    {
+        try
+        {
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(ViewStatePath)!);
+            System.IO.File.WriteAllText(ViewStatePath, System.Text.Json.JsonSerializer.Serialize(new { folded = _folded, expanded = _expanded }));
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[mail] couldn't save the view: {ex.Message}"); }
+    }
 
     private Border DigestCard(MailTriage.Digest g, bool open)
     {
         var body = new StackPanel { Spacing = 6 };
-        var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
-        head.Children.Add(new FontIcon { Glyph = open ? "\uE70D" : "\uE76C", FontSize = Font("FontCaption"), VerticalAlignment = VerticalAlignment.Center });
-        head.Tapped += (_, _) => { if (!_open.Remove(g.Id)) _open.Add(g.Id); Render(); };
-        head.Children.Add(new TextBlock
+        // Header line: tap the title side (a full touch target) to fold or open the digest; Play / Archive stay on the right.
+        var top = new Grid { ColumnSpacing = 8 * _k };
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var head = new Grid { ColumnSpacing = 10 * _k, MinHeight = Res<double>("TouchTarget") * _k, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.Children.Add(new FontIcon { Glyph = open ? "\uE70D" : "\uE76C", FontSize = Font("FontIcon"), VerticalAlignment = VerticalAlignment.Center });
+        head.Tapped += (_, _) => ToggleDigest(g.Id, open);
+        AutomationProperties.SetName(head, open ? "Fold digest" : "Open digest");
+        var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        titles.Children.Add(new TextBlock
         {
             Text = (g.Title.Length > 0 ? g.Title + "  ·  " : "") + $"{g.At.LocalDateTime:ddd h:mm tt}  ·  {g.Sorted} sorted",
-            FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+            FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
         });
-        body.Children.Add(head);
-        if (!open) body.Children.Add(Caption(_mail!.FolderCounts(g), "MutedText"));
+        if (!open) titles.Children.Add(Caption(_mail!.FolderCounts(g), "MutedText"));
+        Grid.SetColumn(titles, 1);
+        head.Children.Add(titles);
+        top.Children.Add(head);
+        body.Children.Add(top);
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         var mine = _playingId == g.Id && _player is not null;
         if (g.Status == "writing") buttons.Children.Add(Caption("Writing the digest\u2026", "MutedText"));
         else if (g.Status.StartsWith("failed"))
@@ -152,7 +210,8 @@ public sealed partial class MailPage : UserControl
             _undoAll = null; _undoId = g.Id; _note = $"Archived the {g.At.LocalDateTime:h:mm tt} digest.";
             Render();
         }));
-        body.Children.Add(buttons);
+        Grid.SetColumn(buttons, 1);
+        top.Children.Add(buttons);
 
         // The digest as section cards (a colored stripe and heading per folder, one tappable point per line); two across in
         // the desk window, balanced by length. Kept-for-you parts (older digests) are skipped: that mail is still in the Inbox.

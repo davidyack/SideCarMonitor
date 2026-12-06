@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -58,7 +59,15 @@ fun MailScreen(vm: AppViewModel, onBack: () -> Unit) {
     var note by remember { mutableStateOf("") }
     var undoId by remember { mutableStateOf<String?>(null) }
     var undoAll by remember { mutableStateOf<List<String>?>(null) }
-    val opened = remember { mutableStateListOf<String>() }
+    // Tap a digest's header to fold or open it, remembered per digest on this phone. Without a choice the newest is open, the rest folded.
+    val prefs = remember { context.getSharedPreferences("mail", android.content.Context.MODE_PRIVATE) }
+    val folded = remember { mutableStateListOf<String>().apply { addAll(prefs.getStringSet("folded", emptySet()).orEmpty()) } }
+    val expanded = remember { mutableStateListOf<String>().apply { addAll(prefs.getStringSet("expanded", emptySet()).orEmpty()) } }
+    fun saveView() { prefs.edit().putStringSet("folded", folded.toSet()).putStringSet("expanded", expanded.toSet()).apply() }
+    fun toggle(id: String, isOpen: Boolean) {
+        if (isOpen) { expanded.remove(id); folded.add(id) } else { folded.remove(id); expanded.add(id) }
+        saveView()
+    }
     val archived = remember { mutableStateListOf<String>() }
     var player by remember { mutableStateOf<app.sidecarmonitor.data.BriefingPlayer?>(null) }
     var playingId by remember { mutableStateOf<String?>(null) }
@@ -66,7 +75,15 @@ fun MailScreen(vm: AppViewModel, onBack: () -> Unit) {
     var position by remember { mutableStateOf(0) }
     var loadingId by remember { mutableStateOf<String?>(null) }
 
-    suspend fun reload() { runCatching { vm.kiosk?.mail() }.getOrNull()?.let { info = it } }
+    suspend fun reload() {
+        runCatching { vm.kiosk?.mail() }.getOrNull()?.let { m ->
+            info = m
+            if (m.available) { // forget digests that are gone
+                val live = m.digests.map { it.id }.toSet()
+                if (folded.removeAll { it !in live } or expanded.removeAll { it !in live }) saveView()
+            }
+        }
+    }
     LaunchedEffect(Unit) {
         while (true) {
             reload()
@@ -151,10 +168,13 @@ fun MailScreen(vm: AppViewModel, onBack: () -> Unit) {
             items(digests, key = { it.id }) { d ->
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SideCarColors.Panel).padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val isOpen = d.id in opened || (opened.none { o -> digests.any { it.id == o } } && d.id == digests.firstOrNull()?.id)
-                    Text((if (isOpen) "\u25BE " else "\u25B8 ") + (if (d.title.isNotEmpty()) "${d.title} · " else "") + "${time(d.at, "EEE h:mm a")} · ${d.sorted} sorted",
-                        modifier = Modifier.clickable { if (isOpen) { opened.remove(d.id); if (opened.isEmpty()) opened.add("-") } else opened.add(d.id) },
-                        fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    val isOpen = d.id in expanded || (d.id !in folded && d.id == digests.firstOrNull()?.id)
+                    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(8.dp)).clickable { toggle(d.id, isOpen) },
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(if (isOpen) "\u25BE" else "\u25B8", fontSize = 20.sp, color = SideCarColors.Muted)
+                        Text((if (d.title.isNotEmpty()) "${d.title} · " else "") + "${time(d.at, "EEE h:mm a")} · ${d.sorted} sorted",
+                            fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         when {
                             d.status == "writing" -> Text("Writing the digest…", fontSize = 14.sp, color = SideCarColors.Muted)
