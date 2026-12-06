@@ -18,6 +18,8 @@
             <Grid RowSpacing="{StaticResource Gap}">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
@@ -40,8 +42,63 @@
                     </Button>
                 </Grid>
 
+                <!-- Cloud | Local, history, new chat -->
+                <Grid Grid.Row="1" ColumnSpacing="{StaticResource Gap}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="{StaticResource SmallCorner}" Padding="2">
+                        <StackPanel Orientation="Horizontal" Spacing="2">
+                            <Button x:Name="CloudButton" Click="Cloud_Click" Height="{StaticResource TouchTarget}" MinWidth="{StaticResource TouchTarget}"
+                                    CornerRadius="{StaticResource SmallCorner}" FontSize="{StaticResource FontBody}" BorderThickness="0"
+                                    AutomationProperties.Name="Answer with the cloud model">
+                                <StackPanel Orientation="Horizontal" Spacing="{StaticResource Gap}">
+                                    <FontIcon Glyph="&#xE753;" FontSize="{StaticResource FontIcon}" />
+                                    <TextBlock Text="Cloud" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="LocalButton" Click="Local_Click" Height="{StaticResource TouchTarget}" MinWidth="{StaticResource TouchTarget}"
+                                    CornerRadius="{StaticResource SmallCorner}" FontSize="{StaticResource FontBody}" BorderThickness="0"
+                                    AutomationProperties.Name="Answer with the kiosk's local model">
+                                <StackPanel Orientation="Horizontal" Spacing="{StaticResource Gap}">
+                                    <FontIcon Glyph="&#xE977;" FontSize="{StaticResource FontIcon}" />
+                                    <TextBlock Text="Local" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Border>
+                    <Button Grid.Column="2" Click="History_Click" Height="{StaticResource TouchTarget}" MinWidth="{StaticResource TouchTarget}"
+                            CornerRadius="{StaticResource SmallCorner}" FontSize="{StaticResource FontBody}" AutomationProperties.Name="Chat history">
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource Gap}">
+                            <FontIcon Glyph="&#xE81C;" FontSize="{StaticResource FontIcon}" />
+                            <TextBlock Text="Chats" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+                    <Button Grid.Column="3" Click="NewChat_Click" Width="{StaticResource TouchTarget}" Height="{StaticResource TouchTarget}"
+                            Padding="0" CornerRadius="{StaticResource SmallCorner}" AutomationProperties.Name="New chat">
+                        <FontIcon Glyph="&#xE710;" FontSize="{StaticResource FontIcon}" />
+                    </Button>
+                </Grid>
+
+                <!-- Why Local is off, or that it's starting -->
+                <StackPanel Grid.Row="2" Spacing="{StaticResource SmallGap}">
+                    <TextBlock x:Name="LocalNote" FontSize="{StaticResource FontCaption}" Foreground="{StaticResource MutedText}"
+                               TextWrapping="Wrap" Visibility="Collapsed" />
+                    <Border x:Name="LocalChip" Visibility="Collapsed" HorizontalAlignment="Left" Background="{StaticResource TileAmber}"
+                            CornerRadius="{StaticResource SmallCorner}" Padding="{StaticResource LabelPadding}">
+                        <StackPanel Orientation="Horizontal" Spacing="{StaticResource Gap}">
+                            <ProgressRing IsActive="True" Width="{StaticResource FontBody}" Height="{StaticResource FontBody}" Foreground="White" />
+                            <TextBlock Text="Starting the local model… (first reply can take a minute)" FontSize="{StaticResource FontCaption}"
+                                       Foreground="White" TextWrapping="Wrap" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
                 <!-- Conversation -->
-                <ListView x:Name="Conversation" Grid.Row="1" SelectionMode="None">
+                <ListView x:Name="Conversation" Grid.Row="3" SelectionMode="None">
                     <ListView.ItemContainerStyle>
                         <Style TargetType="ListViewItem">
                             <Setter Property="Padding" Value="0" />
@@ -53,19 +110,25 @@
                         <DataTemplate x:DataType="local:ChatLine">
                             <Border Background="{x:Bind Background}" HorizontalAlignment="{x:Bind Alignment}"
                                     CornerRadius="{StaticResource SmallCorner}" Padding="{StaticResource LabelPadding}">
-                                <TextBlock Text="{x:Bind Text, Mode=OneWay}" FontSize="{StaticResource FontBody}"
-                                           TextWrapping="Wrap" IsTextSelectionEnabled="False" />
+                                <StackPanel Spacing="{StaticResource SmallGap}">
+                                    <TextBlock Text="{x:Bind Text, Mode=OneWay}" FontSize="{StaticResource FontBody}"
+                                               TextWrapping="Wrap" IsTextSelectionEnabled="False" />
+                                    <Border Visibility="{x:Bind LocalVisibility}" HorizontalAlignment="Left" Background="{StaticResource TileInk}"
+                                            CornerRadius="{StaticResource SmallCorner}" Padding="{StaticResource LabelPadding}">
+                                        <TextBlock Text="Local" FontSize="{StaticResource FontCaption}" Foreground="{StaticResource MutedText}" />
+                                    </Border>
+                                </StackPanel>
                             </Border>
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
 
                 <!-- What you're saying right now -->
-                <TextBlock x:Name="PartialText" Grid.Row="2" FontSize="{StaticResource FontBody}" FontStyle="Italic"
+                <TextBlock x:Name="PartialText" Grid.Row="4" FontSize="{StaticResource FontBody}" FontStyle="Italic"
                            Foreground="{StaticResource MutedText}" TextWrapping="Wrap" Visibility="Collapsed" />
 
                 <!-- Type instead -->
-                <Grid Grid.Row="3" ColumnSpacing="{StaticResource Gap}">
+                <Grid Grid.Row="5" ColumnSpacing="{StaticResource Gap}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
@@ -79,7 +142,7 @@
                 </Grid>
 
                 <!-- Talk / Stop -->
-                <Grid Grid.Row="4" ColumnSpacing="{StaticResource Gap}">
+                <Grid Grid.Row="6" ColumnSpacing="{StaticResource Gap}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="2*" />
                         <ColumnDefinition Width="*" />
@@ -99,6 +162,59 @@
                             <TextBlock Text="Stop" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
+                </Grid>
+
+                <!-- Saved chats: covers the panel while open -->
+                <Grid x:Name="HistoryPanel" Grid.RowSpan="7" Visibility="Collapsed" Background="{StaticResource PanelBackground}"
+                      RowSpacing="{StaticResource Gap}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <Grid ColumnSpacing="{StaticResource Gap}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE81C;" FontSize="{StaticResource FontIcon}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="Chats" FontSize="{StaticResource FontTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" Click="HistoryClose_Click" Height="{StaticResource TouchTarget}" MinWidth="{StaticResource TouchTarget}"
+                                CornerRadius="{StaticResource SmallCorner}" FontSize="{StaticResource FontBody}" AutomationProperties.Name="Close chat history">
+                            <StackPanel Orientation="Horizontal" Spacing="{StaticResource Gap}">
+                                <FontIcon Glyph="&#xE711;" FontSize="{StaticResource FontIcon}" />
+                                <TextBlock Text="Close" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="HistoryList" Spacing="{StaticResource Gap}" />
+                    </ScrollViewer>
+
+                    <!-- Delete confirm -->
+                    <Grid x:Name="DeleteConfirm" Grid.RowSpan="2" Visibility="Collapsed" Background="#CC000000">
+                        <Border VerticalAlignment="Center" Margin="{StaticResource PagePadding}" Background="{StaticResource PanelBackground}"
+                                BorderBrush="{StaticResource PanelBorder}" BorderThickness="1" CornerRadius="{StaticResource Corner}"
+                                Padding="{StaticResource PanelPadding}">
+                            <StackPanel Spacing="{StaticResource Gap}">
+                                <TextBlock Text="Delete this chat for good? It can't be undone." FontSize="{StaticResource FontTitle}"
+                                           FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <TextBlock x:Name="DeleteConfirmTitle" FontSize="{StaticResource FontBody}" Foreground="{StaticResource MutedText}"
+                                           TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                                <Grid ColumnSpacing="{StaticResource Gap}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Button Click="DeleteYes_Click" HorizontalAlignment="Stretch" Height="{StaticResource TouchTarget}"
+                                            Background="{StaticResource TileCrimson}" Foreground="White" CornerRadius="{StaticResource SmallCorner}"
+                                            FontSize="{StaticResource FontBody}" Content="Delete" />
+                                    <Button Grid.Column="1" Click="DeleteNo_Click" HorizontalAlignment="Stretch" Height="{StaticResource TouchTarget}"
+                                            CornerRadius="{StaticResource SmallCorner}" FontSize="{StaticResource FontBody}" Content="Cancel" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
                 </Grid>
             </Grid>
         </Border>
