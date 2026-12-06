@@ -124,7 +124,7 @@ public sealed partial class NotesPage : UserControl
     public void Show()
     {
         _visible = true;
-        if (!_started) { _started = true; _ = StartEditorAsync(); } // first open: the store is set and the page is on screen
+        if (!_started) { _started = true; RestoreView(); _ = StartEditorAsync(); } // first open: the store is set and the page is on screen
         Draw();
         _watch?.Cancel();
         _watch = new CancellationTokenSource();
@@ -136,6 +136,48 @@ public sealed partial class NotesPage : UserControl
         _visible = false;
         _watch?.Cancel();
         Flush();
+    }
+
+    // ---- Where you left off (notes-view.json: the open note and the folder, reopened on the first open after a restart) ----
+
+    private static readonly string ViewPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarMonitor", "notes-view.json");
+    private string? _savedView;
+
+    private sealed record ViewState(string? Note, string? Folder);
+
+    /// <summary>Reopens the last note (and its folder), or the last folder; a note that's gone falls back to its folder, then All notes.</summary>
+    private void RestoreView()
+    {
+        if (_store is null) return;
+        try
+        {
+            if (!File.Exists(ViewPath)) return;
+            var json = File.ReadAllText(ViewPath);
+            _savedView = json;
+            if (System.Text.Json.JsonSerializer.Deserialize<ViewState>(json) is not { } v) return;
+            var folders = _store.List().Folders.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
+            if (!string.IsNullOrEmpty(v.Folder) && folders.Contains(v.Folder)) _folder = v.Folder;
+            if (!string.IsNullOrEmpty(v.Note) && _store.Read(v.Note) is { } n)
+            {
+                if (string.IsNullOrEmpty(v.Folder) || !folders.Contains(v.Folder)) _folder = n.Info.Folder;
+                Load(v.Note, focus: false); // shown once the editor is ready ("ready" reloads the open note)
+            }
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[notes] view not restored: {ex.Message}"); }
+    }
+
+    private void SaveView()
+    {
+        try
+        {
+            var json = System.Text.Json.JsonSerializer.Serialize(new ViewState(_open?.Id, _folder));
+            if (json == _savedView) return;
+            _savedView = json;
+            Directory.CreateDirectory(Path.GetDirectoryName(ViewPath)!);
+            File.WriteAllText(ViewPath, json);
+        }
+        catch { } // only a convenience
     }
 
     // ---- List ----
@@ -150,6 +192,7 @@ public sealed partial class NotesPage : UserControl
         catch (Exception ex) { _rows.Children.Add(Muted($"Can't read the notes folder: {ex.Message}")); return; }
         if (_folder.Length > 0 && !folders.Any(f => f.Path == _folder)) _folder = ""; // deleted elsewhere
         _where.Text = _folder.Length == 0 ? "All notes" : "Notes › " + _folder.Replace("/", " › ");
+        SaveView();
 
         if (_folder.Length > 0)
         {

@@ -121,7 +121,7 @@ public sealed class NotesPage(Desk desk) : DeskPage(desk)
 
     public override Task LoadAsync()
     {
-        if (!_drawn) { Draw(); Watch(); _drawn = true; }
+        if (!_drawn) { RestoreView(); Watch(); _drawn = true; }
         HookSync();
         _ = Desk.Notes?.SyncAsync();
         return Task.CompletedTask;
@@ -164,8 +164,67 @@ public sealed class NotesPage(Desk desk) : DeskPage(desk)
     private void Invoke(TreeViewNode node)
     {
         if (node.Content is not NoteItem item) return;
-        if (item.IsFolder) node.IsExpanded = !node.IsExpanded;
+        if (item.IsFolder) { node.IsExpanded = !node.IsExpanded; if (_note is null) SaveView(item.Path); }
         else Open(item.Path);
+    }
+
+    // ---- Where you left off (notes-view.json: the open note's id and its folder, or the last folder) ----
+
+    private static readonly string ViewPath = Path.Combine(PairingStore.Folder, "notes-view.json");
+    private string? _savedView;
+
+    private sealed record ViewState(string? Note, string? Folder, string? Path);
+
+    private string Rel(string path) => SamePath(path, _store.Root) ? "" : Path.GetRelativePath(_store.Root, path).Replace('\\', '/');
+    private string Abs(string rel) => rel.Length == 0 ? _store.Root : Path.Combine(_store.Root, rel.Replace('/', Path.DirectorySeparatorChar));
+
+    /// <summary>Remembers the open note (id, its folder and where it was), or the folder you were in when no note is open.</summary>
+    private void SaveView(string? folder = null)
+    {
+        try
+        {
+            var state = _note is { } n
+                ? new ViewState(n.Id, Rel(Path.GetDirectoryName(n.Path)!), Rel(n.Path))
+                : new ViewState(null, folder is null ? null : Rel(folder), null);
+            var json = JsonSerializer.Serialize(state);
+            if (json == _savedView) return;
+            _savedView = json;
+            File.WriteAllText(ViewPath, json);
+        }
+        catch { } // only a convenience
+    }
+
+    /// <summary>
+    /// First open: reopens the last note (found by id, so a rename or move elsewhere doesn't lose it) and its folder, or
+    /// the last folder; a note that's gone falls back to its folder, then the plain tree.
+    /// </summary>
+    private void RestoreView()
+    {
+        string? note = null, folder = null;
+        try
+        {
+            if (File.Exists(ViewPath) && JsonSerializer.Deserialize<ViewState>(_savedView = File.ReadAllText(ViewPath)) is { } v)
+            {
+                if (!string.IsNullOrEmpty(v.Note))
+                {
+                    if (!string.IsNullOrEmpty(v.Path) && Abs(v.Path) is var hint && File.Exists(hint) && SafeId(hint) == v.Note) note = hint;
+                    else note = NoteStore.AllNotes(_store.Tree()).Select(i => i.Path).FirstOrDefault(p => SafeId(p) == v.Note);
+                }
+                if (note is null && v.Folder is { } f && Directory.Exists(Abs(f))) folder = Abs(f);
+            }
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[notes] view not restored: {ex.Message}"); }
+
+        if (note is not null) ExpandTo(note);
+        else if (folder is not null && !SamePath(folder, _store.Root)) { ExpandTo(folder); _expanded.Add(folder); }
+        Draw();
+        if (note is not null) Open(note);
+        else if (folder is not null) Select(folder);
+    }
+
+    private string? SafeId(string path)
+    {
+        try { return _store.Read(path).Id; } catch { return null; }
     }
 
     /// <summary>New notes and folders go in the selected folder, or the selected note's folder.</summary>
@@ -406,13 +465,16 @@ public sealed class NotesPage(Desk desk) : DeskPage(desk)
         _empty.Visibility = Visibility.Collapsed;
         _editorPane.Visibility = Visibility.Visible;
         Select(path);
+        SaveView();
         if (_editorReady) SendLoad(!focusTitle);
         if (focusTitle) { _title.Focus(FocusState.Programmatic); _title.SelectAll(); }
     }
 
     private void Close()
     {
+        var folder = _note is null ? null : Path.GetDirectoryName(_note.Path);
         _note = null;
+        SaveView(folder);
         _editorPane.Visibility = Visibility.Collapsed;
         _empty.Visibility = Visibility.Visible;
     }
