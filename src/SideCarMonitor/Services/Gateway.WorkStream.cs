@@ -1,5 +1,4 @@
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
@@ -23,7 +22,8 @@ public sealed partial class Gateway
         "request-more", "delegate", "defer", "ignore",
     ];
 
-    private static readonly Regex WorkStreamId = new("^[A-Za-z0-9._:\\-]{1,256}$", RegexOptions.Compiled);
+    // Card and option ids are checked with CoWorkStream.IsValidId: at least one letter or digit, so "." and ".." can't
+    // walk up the loopback API's URL path.
 
     /// <summary>For /api/summary: the count, how many need you, whether a decision or incident waits, and the top title.</summary>
     private object? WorkStreamSummary()
@@ -62,11 +62,11 @@ public sealed partial class Gateway
             catch (System.Text.Json.JsonException) { return Results.Json(new { ok = false, error = "That request isn't valid JSON" }, statusCode: 400); }
             string? S(string k) => b[k] is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : null;
 
-            if (!WorkStreamId.IsMatch(id)) return Results.Json(new { ok = false, error = "That card id isn't valid" }, statusCode: 400);
+            if (!CoWorkStream.IsValidId(id)) return Results.Json(new { ok = false, error = "That card id isn't valid" }, statusCode: 400);
             var action = S("action") ?? "";
             if (!WorkStreamActions.Contains(action)) return Results.Json(new { ok = false, error = "That action isn't allowed" }, statusCode: 400);
             var option = S("option");
-            if (option is not null && !WorkStreamId.IsMatch(option)) return Results.Json(new { ok = false, error = "That option isn't valid" }, statusCode: 400);
+            if (option is not null && !CoWorkStream.IsValidId(option)) return Results.Json(new { ok = false, error = "That option isn't valid" }, statusCode: 400);
             var note = S("note");
             if (note is { Length: > 4000 }) note = note[..4000];
             var device = (S("device") ?? req.Headers["X-SideCar-Device"].ToString()).ToLowerInvariant() == "desk" ? "desk" : "phone";

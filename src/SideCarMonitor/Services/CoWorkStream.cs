@@ -107,11 +107,34 @@ public sealed class CoWorkStream : IDisposable
 
     private readonly CoWorkStreamSettings _cfg;
     private readonly Uri _base;
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(20) };
+    // Per-request timeouts come from a linked token (see Deadline): a publish waits longer than a read.
+    private readonly HttpClient _http = new() { Timeout = Timeout.InfiniteTimeSpan };
     private readonly HttpClient _stream = new() { Timeout = Timeout.InfiniteTimeSpan };
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
+    /// <summary>Set by every RefreshAsync call; the refresh in flight reads again once when it was set meanwhile.</summary>
+    private int _refreshWanted;
+    /// <summary>Cards acted on here (id → when, UTC): hidden from any list read that started before the action.</summary>
+    private readonly Dictionary<string, DateTime> _acted = [];
     private readonly HashSet<string> _seen = [];
+    private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(20);
+    /// <summary>A publish (tools/call) can be slow while CoWorkStream fans the card out; waiting longer avoids a false "failed".</summary>
+    private static readonly TimeSpan PublishTimeout = TimeSpan.FromSeconds(90);
+
+    /// <summary>
+    /// A CoWorkStream card id as the loopback API accepts it: letters, digits and . _ : -, at least one letter or digit,
+    /// so "." and ".." (which would walk up the URL path) are refused.
+    /// </summary>
+    private static readonly System.Text.RegularExpressions.Regex IdPattern =
+        new("^(?=[^A-Za-z0-9]*[A-Za-z0-9])[A-Za-z0-9._:\\-]{1,256}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    public static bool IsValidId(string? id) => id is not null && IdPattern.IsMatch(id);
+
+    private CancellationTokenSource Deadline(TimeSpan timeout)
+    {
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+        cts.CancelAfter(timeout);
+        return cts;
+    }
     private bool _loadedOnce;
     private bool _reportedDown;
 
@@ -188,44 +211,105 @@ public sealed class CoWorkStream : IDisposable
         }
     }
 
-    /// <summary>Reads the waiting cards. Safe to call from any thread; overlapping calls run once.</summary>
+    /// <summary>
+    /// Reads the waiting cards. Safe to call from any thread. Overlapping calls don't queue up: a call that arrives while a
+    /// read is in flight marks the list as wanted again, and the reader reads once more when it's done (so an SSE event or
+    /// an action mid-read is never lost). Returns when this caller's read, or the follow-up covering it, has finished.
+    /// </summary>
     public async Task RefreshAsync()
     {
-        if (!await _refreshGate.WaitAsync(0)) return;
+        Interlocked.Exchange(ref _refreshWanted, 1);
+        while (true)
+        {
+            if (!await _refreshGate.WaitAsync(0)) return; // the reader in flight sees the flag and reads again
+            try
+            {
+                while (Interlocked.Exchange(ref _refreshWanted, 0) == 1 && !_stop.IsCancellationRequested) await ReadOnceAsync();
+            }
+            finally { _refreshGate.Release(); }
+            // A call that set the flag between the last check and the release found the gate taken: pick it up here.
+            if (Volatile.Read(ref _refreshWanted) == 0 || _stop.IsCancellationRequested) return;
+        }
+    }
+
+    private async Task ReadOnceAsync()
+    {
+        var started = DateTime.UtcNow;
         try
         {
             if (Token() is not { Length: > 0 } token) { SetProblem($"No token at {TokenPath}: start coworkstream once"); return; }
-            using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(_base, "api/inbox?filter=pending"));
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            using var res = await _http.SendAsync(req, _stop.Token);
-            if (res.StatusCode == HttpStatusCode.PreconditionFailed) { SetProblem($"Finish the first-run wizard at {_base}"); return; }
-            if (res.StatusCode == HttpStatusCode.Unauthorized) { SetProblem("The token was refused (restart coworkstream?)"); return; }
-            if (!res.IsSuccessStatusCode) { SetProblem($"CoWorkStream answered HTTP {(int)res.StatusCode}"); return; }
-            var root = JsonNode.Parse(await res.Content.ReadAsStringAsync(_stop.Token)) as JsonObject;
-            var cards = (root?["items"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().Select(Parse).Where(c => c is not null).Select(c => c!)
-                .Where(c => c.Status == "pending").OrderByDescending(c => c.Created).ToList();
-            Apply(cards);
+            var root = await GetInboxAsync(token, "api/inbox?filter=pending", ReadTimeout);
+            if (root is null) return; // SetProblem already said why
+            Apply(ParseCards(root).Where(c => c.Status == "pending").OrderByDescending(c => c.Created).ToList(), started);
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
         catch (HttpRequestException) { SetProblem($"CoWorkStream isn't running at {_base}"); }
-        catch (TaskCanceledException) { SetProblem("CoWorkStream didn't answer in time"); }
+        catch (OperationCanceledException) { SetProblem("CoWorkStream didn't answer in time"); }
         catch (Exception ex) { SetProblem($"Couldn't read CoWorkStream: {ex.GetType().Name}"); }
-        finally { _refreshGate.Release(); }
     }
+
+    /// <summary>GET of an inbox list; null (with the problem set) when CoWorkStream refuses.</summary>
+    private async Task<JsonObject?> GetInboxAsync(string token, string path, TimeSpan timeout, bool reportProblems = true)
+    {
+        using var cts = Deadline(timeout);
+        using var req = new HttpRequestMessage(HttpMethod.Get, new Uri(_base, path));
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var res = await _http.SendAsync(req, cts.Token);
+        string? problem = res.StatusCode switch
+        {
+            HttpStatusCode.PreconditionFailed => $"Finish the first-run wizard at {_base}",
+            HttpStatusCode.Unauthorized => "The token was refused (restart coworkstream?)",
+            _ when !res.IsSuccessStatusCode => $"CoWorkStream answered HTTP {(int)res.StatusCode}",
+            _ => null,
+        };
+        if (problem is not null) { if (reportProblems) SetProblem(problem); return null; }
+        return JsonNode.Parse(await res.Content.ReadAsStringAsync(cts.Token)) as JsonObject;
+    }
+
+    /// <summary>The cards of an inbox answer; a malformed card is skipped (logged), never the whole list.</summary>
+    private static List<Card> ParseCards(JsonObject root)
+    {
+        var cards = new List<Card>();
+        var skipped = 0;
+        foreach (var o in (root["items"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            if (Parse(o) is { } c) cards.Add(c);
+            else skipped++;
+        }
+        if (skipped > 0) System.Diagnostics.Debug.WriteLine($"[coworkstream] skipped {skipped} malformed card(s)");
+        return cards;
+    }
+
+    /// <summary>A string field of a JSON object, or null when it's missing or not a string (never throws).</summary>
+    private static string? Text(JsonObject o, string key) =>
+        o.TryGetPropertyValue(key, out var n) && n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 
     private static Card? Parse(JsonObject o)
     {
-        var id = o["id"]?.GetValue<string>() ?? "";
-        if (id.Length == 0) return null;
-        DateTime.TryParse(o["createdAt"]?.GetValue<string>(), null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var created);
-        return new Card(id, o["category"]?.GetValue<string>() ?? "", o["title"]?.GetValue<string>() ?? id,
-            o["payload"] is JsonObject p ? (JsonObject)p.DeepClone() : new JsonObject(),
-            o["attribution"] is JsonValue a && a.TryGetValue<string>(out var at) ? at : "",
-            o["status"]?.GetValue<string>() ?? "pending", created == default ? DateTime.Now : created.ToLocalTime());
+        try
+        {
+            var id = Text(o, "id") ?? "";
+            if (!IsValidId(id)) return null;
+            DateTime.TryParse(Text(o, "createdAt"), null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var created);
+            return new Card(id, Text(o, "category") ?? "", Text(o, "title") is { Length: > 0 } t ? t : id,
+                o.TryGetPropertyValue("payload", out var p) && p is JsonObject po ? (JsonObject)po.DeepClone() : new JsonObject(),
+                Text(o, "attribution") ?? "", Text(o, "status") ?? "pending", created == default ? DateTime.Now : created.ToLocalTime());
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException or JsonException or ArgumentException)
+        {
+            return null;
+        }
     }
 
-    private void Apply(List<Card> cards)
+    /// <param name="started">When this read was sent (UTC): cards acted on after that are still hidden.</param>
+    private void Apply(List<Card> cards, DateTime started)
     {
+        lock (_acted)
+        {
+            // A read that started after an action is authoritative for that card; an older one may still list it.
+            foreach (var id in _acted.Where(a => a.Value < started).Select(a => a.Key).ToList()) _acted.Remove(id);
+            if (_acted.Count > 0) cards = cards.Where(c => !_acted.ContainsKey(c.Id)).ToList();
+        }
         var fresh = _loadedOnce ? cards.Where(c => !_seen.Contains(c.Id)).ToList() : [];
         var wasDown = _reportedDown;
         _reportedDown = false;
@@ -262,7 +346,7 @@ public sealed class CoWorkStream : IDisposable
     /// </summary>
     public async Task<string?> ActAsync(string id, string action, string? option = null, string? note = null, string actor = "kiosk")
     {
-        if (!System.Text.RegularExpressions.Regex.IsMatch(id, "^[A-Za-z0-9._:\\-]{1,256}$")) return "That card id isn't valid";
+        if (!IsValidId(id)) return "That card id isn't valid";
         if (!System.Text.RegularExpressions.Regex.IsMatch(action, "^[a-z-]{1,32}$")) return "That action isn't valid";
         if (Token() is not { Length: > 0 } token) return "CoWorkStream isn't set up on the kiosk";
         var body = new JsonObject { ["via"] = $"SideCar {actor}" };
@@ -275,20 +359,23 @@ public sealed class CoWorkStream : IDisposable
                 Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
             };
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            using var res = await _http.SendAsync(req, _stop.Token);
+            using var cts = Deadline(ReadTimeout);
+            using var res = await _http.SendAsync(req, cts.Token);
             if (!res.IsSuccessStatusCode)
             {
                 string? msg = null;
-                try { msg = (JsonNode.Parse(await res.Content.ReadAsStringAsync()) as JsonObject)?["message"]?.GetValue<string>(); }
+                try { msg = Text(JsonNode.Parse(await res.Content.ReadAsStringAsync(cts.Token)) as JsonObject ?? [], "message"); }
                 catch (Exception) { }
                 return msg ?? $"CoWorkStream answered HTTP {(int)res.StatusCode}";
             }
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
         {
             return "CoWorkStream isn't reachable right now";
         }
-        // Drop it from the list straight away; the re-read confirms.
+        // Drop it from the list straight away and keep it hidden from any read that was already on its way (it may
+        // still list the card); the next read that starts after now confirms.
+        lock (_acted) _acted[id] = DateTime.UtcNow;
         Cards = Cards.Where(c => c.Id != id).ToList();
         SaveCache();
         Changed?.Invoke();
@@ -307,36 +394,104 @@ public sealed class CoWorkStream : IDisposable
     /// <summary>The publish tools SideCar may call.</summary>
     public static readonly HashSet<string> PublishTools = ["record_decision", "record_prepared", "record_signal", "record_draft", "record_incident"];
 
+    /// <summary>What a publish came to: <see cref="Error"/> null = CoWorkStream has the card. <see cref="Uncertain"/>: it
+    /// didn't answer in time and the card couldn't be found either, so it may still have been created.</summary>
+    public sealed record PublishOutcome(string? Error, bool Uncertain = false);
+
     /// <summary>
     /// Publishes one card (record_prepared, record_decision, ...). Returns null when CoWorkStream took it, else a short
-    /// reason (not running, wizard not finished, refused). Never retried here: a publish isn't idempotent.
+    /// reason (not running, wizard not finished, refused). See <see cref="PublishCheckedAsync"/>.
     /// </summary>
-    public async Task<string?> PublishAsync(string tool, JsonObject args)
+    public async Task<string?> PublishAsync(string tool, JsonObject args) => (await PublishCheckedAsync(tool, args)).Error;
+
+    /// <summary>
+    /// Publishes one card. A publish isn't idempotent, so it's never resent: when CoWorkStream doesn't answer within
+    /// <see cref="PublishTimeout"/>, the pending inbox is checked for the card (same title and attribution, created since
+    /// the publish started) and a match counts as published; otherwise the outcome is <see cref="PublishOutcome.Uncertain"/>.
+    /// </summary>
+    public async Task<PublishOutcome> PublishCheckedAsync(string tool, JsonObject args)
     {
-        if (!PublishTools.Contains(tool)) return $"{tool} isn't a publish tool";
-        if (Token() is not { Length: > 0 } token) return "CoWorkStream isn't set up on the kiosk (no token)";
+        if (!PublishTools.Contains(tool)) return new($"{tool} isn't a publish tool");
+        if (Token() is not { Length: > 0 } token) return new("CoWorkStream isn't set up on the kiosk (no token)");
+        var started = DateTime.UtcNow;
         try
         {
-            var result = await McpWithSessionAsync(token, () => McpRpcAsync(token, "tools/call", new JsonObject { ["name"] = tool, ["arguments"] = args }));
+            var result = await McpWithSessionAsync(token, () => McpRpcAsync(token, "tools/call", new JsonObject { ["name"] = tool, ["arguments"] = args }, timeout: PublishTimeout));
             if (result?["isError"] is JsonValue e && e.TryGetValue<bool>(out var isError) && isError)
             {
-                var text = string.Join(" ", (result["content"] as JsonArray ?? []).Select(c => c?["text"]?.GetValue<string>()).Where(t => t is not null));
-                return "CoWorkStream refused it: " + (text.Length > 200 ? text[..200] + "…" : text);
+                var text = string.Join(" ", (result["content"] as JsonArray ?? []).OfType<JsonObject>().Select(c => Text(c, "text")).Where(t => t is not null));
+                return new("CoWorkStream refused it: " + (text.Length > 200 ? text[..200] + "…" : text));
             }
             _ = RefreshAsync();
-            return null;
+            return new(null);
         }
-        catch (McpException ex) { return ex.Message; }
-        catch (HttpRequestException) { return $"CoWorkStream isn't running at {_base}"; }
-        catch (TaskCanceledException) { return "CoWorkStream didn't answer in time"; }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return $"CoWorkStream sent an answer SideCar couldn't read ({ex.GetType().Name})"; }
+        catch (McpException ex) { return new(ex.Message); }
+        catch (HttpRequestException) { return new($"CoWorkStream isn't running at {_base}"); }
+        catch (OperationCanceledException) when (!_stop.IsCancellationRequested)
+        {
+            // It may have created the card and just been slow to answer: look before anyone falls back to elsewhere.
+            if (await FindPublishedAsync(token, tool, args, started)) { _ = RefreshAsync(); return new(null); }
+            return new("CoWorkStream didn't answer in time (it may still have created the card)", Uncertain: true);
+        }
+        catch (OperationCanceledException) { return new("SideCar is shutting down"); }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return new($"CoWorkStream sent an answer SideCar couldn't read ({ex.GetType().Name})"); }
     }
 
+    /// <summary>The title CoWorkStream gives a card from a publish tool's arguments.</summary>
+    private static string? PublishedTitle(string tool, JsonObject args) => tool switch
+    {
+        "record_decision" => Text(args, "summary"),
+        "record_prepared" => Text(args, "topic"),
+        _ => Text(args, "title") ?? Text(args, "summary") ?? Text(args, "topic"),
+    };
+
+    /// <summary>
+    /// Whether the card a timed-out publish was for is in the pending inbox (title and attribution match, created at most
+    /// a couple of minutes before the publish started, allowing for clock rounding). False when it wasn't found or the
+    /// inbox couldn't be read.
+    /// </summary>
+    private async Task<bool> FindPublishedAsync(string token, string tool, JsonObject args, DateTime startedUtc)
+    {
+        var title = PublishedTitle(tool, args)?.Trim();
+        if (string.IsNullOrEmpty(title)) return false;
+        var attribution = Text(args, "attribution") ?? "";
+        // Give a slow server a moment to finish writing it.
+        foreach (var wait in new[] { 0, 5, 15 })
+        {
+            try
+            {
+                if (wait > 0) await Task.Delay(TimeSpan.FromSeconds(wait), _stop.Token);
+                if (await GetInboxAsync(token, "api/inbox?filter=pending", ReadTimeout, reportProblems: false) is not { } root) continue;
+                var since = startedUtc.AddMinutes(-2).ToLocalTime();
+                if (ParseCards(root).Any(c => SameTitle(c.Title, title)
+                                              && (attribution.Length == 0 || c.Attribution == attribution) && c.Created >= since))
+                    return true;
+            }
+            catch (OperationCanceledException) when (_stop.IsCancellationRequested) { return false; }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException) { }
+        }
+        return false;
+    }
+
+    /// <summary>The same title, allowing for CoWorkStream shortening a long one (the first 60 characters agree).</summary>
+    private static bool SameTitle(string cardTitle, string published)
+    {
+        cardTitle = cardTitle.Trim().TrimEnd('…', '.').TrimEnd();
+        if (string.Equals(cardTitle, published, StringComparison.Ordinal)) return true;
+        var n = Math.Min(60, Math.Min(cardTitle.Length, published.Length));
+        return n >= 30 && string.CompareOrdinal(cardTitle, 0, published, 0, n) == 0;
+    }
+
+    /// <summary>
+    /// Runs an MCP call in the current session. Only a 404 (the session is gone, e.g. CoWorkStream restarted) gets a new
+    /// session and one more try: the call never ran then. A 400 or anything else isn't retried, since the call may have
+    /// run and a publish isn't idempotent.
+    /// </summary>
     private async Task<JsonNode?> McpWithSessionAsync(string token, Func<Task<JsonNode?>> work)
     {
         await EnsureMcpSessionAsync(token);
         try { return await work(); }
-        catch (McpException ex) when (ex.Status is 404 || ex.Status is 400 && ex.Message.Contains("session", StringComparison.OrdinalIgnoreCase))
+        catch (McpException ex) when (ex.Status is 404)
         {
             _mcpSession = null; // the server restarted: a new session, then once more
             await EnsureMcpSessionAsync(token);
@@ -362,8 +517,9 @@ public sealed class CoWorkStream : IDisposable
         finally { _mcpGate.Release(); }
     }
 
-    private async Task<JsonNode?> McpRpcAsync(string token, string method, JsonObject? @params, bool notification = false)
+    private async Task<JsonNode?> McpRpcAsync(string token, string method, JsonObject? @params, bool notification = false, TimeSpan? timeout = null)
     {
+        using var cts = Deadline(timeout ?? ReadTimeout);
         var msg = new JsonObject { ["jsonrpc"] = "2.0", ["method"] = method };
         if (@params is not null) msg["params"] = @params;
         if (!notification) msg["id"] = Interlocked.Increment(ref _mcpNextId);
@@ -373,9 +529,9 @@ public sealed class CoWorkStream : IDisposable
         req.Headers.Accept.ParseAdd("text/event-stream");
         if (!string.IsNullOrEmpty(_mcpSession)) req.Headers.Add("Mcp-Session-Id", _mcpSession);
         if (method != "initialize") req.Headers.Add("MCP-Protocol-Version", "2025-06-18");
-        using var res = await _http.SendAsync(req, _stop.Token);
+        using var res = await _http.SendAsync(req, cts.Token);
         if (res.Headers.TryGetValues("Mcp-Session-Id", out var sid)) _mcpSession = sid.FirstOrDefault();
-        var text = await res.Content.ReadAsStringAsync(_stop.Token);
+        var text = await res.Content.ReadAsStringAsync(cts.Token);
         if (res.StatusCode == HttpStatusCode.PreconditionFailed) throw new McpException(412, $"Finish CoWorkStream's first-run wizard at {_base}");
         if (res.StatusCode == HttpStatusCode.Unauthorized) throw new McpException(401, "CoWorkStream refused the token (restart coworkstream?)");
         if (!res.IsSuccessStatusCode)
@@ -417,11 +573,11 @@ public sealed class CoWorkStream : IDisposable
         try
         {
             if (!File.Exists(CachePath)) return;
-            var root = JsonNode.Parse(File.ReadAllText(CachePath)) as JsonObject;
-            Cards = (root?["items"] as JsonArray ?? new JsonArray()).OfType<JsonObject>().Select(Parse).Where(c => c is not null).Select(c => c!).ToList();
+            if (JsonNode.Parse(File.ReadAllText(CachePath)) is not JsonObject root) return;
+            Cards = ParseCards(root);
             foreach (var c in Cards) _seen.Add(c.Id);
             _loadedOnce = Cards.Count > 0; // cards that arrived while SideCar was off still alert
-            if (root?["at"]?.GetValue<string>() is { } at && DateTime.TryParse(at, out var t)) LastRead = t;
+            if (Text(root, "at") is { } at && DateTime.TryParse(at, out var t)) LastRead = t;
         }
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[coworkstream] cache: {ex.Message}"); }
     }

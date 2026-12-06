@@ -8,19 +8,42 @@ public class MailRulesTests
     [Theory]
     [InlineData("notifications@github.com", "anything", true)]
     [InlineData("noreply@github.com", "[GitHub] A third-party OAuth application was added", true)]
-    [InlineData("someone@example.com", "[PMCollabAI/pmcollab] Run failed: CI - main (abc123)", true)]
-    [InlineData("someone@example.com", "Re: [Org/repo] Fix login (PR #12)", true)]
+    [InlineData("someone@example.com", "[PMCollabAI/pmcollab] Run failed: CI - main (abc123)", false)] // subject alone isn't enough
+    [InlineData("someone@example.com", "Re: [Org/repo] Fix login (PR #12)", false)]
+    [InlineData("notifications@github.com", "[PMCollabAI/pmcollab] Run failed: CI - main (abc123)", true)]
     [InlineData("alerts@pmcollab.ai", "[PMCollab] Ticket updated", false)]
     [InlineData("news@example.com", "Weekly roundup", false)]
     [InlineData("x@notgithub.com", "hello", false)]
+    [InlineData("events@contoso.com", "[Sales/Marketing] Q3 kickoff", false)]
     public void Recognizes_GitHub_mail(string from, string subject, bool expected) =>
         Assert.Equal(expected, MailRules.IsGitHub(from, subject));
+
+    [Fact]
+    public void A_repo_tag_counts_with_GitHub_headers()
+    {
+        Assert.True(MailRules.IsGitHub("ghe@corp.example", "[Org/repo] Fix login (PR #12)", gitHubHeaders: true));
+        Assert.False(MailRules.IsGitHub("ghe@corp.example", "Weekly roundup", gitHubHeaders: true));
+        Assert.True(MailRules.IsGitHubNotification("ghe@corp.example", "[Org/repo] Release v1.2", gitHubHeaders: true));
+        Assert.False(MailRules.IsGitHubNotification("events@contoso.com", "[Sales/Marketing] Q3 kickoff"));
+    }
+
+    [Fact]
+    public void Reads_GitHub_headers()
+    {
+        Assert.True(MailRules.HasGitHubHeaders(h => h == "X-GitHub-Reason" ? "subscribed" : null));
+        Assert.True(MailRules.HasGitHubHeaders(h => h == "X-GitHub-Sender" ? "octocat" : null));
+        Assert.True(MailRules.HasGitHubHeaders(h => h == "List-Id" ? "Org/repo <repo.Org.github.com>" : null));
+        Assert.False(MailRules.HasGitHubHeaders(h => h == "List-Id" ? "<dev.lists.example.org>" : null));
+        Assert.False(MailRules.HasGitHubHeaders(_ => null));
+        Assert.False(MailRules.HasGitHubHeaders(null));
+    }
 
     [Fact]
     public void Notification_signal_is_stricter_than_any_github_address()
     {
         Assert.True(MailRules.IsGitHubNotification("notifications@github.com", "x"));
-        Assert.True(MailRules.IsGitHubNotification("me@x.com", "[Org/repo] Release v1.2"));
+        Assert.True(MailRules.IsGitHubNotification("noreply@github.com", "[Org/repo] Release v1.2"));
+        Assert.False(MailRules.IsGitHubNotification("me@x.com", "[Org/repo] Release v1.2"));
         Assert.False(MailRules.IsGitHubNotification("noreply@github.com", "GitHub Universe early bird pricing"));
     }
 

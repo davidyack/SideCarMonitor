@@ -303,7 +303,7 @@ public sealed partial class MailPage : UserControl
 
     /// <summary>
     /// A tagged line's Actions button: a menu for the message(s) it covers (grouped "From — Subject" when several): Open,
-    /// Unsubscribe (opens the List-Unsubscribe page to confirm, or an email draft for a mailto: one; never sent for you),
+    /// Unsubscribe (opens the List-Unsubscribe page, where some senders unsubscribe at once, or an email draft for a mailto: one; never sent for you),
     /// Summarize the whole thread (when the conversation has more than one message), Back to Inbox, and Make a to-do.
     /// Unsubscribe links and thread sizes are read from Graph on the first tap, then cached.
     /// </summary>
@@ -345,7 +345,7 @@ public sealed partial class MailPage : UserControl
                     menu.Items.Add(new MenuFlyoutItem { Text = $"{i.From} — {i.Subject}", FontSize = Font("FontCaption"), IsEnabled = false });
                 }
                 if (i.WebLink.Length > 0) menu.Items.Add(Item("", "Open", () => Launch(i.WebLink)));
-                if (a is { UnsubscribeUrl.Length: > 0 }) menu.Items.Add(Item("", "Unsubscribe (opens the page to confirm)", () => Launch(a.UnsubscribeUrl)));
+                if (a is { UnsubscribeUrl.Length: > 0 }) menu.Items.Add(Item("", "Opens the unsubscribe page (some unsubscribe immediately)", () => Launch(a.UnsubscribeUrl)));
                 else if (a is { UnsubscribeMailto.Length: > 0 }) menu.Items.Add(Item("", "Unsubscribe by email (opens a draft)", () => Launch(a.UnsubscribeMailto)));
                 if (a is { ThreadCount: > 1 }) menu.Items.Add(Item("", $"Summarize the whole thread ({a.ThreadCount})", () => _ = ShowThreadAsync(digestId, i)));
                 if (i.Outcome != "Inbox" && !i.ReturnedToInbox && !mail.Data.Trial)

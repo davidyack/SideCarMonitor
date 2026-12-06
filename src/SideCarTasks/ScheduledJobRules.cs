@@ -30,9 +30,13 @@ public sealed class ScheduledJob
     public string Deliver { get; set; } = "workstream";
     /// <summary>active, done (a one-time job that ran), cancelled, missed (a one-time job the kiosk was off for).</summary>
     public string Status { get; set; } = "active";
+    /// <summary>The next run, local wall-clock time (for lists and the phone).</summary>
     public DateTime? NextRun { get; set; }
+    /// <summary>The same instant in UTC: what the kiosk compares with the clock, so the repeated hour when daylight saving
+    /// ends is neither skipped nor run twice. Null on jobs saved before it existed (derived from <see cref="NextRun"/>).</summary>
+    public DateTime? NextRunUtc { get; set; }
     public DateTime? LastRun { get; set; }
-    /// <summary>ok, late (ran late, ok), error, missed.</summary>
+    /// <summary>ok, late (ran late, ok), error, missed, cancelled (cancelled while it ran; nothing delivered), running.</summary>
     public string LastStatus { get; set; } = "";
     /// <summary>One line: the result's title, or why it failed.</summary>
     public string LastResult { get; set; } = "";
@@ -68,13 +72,17 @@ public static class ScheduledJobRules
     /// <summary>...each at most this far ahead.</summary>
     public static readonly TimeSpan MonitorMaxAhead = TimeSpan.FromDays(120);
 
-    /// <summary>Why a monitor follow-up can't be booked, or null. Only one-time checks for a monitored symbol.</summary>
+    /// <summary>...and at least this far ahead (a follow-up "now" would just re-run the check that booked it).</summary>
+    public static readonly TimeSpan MonitorMinAhead = TimeSpan.FromHours(1);
+
+    /// <summary>Why a monitor follow-up can't be booked, or null. Only one-time checks for a monitored symbol, 1 hour to 120 days ahead.</summary>
     public static string? CheckMonitorFollowUp(DateTime when, string repeat, bool symbolMonitored, int activeForSymbol, DateTime now)
     {
         if (!symbolMonitored) return "Follow-ups can only be booked for a monitored symbol (pass symbol).";
         if (repeat.Length > 0) return "Monitor follow-ups are one-time checks (no repeat); the daily sweep and weekly review already repeat.";
         if (activeForSymbol >= MaxMonitorPerSymbol) return $"There are already {MaxMonitorPerSymbol} follow-ups waiting for this symbol; cancel one (list_scheduled) or fold this into it.";
         if (when < now.AddMinutes(-1)) return "That time is in the past.";
+        if (when < now + MonitorMinAhead) return "Follow-ups must be at least an hour ahead; anything sooner belongs in this check.";
         if (when > now + MonitorMaxAhead) return "That's more than 120 days ahead; note it in the position file's key dates instead.";
         return null;
     }
@@ -192,6 +200,67 @@ public static class ScheduledJobRules
             if (candidate > after) return candidate;
         }
         return null;
+    }
+
+    /// <summary>
+    /// <see cref="NextAfter"/> on the real clock: the first run strictly after the instant <paramref name="afterUtc"/>, as
+    /// UTC. Hourly runs are every 60 real minutes from the first run, so the hour repeated when daylight saving ends runs
+    /// twice (once per real hour) instead of being skipped; the other repeats keep their wall-clock time, and a time that
+    /// happens twice that night runs at its first occurrence after <paramref name="afterUtc"/>.
+    /// </summary>
+    public static DateTime? NextAfterUtc(DateTime first, string repeat, DateTime afterUtc, TimeZoneInfo? tz = null)
+    {
+        tz ??= TimeZoneInfo.Local;
+        afterUtc = DateTime.SpecifyKind(afterUtc, DateTimeKind.Utc);
+        if (repeat.Length == 0) return null;
+        var firstUtc = ToUtc(first, tz);
+        if (firstUtc > afterUtc) return firstUtc;
+        if (repeat == "hourly") return firstUtc.AddHours(Math.Floor((afterUtc - firstUtc).TotalHours) + 1);
+
+        var afterLocal = DateTime.SpecifyKind(TimeZoneInfo.ConvertTimeFromUtc(afterUtc, tz), DateTimeKind.Unspecified);
+        // At most two tries: a wall-clock time the repeated hour has already passed moves on to the next run.
+        for (var i = 0; i < 2; i++)
+        {
+            if (NextAfter(first, repeat, afterLocal, tz) is not { } local) return null;
+            if (FirstUtcAfter(local, afterUtc, tz) is { } u) return u;
+            afterLocal = local;
+        }
+        return null;
+    }
+
+    /// <summary>A local wall-clock time as UTC (past a spring-forward gap; the earlier instant when it happens twice).</summary>
+    public static DateTime ToUtc(DateTime local, TimeZoneInfo? tz = null)
+    {
+        tz ??= TimeZoneInfo.Local;
+        local = Valid(local, tz);
+        if (tz.IsAmbiguousTime(local))
+            return DateTime.SpecifyKind(local - tz.GetAmbiguousTimeOffsets(local).Max(), DateTimeKind.Utc);
+        return TimeZoneInfo.ConvertTimeToUtc(local, tz);
+    }
+
+    /// <summary>A UTC instant as local wall-clock time (kind Unspecified, as jobs store it).</summary>
+    public static DateTime ToLocal(DateTime utc, TimeZoneInfo? tz = null) =>
+        DateTime.SpecifyKind(TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), tz ?? TimeZoneInfo.Local), DateTimeKind.Unspecified);
+
+    /// <summary>When a job is next due, in UTC (older saved jobs only have the local time).</summary>
+    public static DateTime? DueUtc(ScheduledJob job, TimeZoneInfo? tz = null) =>
+        job.NextRunUtc is { } u ? DateTime.SpecifyKind(u, DateTimeKind.Utc) : job.NextRun is { } n ? ToUtc(n, tz) : null;
+
+    /// <summary>The first instant of a wall-clock time that's after <paramref name="afterUtc"/>, or null.</summary>
+    private static DateTime? FirstUtcAfter(DateTime local, DateTime afterUtc, TimeZoneInfo tz)
+    {
+        local = Valid(local, tz);
+        if (tz.IsAmbiguousTime(local))
+        {
+            foreach (var offset in tz.GetAmbiguousTimeOffsets(local).OrderByDescending(o => o))
+            {
+                var u = DateTime.SpecifyKind(local - offset, DateTimeKind.Utc);
+                if (u > afterUtc) return u;
+            }
+            return null;
+        }
+        var utc = TimeZoneInfo.ConvertTimeToUtc(local, tz);
+        return utc > afterUtc ? utc : null;
     }
 
     /// <summary>A wall-clock time that exists in <paramref name="tz"/> (moved past a spring-forward gap).</summary>

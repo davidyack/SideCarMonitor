@@ -328,7 +328,7 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
 
     /// <summary>
     /// A tagged line gets an Actions button: a menu for the message(s) it covers (grouped "From — Subject" when several):
-    /// Open, Unsubscribe (opens the List-Unsubscribe page to confirm, or an email draft for a mailto: one; never sent for
+    /// Open, Unsubscribe (opens the List-Unsubscribe page, where some senders unsubscribe at once, or an email draft for a mailto: one; never sent for
     /// you), Summarize the whole thread (when the conversation has more than one message), Back to Inbox, and once per
     /// line Make a to-do (POST /api/mail/todo through the outbox). Unsubscribe links and thread sizes come from
     /// GET /api/mail/item/{id}/actions on first click.
@@ -345,20 +345,35 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         ToolTipService.SetToolTip(button, "Actions: open, unsubscribe, summarize the thread, to-do");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "Actions");
         var key = digestId + "|" + string.Join(",", ids);
-        button.Click += async (_, _) =>
+        button.Click += async (_, _) => await Guarded("Actions", async () =>
         {
             button.IsEnabled = false;
-            var actions = await Task.WhenAll(items.Select(async i =>
+            JsonNode?[] actions;
+            try
             {
-                try { return await Client.GetJsonAsync($"/api/mail/item/{Uri.EscapeDataString(Str(i, "id") ?? "")}/actions"); }
-                catch (Exception) { return null; }
-            }));
-            button.IsEnabled = true;
+                actions = await Task.WhenAll(items.Select(async i =>
+                {
+                    try { return await Client.GetJsonAsync($"/api/mail/item/{Uri.EscapeDataString(Str(i, "id") ?? "")}/actions"); }
+                    catch (Exception) { return null; }
+                }));
+            }
+            finally { button.IsEnabled = true; }
             var menu = new MenuFlyout();
             MenuFlyoutItem Item(string glyph, string label, Action onClick, bool enabled = true)
             {
                 var mi = new MenuFlyoutItem { Text = label, Icon = new FontIcon { Glyph = glyph }, IsEnabled = enabled };
-                mi.Click += (_, _) => onClick();
+                mi.Click += (_, _) =>
+                {
+                    try { onClick(); }
+                    catch (Exception ex) { Desk.Say($"{label}: {ex.Message}", error: true); }
+                };
+                return mi;
+            }
+            // Async menu actions: awaited inside the guard, so a failure is shown instead of ending the desk app.
+            MenuFlyoutItem AsyncItem(string glyph, string label, Func<Task> onClick)
+            {
+                var mi = new MenuFlyoutItem { Text = label, Icon = new FontIcon { Glyph = glyph } };
+                mi.Click += async (_, _) => await Guarded(label, onClick);
                 return mi;
             }
             for (var n = 0; n < items.Count; n++)
@@ -372,12 +387,12 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
                 }
                 var link = Str(a, "link") is { Length: > 0 } l ? l : Str(item, "link");
                 if (link is { Length: > 0 }) menu.Items.Add(Item("", "Open", () => Desk.OpenUrl(link)));
-                if (Str(a, "unsubscribeUrl") is { Length: > 0 } unsub) menu.Items.Add(Item("", "Unsubscribe (opens the page to confirm)", () => Desk.OpenUrl(unsub)));
+                if (Str(a, "unsubscribeUrl") is { Length: > 0 } unsub) menu.Items.Add(Item("", "Opens the unsubscribe page (some unsubscribe immediately)", () => Desk.OpenUrl(unsub)));
                 else if (Str(a, "unsubscribeMailto") is { Length: > 0 } mailto) menu.Items.Add(Item("", "Unsubscribe by email (opens a draft)", () => Desk.OpenUrl(mailto)));
                 if (Int(a, "threadCount") is var tc && tc > 1)
-                    menu.Items.Add(Item("", $"Summarize the whole thread ({tc})", () => _ = ThreadAsync(digestId, id, Str(item, "subject") ?? "", link)));
+                    menu.Items.Add(AsyncItem("", $"Summarize the whole thread ({tc})", () => ThreadAsync(digestId, id, Str(item, "subject") ?? "", link)));
                 if (Flag(item, "canReturn"))
-                    menu.Items.Add(Item("", "Back to Inbox", async () =>
+                    menu.Items.Add(AsyncItem("", "Back to Inbox", async () =>
                     {
                         if ((await Desk.Send("/api/mail/item/inbox", new JsonObject { ["id"] = id }, "Back to Inbox", "Moved back to the Inbox.")).Accepted) await LoadAsync();
                     }));
@@ -387,19 +402,39 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
             menu.Items.Add(new MenuFlyoutSeparator());
             menu.Items.Add(_todoAdded.Contains(key)
                 ? Item("", "Added to today's to-dos", () => { }, enabled: false)
-                : Item("", "Make a to-do", async () =>
+                : AsyncItem("", "Make a to-do", async () =>
                 {
                     var body = new JsonObject { ["digest"] = digestId, ["items"] = new JsonArray(ids.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()), ["text"] = text };
                     if ((await Desk.Send("/api/mail/todo", body, "Mail to-do", "Added to today's to-dos.")).Accepted) _todoAdded.Add(key);
                 }));
             menu.ShowAt(button);
-        };
+        });
         Grid.SetColumn(button, 1);
         grid.Children.Add(button);
         return grid;
     }
 
     private readonly HashSet<string> _todoAdded = [];
+
+    /// <summary>
+    /// Runs an event handler's work and shows a failure (pairing reset → UnauthorizedAccessException, network, disk, JSON,
+    /// timeouts) in the status bar instead of letting it escape an async void handler and end the desk app.
+    /// </summary>
+    private async Task Guarded(string what, Func<Task> work)
+    {
+        try { await work(); }
+        catch (Exception ex)
+        {
+            var why = ex switch
+            {
+                UnauthorizedAccessException => "the kiosk refused the pairing (pair the desk again)",
+                TaskCanceledException or TimeoutException => "the kiosk didn't answer in time",
+                HttpRequestException => "the kiosk can't be reached right now",
+                _ => ex.Message,
+            };
+            Desk.Say($"{what}: {why}", error: true);
+        }
+    }
 
     /// <summary>Summarize the whole thread: POST /api/mail/item/{id}/thread, sent once (the kiosk's agent writes it; cached there until a new reply).</summary>
     private async Task ThreadAsync(string digestId, string id, string subject, string? link)
@@ -412,15 +447,20 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         if (link is { Length: > 0 }) actions.Children.Add(Btn("Open", () => Desk.OpenUrl(link), ""));
         var outer = Stack(12, content, actions);
         string? summary = null, title = null;
-        todo.Click += async (_, _) =>
+        todo.Click += async (_, _) => await Guarded("Mail to-do", async () =>
         {
             if (summary is null) return;
             todo.IsEnabled = false;
             var body = new JsonObject { ["digest"] = digestId, ["items"] = new JsonArray(JsonValue.Create(id)), ["text"] = "Thread: " + (title ?? subject), ["details"] = summary };
-            var r = await Desk.Send("/api/mail/todo", body, "Mail to-do", "Added to today's to-dos.");
-            todo.Content = r.Accepted ? (r.Queued ? "Saved" : "Added ✓") : "Make a to-do";
-            todo.IsEnabled = !r.Accepted;
-        };
+            var accepted = false;
+            try
+            {
+                var r = await Desk.Send("/api/mail/todo", body, "Mail to-do", "Added to today's to-dos.");
+                accepted = r.Accepted;
+                todo.Content = r.Accepted ? (r.Queued ? "Saved" : "Added ✓") : "Make a to-do";
+            }
+            finally { todo.IsEnabled = !accepted; }
+        });
         _ = Task.Run(async () =>
         {
             string? error = null; JsonNode? node = null;
@@ -482,31 +522,31 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         var actions = Row();
         if (Str(item, "link") is { Length: > 0 } link) actions.Children.Add(Btn("Open", () => Desk.OpenUrl(link), ""));
         if (Flag(item, "canReturn"))
-            actions.Children.Add(Btn("Back to Inbox", async () =>
+            actions.Children.Add(Btn("Back to Inbox", () => Guarded("Back to Inbox", async () =>
             {
                 if ((await Desk.Send("/api/mail/item/inbox", new JsonObject { ["id"] = id }, "Back to Inbox", "Moved back to the Inbox.")).Accepted)
                     await LoadAsync();
-            }, ""));
+            }), ""));
         if (actions.Children.Count > 0) { actions.Margin = new Thickness(0, 6, 0, 0); panel.Children.Add(actions); }
         return panel;
     }
 
     // ---- Actions ----
 
-    private async Task Act(string path, JsonNode? body, string label, string done)
+    private Task Act(string path, JsonNode? body, string label, string done) => Guarded(label, async () =>
     {
         if ((await Desk.Send(path, body, label, done)).Accepted) await LoadAsync();
-    }
+    });
 
-    private async Task ArchiveAsync(string id, string title)
+    private Task ArchiveAsync(string id, string title) => Guarded("Archive digest", async () =>
     {
         if (!(await Desk.Send($"/api/mail/digest/{id}/archive", new JsonObject { ["archived"] = true }, "Archive digest")).Accepted) return;
-        ShowUndo($"Archived “{title}”.", async () =>
+        ShowUndo($"Archived “{title}”.", () => Guarded("Undo archive", async () =>
         {
             if ((await Desk.Send($"/api/mail/digest/{id}/archive", new JsonObject { ["archived"] = false }, "Undo archive")).Accepted) await LoadAsync();
-        });
+        }));
         await LoadAsync();
-    }
+    });
 
     private void ShowUndo(string text, Func<Task> undo)
     {
