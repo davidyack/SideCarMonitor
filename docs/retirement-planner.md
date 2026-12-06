@@ -230,3 +230,31 @@ stockPctAt85, paths, fatTails, model}, `giving` {annual, useQcd, otherItemized},
 willReviewed, hasTrust, hasPoa, hasHealthcareDirective, lifeInsurance, legacyGoal}, `setupDone`, `updated`,
 `updatedBy`. Stocks portfolios with no entry in `accounts` are linked automatically with the tax type guessed from
 the name (`TaxTypes.Guess`: "Roth Contributory IRA" → roth) or taxable.
+
+## Kiosk behaviour
+
+- Recompute: 2 s after a profile save, when the Stocks total moves 2%+ (at most every 30 minutes), and otherwise
+  once a day; results cached so the page shows at once after a restart.
+- Advisor report: a background read-only `ret-` turn (`AgentHost.BackgroundPrefixes`) given the facts from
+  `RetirementTools.Facts` (no wealth totals); written when the first plan exists, monthly, 10 minutes after a profile
+  change once the plan is recomputed, and on demand. The reply is redacted with `MonitorPrivacy.Redact` against the real
+  totals before it's saved.
+- Workstream cards (`RetirementCards.Due`, unit tested): checked after every recompute and hourly by the advisor's own
+  timer. We chose that over ScheduledJobs entries: scheduled jobs are user-created agent tasks (20 active at most),
+  whereas these checks are deterministic and cost no agent turns. Each card key is sent once (e.g. `roth-2026`), at most
+  6 a month: retirement's own budget, separate from the position monitor's daily turns.
+- Agent tools: `retirement_summary()`, `retirement_scenario(changes)`, `retirement_actions()`.
+
+## Hosting the views in the Stocks Retirement tab
+
+The Stocks pages own the eye, the 5-minute re-hide and (on the phone) FLAG_SECURE; each Retirement view takes the
+reveal state and reports interactions.
+
+- Kiosk (`MainWindow.RetirementPanel`, already initialized by `StartRetirement`): put the control in the tab, set
+  `RetirementPanel.Revealed = _revealed` whenever the eye changes, subscribe `RetirementPanel.Interacted += KeepRevealed`
+  once, and call `RetirementPanel.Show()` when the tab opens. StocksPage needs a way to get it, e.g. a
+  `UIElement? RetirementContent` property MainWindow sets after `StartRetirement()`.
+- Desk (`Pages/RetirementView.cs`): `_ret ??= new RetirementView(Desk); _ret.Interacted += KeepRevealed;` then
+  `host.Content = _ret.Root; _ret.Revealed = _revealed; _ = _ret.RefreshAsync();`, and set `_ret.Revealed` in the reveal
+  setter. It scrolls itself: host it in a fixed-height Grid row, not inside another ScrollViewer.
+- Phone (`ui/RetirementScreen.kt`): `RetirementPanel(vm, revealed = revealed, onInteract = { lastTouch = System.currentTimeMillis() }, modifier = Modifier.fillMaxSize())`.
