@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Home
@@ -84,7 +85,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
-enum class Screen { Home, Cameras, Weather, Activity, Tasks, Week, House, LinkedIn, X, Day, Ideas, Mail, Car, Notes, Settings, WorkStream }
+enum class Screen { Home, Cameras, Weather, Activity, Tasks, Week, House, LinkedIn, X, Day, Ideas, Mail, Car, Notes, Settings, WorkStream, Stocks }
 
 private fun JsonObject?.str(key: String): String? =
     this?.get(key)?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }?.takeIf { it != "null" }
@@ -227,6 +228,21 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
                 else -> if (ws.connected) "All clear" else "Offline"
             }, label = "Workstream")
     }
+    // Stocks: total value and today's change from the kiosk (green up, red down, ▲/▼). Hidden when it's off on the kiosk.
+    val st = summary?.stocks
+    val stocksTile: (@Composable (Modifier) -> Unit)? = if (st == null) null else { m ->
+        val priced = st.priced > 0 && st.value != null
+        val up = (st.dayChange ?: 0.0)
+        Tile(if (!priced || up == 0.0) SideCarColors.Steel else if (up > 0) SideCarColors.Emerald else SideCarColors.Crimson, m,
+            onClick = { onOpen(Screen.Stocks) }, icon = androidx.compose.material.icons.Icons.AutoMirrored.Filled.ShowChart,
+            value = if (priced) app.sidecarmonitor.data.StockFormat.short(st.value) else "--",
+            detail = when {
+                priced -> app.sidecarmonitor.data.StockFormat.change(st.dayChange, st.dayChangePct)
+                st.portfolios == 0 -> "Add a portfolio"
+                !st.connected -> st.problem ?: "No market data"
+                else -> "Waiting"
+            }, label = "Stocks")
+    }
     // Notes are on this device (until the kiosk keeps them): how many, and the last one edited.
     val context = androidx.compose.ui.platform.LocalContext.current
     val notes = remember(state.connected, now.minute) { runCatching { app.sidecarmonitor.data.NoteStore(context).let { it.allNotes() } }.getOrDefault(emptyList()) }
@@ -258,13 +274,13 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
         val config = androidx.compose.ui.platform.LocalConfiguration.current
         val rows: List<List<Pair<Float, @Composable (Modifier) -> Unit>>> = if (config.screenWidthDp > config.screenHeightDp) listOf(
             listOf(1.4f to clockTile, 1f to weatherTile, 1.4f to camerasTile, 1f to houseTile),
-            listOfNotNull(1.4f to todoTile, 1f to activityTile, workStreamTile?.let { 1f to it }, 1f to linkedInTile, 1f to xTile),
+            listOfNotNull(1.4f to todoTile, 1f to activityTile, workStreamTile?.let { 1f to it }, 1f to linkedInTile, stocksTile?.let { 0.8f to it }, 1f to xTile),
             listOfNotNull(mailTile?.let { 1f to it }, ideasTile?.let { 1f to it }, 1f to notesTile, 1f to carTile, 0.7f to settingsTile),
         ) else listOf(
             listOf(1.2f to clockTile, 1f to weatherTile),
             listOf(1.4f to camerasTile, 1f to houseTile),
             listOf(1.4f to todoTile, 1f to activityTile),
-            listOfNotNull(workStreamTile?.let { 1f to it }, 1f to linkedInTile, 1f to xTile, 1f to carTile),
+            listOfNotNull(workStreamTile?.let { 1f to it }, 1f to linkedInTile, stocksTile?.let { 1f to it }, 1f to xTile, 1f to carTile),
             listOfNotNull(mailTile?.let { 1f to it }, ideasTile?.let { 1f to it }, 1f to notesTile, 0.7f to settingsTile),
         )
         Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -299,7 +315,10 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
             linkedInTile(Modifier.weight(1f).height(130.dp))
             settingsTile(Modifier.weight(0.8f).height(130.dp))
         }
-        workStreamTile?.invoke(Modifier.fillMaxWidth().height(110.dp))
+        if (workStreamTile != null || stocksTile != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            workStreamTile?.invoke(Modifier.weight(1f).height(110.dp))
+            stocksTile?.invoke(Modifier.weight(1f).height(110.dp))
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             mailTile?.invoke(Modifier.weight(1f).height(110.dp))
             ideasTile?.invoke(Modifier.weight(1f).height(110.dp))

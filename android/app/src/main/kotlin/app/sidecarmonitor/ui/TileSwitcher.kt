@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
@@ -78,6 +79,7 @@ private val switchTiles = listOf(
     SwitchTile(Screen.Car, "Car", Icons.Filled.DirectionsCar, Color(0xFF1B5E20)),
     SwitchTile(Screen.Week, "To-do", Icons.Filled.Checklist, SideCarColors.Emerald),
     SwitchTile(Screen.LinkedIn, "LinkedIn", Icons.Filled.Groups, Color(0xFF0A66C2)),
+    SwitchTile(Screen.Stocks, "Stocks", Icons.AutoMirrored.Filled.ShowChart, SideCarColors.Emerald),
     SwitchTile(Screen.Mail, "Mail", Icons.Filled.Email, SideCarColors.Cobalt),
     SwitchTile(Screen.Ideas, "Ideas", Icons.Filled.Lightbulb, SideCarColors.Mauve),
     SwitchTile(Screen.WorkStream, "Workstream", Icons.Filled.Inbox, SideCarColors.Crimson),

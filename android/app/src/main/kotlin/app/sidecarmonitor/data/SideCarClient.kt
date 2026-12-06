@@ -222,7 +222,7 @@ data class HouseSummary(val paused: String? = null, val lightsOn: Int = 0, val l
 
 @Serializable
 data class HomeSummary(val x: FeedSummary? = null, val linkedin: FeedSummary? = null, val house: HouseSummary? = null, val weatherNext: String? = null,
-                       val workstream: WorkStreamSummary? = null)
+                       val workstream: WorkStreamSummary? = null, val stocks: StocksSummary? = null)
 
 @Serializable
 data class LiSource(val author: String = "", val headline: String = "", val authorUrl: String = "", val posts: Int = 0, val signal: Int = 0, val ads: Int = 0, val suppressed: Boolean = false)
@@ -536,6 +536,7 @@ class SideCarClient(private val pairing: Pairing) {
         path.startsWith("/api/brief") -> "Brief"
         path.startsWith("/api/activity") -> "Activity"
         path.startsWith("/api/share") -> "Shared item"
+        path.startsWith("/api/stocks") -> "Portfolio change"
         else -> "Change"
     }
 
@@ -711,6 +712,68 @@ class SideCarClient(private val pairing: Pairing) {
             }
         } catch (e: java.io.IOException) { "Kiosk out of reach, try again" }
     }
+
+    // ---- Stocks (market data and your portfolios from the kiosk; the Tradier token stays there) ----
+    /** The landing page: totals, insights and a card per portfolio (through the read cache: offline shows the saved copy). */
+    suspend fun stocks(): StocksInfo = withContext(Dispatchers.IO) {
+        call(Request.Builder().url("$base/api/stocks").build()).use { json.decodeFromString(it.body.string()) }
+    }
+
+    suspend fun stocksPortfolio(id: String): StPortfolio = withContext(Dispatchers.IO) {
+        call(Request.Builder().url("$base/api/stocks/portfolios/${enc(id)}").build()).use { json.decodeFromString(it.body.string()) }
+    }
+
+    /** One symbol's quote, or null when it doesn't quote (or the kiosk is out of reach with nothing saved). */
+    suspend fun stocksQuote(symbol: String): StQuoteInfo? = withContext(Dispatchers.IO) {
+        runCatching { call(Request.Builder().url("$base/api/stocks/quote/${enc(symbol)}").build()).use { json.decodeFromString<StQuoteInfo>(it.body.string()) } }.getOrNull()
+    }
+
+    /** Chart points for range 1d, 1m, 1y or 5y (cached on the kiosk and here). */
+    suspend fun stocksChart(symbol: String, range: String): StChart? = withContext(Dispatchers.IO) {
+        runCatching { call(Request.Builder().url("$base/api/stocks/chart/${enc(symbol)}?range=$range").build()).use { json.decodeFromString<StChart>(it.body.string()) } }.getOrNull()
+    }
+
+    /** Symbol / company search for Add holding (live). */
+    suspend fun stocksLookup(q: String): StLookup = withContext(Dispatchers.IO) {
+        try {
+            val (code, text) = live("GET", "/api/stocks/lookup?q=${enc(q)}")
+            if (code == 404 && !text.contains("error")) StLookup(error = NOT_ON_KIOSK) else json.decodeFromString(text)
+        } catch (e: java.io.IOException) { StLookup(error = "Kiosk out of reach") }
+        catch (e: kotlinx.serialization.SerializationException) { StLookup(error = "The kiosk sent something unexpected") }
+    }
+
+    /** A portfolio change through the outbox (Idempotency-Key; kept and retried when the kiosk is out of reach). */
+    suspend fun stocksWrite(path: String, body: JsonObject, label: String): Outbox.Result = Outbox.send(this, path, body.toString(), label)
+
+    /** Parses a positions CSV on the kiosk for review (live only; nothing is saved). */
+    suspend fun stocksImportCsv(csv: String): StReview = withContext(Dispatchers.IO) {
+        try {
+            analyzeClient.newCall(Request.Builder().url("$base/api/stocks/import/csv")
+                .post(csv.toRequestBody("text/csv; charset=utf-8".toMediaType())).build()).execute().use { r -> review(r.code, r.body.string()) }
+        } catch (e: java.io.IOException) { StReview(error = "Importing needs the kiosk: it's out of reach, try again") }
+    }
+
+    /** Uploads a screenshot (already downscaled by [Attachments.prepare]) and has the kiosk read the holdings (live only). */
+    suspend fun stocksImportImage(file: java.io.File): StReview = withContext(Dispatchers.IO) {
+        val id = try { Attachments.upload(this@SideCarClient, file) }
+            catch (e: java.io.IOException) { return@withContext StReview(error = "Importing needs the kiosk: it's out of reach, try again") }
+            catch (e: IllegalStateException) { return@withContext StReview(error = e.message ?: "The kiosk refused the picture") }
+        try {
+            val body = buildJsonObject { put("attachment", id) }.toString().toRequestBody("application/json".toMediaType())
+            analyzeClient.newCall(Request.Builder().url("$base/api/stocks/import/image").post(body).build()).execute().use { r -> review(r.code, r.body.string()) }
+        } catch (e: java.io.IOException) { StReview(error = "Importing needs the kiosk: it's out of reach, try again") }
+    }
+
+    private fun review(code: Int, text: String): StReview {
+        val r = runCatching { json.decodeFromString<StReview>(text) }.getOrNull()
+        return when {
+            r != null && (r.ok || r.error != null) -> r
+            code == 404 -> StReview(error = NOT_ON_KIOSK)
+            else -> StReview(error = "The kiosk returned HTTP $code")
+        }
+    }
+
+    private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
     // ---- Idea radar ----
     suspend fun ideas(filter: String): IdeasInfo = withContext(Dispatchers.IO) {
