@@ -2101,11 +2101,11 @@ public sealed partial class MainWindow : Window
             _gateway.Forecast = WeatherForPhone;
             _gateway.WeatherNext = () => NextWeatherChange(_wxCloud?.Outlook, DateTime.Now);
             if (_voice is { } voice) _gateway.Synthesize = text => voice.SynthesizeWavAsync(text, CancellationToken.None);
-            _gateway.ClearActivity = () => DispatcherQueue.TryEnqueue(() =>
+            _gateway.ClearActivity = () => // the gateway runs it on the UI thread and answers once it's done
             {
                 foreach (var ev in _events) ev.Cleared = true;
                 SaveEvents(); RebuildShownEvents(); UpdateActivitySummary(); ActivityView.Show();
-            });
+            };
             await _gateway.StartAsync();
         }
         catch (Exception ex)

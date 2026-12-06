@@ -532,6 +532,7 @@ public sealed class Gateway : IAsyncDisposable
     }
 
     /// <summary>Clears the Activity feed (History keeps everything); set by the window.</summary>
+    /// <summary>Marks every activity item cleared. Called on the UI thread.</summary>
     public Action? ClearActivity { get; set; }
 
     /// <summary>Reminders for the phone's notifications; null when not available.</summary>
@@ -817,7 +818,16 @@ public sealed class Gateway : IAsyncDisposable
             }
             catch (Exception ex) { return Results.Json(new { error = ex.Message }, statusCode: 503); }
         });
-        app.MapPost("/api/activity/clear", () => { ClearActivity?.Invoke(); return Results.Ok(new { ok = true }); });
+        // Waits until the clear is applied on the UI thread, so the phone's immediate re-fetch of /api/status sees it.
+        app.MapPost("/api/activity/clear", async () =>
+        {
+            if (ClearActivity is { } clear)
+            {
+                try { await OnUiAsync(() => { clear(); return true; }).WaitAsync(TimeSpan.FromSeconds(5)); }
+                catch (TimeoutException) { return Results.Json(new { error = "The kiosk is busy; try again." }, statusCode: 503); }
+            }
+            return Results.Ok(new { ok = true });
+        });
 
         // Speech-to-text: body is 16 kHz, 16-bit, mono PCM WAV recorded on the phone or watch.
         app.MapPost("/api/listen", async (HttpRequest req, CancellationToken ct) =>
