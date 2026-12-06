@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Home
@@ -83,7 +84,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
-enum class Screen { Home, Cameras, Weather, Activity, Tasks, Week, House, LinkedIn, X, Day, Ideas, Mail, Car, Notes, Settings }
+enum class Screen { Home, Cameras, Weather, Activity, Tasks, Week, House, LinkedIn, X, Day, Ideas, Mail, Car, Notes, Settings, WorkStream }
 
 private fun JsonObject?.str(key: String): String? =
     this?.get(key)?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }?.takeIf { it != "null" }
@@ -215,6 +216,17 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
             icon = androidx.compose.material.icons.Icons.Filled.Lightbulb, value = (ideas?.ideas?.count { it.status == "new" } ?: 0).toString(),
             detail = ideas?.ideas?.firstOrNull()?.title ?: "Reading your feeds", label = "Ideas")
     }
+    // Workstream (CoWorkStream on the kiosk PC): cards waiting, red while a decision or incident waits. Hidden when it's off on the kiosk.
+    val ws = summary?.workstream
+    val workStreamTile: (@Composable (Modifier) -> Unit)? = if (ws == null) null else { m ->
+        Tile(if (ws.alert) SideCarColors.Alert else SideCarColors.Crimson, m, onClick = { onOpen(Screen.WorkStream) },
+            icon = androidx.compose.material.icons.Icons.Filled.Inbox, value = ws.waiting.toString(),
+            detail = when {
+                !ws.connected && ws.waiting == 0 -> ws.problem ?: "Offline"
+                ws.top != null -> (if (ws.connected) "" else "Offline · ") + (if (ws.needsYou > 0) "${ws.needsYou} need you · " else "") + ws.top
+                else -> if (ws.connected) "All clear" else "Offline"
+            }, label = "Workstream")
+    }
     // Notes are on this device (until the kiosk keeps them): how many, and the last one edited.
     val context = androidx.compose.ui.platform.LocalContext.current
     val notes = remember(state.connected, now.minute) { runCatching { app.sidecarmonitor.data.NoteStore(context).let { it.allNotes() } }.getOrDefault(emptyList()) }
@@ -246,13 +258,13 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
         val config = androidx.compose.ui.platform.LocalConfiguration.current
         val rows: List<List<Pair<Float, @Composable (Modifier) -> Unit>>> = if (config.screenWidthDp > config.screenHeightDp) listOf(
             listOf(1.4f to clockTile, 1f to weatherTile, 1.4f to camerasTile, 1f to houseTile),
-            listOf(1.4f to todoTile, 1f to activityTile, 1f to linkedInTile, 1f to xTile),
+            listOfNotNull(1.4f to todoTile, 1f to activityTile, workStreamTile?.let { 1f to it }, 1f to linkedInTile, 1f to xTile),
             listOfNotNull(mailTile?.let { 1f to it }, ideasTile?.let { 1f to it }, 1f to notesTile, 1f to carTile, 0.7f to settingsTile),
         ) else listOf(
             listOf(1.2f to clockTile, 1f to weatherTile),
             listOf(1.4f to camerasTile, 1f to houseTile),
             listOf(1.4f to todoTile, 1f to activityTile),
-            listOf(1f to linkedInTile, 1f to xTile, 1f to carTile),
+            listOfNotNull(workStreamTile?.let { 1f to it }, 1f to linkedInTile, 1f to xTile, 1f to carTile),
             listOfNotNull(mailTile?.let { 1f to it }, ideasTile?.let { 1f to it }, 1f to notesTile, 0.7f to settingsTile),
         )
         Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -287,6 +299,7 @@ fun HomeScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onOpen: (Scr
             linkedInTile(Modifier.weight(1f).height(130.dp))
             settingsTile(Modifier.weight(0.8f).height(130.dp))
         }
+        workStreamTile?.invoke(Modifier.fillMaxWidth().height(110.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             mailTile?.invoke(Modifier.weight(1f).height(110.dp))
             ideasTile?.invoke(Modifier.weight(1f).height(110.dp))

@@ -166,6 +166,7 @@ class MainActivity : ComponentActivity() {
                                 else taskList()
                             Screen.Activity -> ActivityScreen(state, vm::snapshot, vm::eventSnapshot, vm::clearActivity) { screen = Screen.Home }
                             Screen.Notes -> app.sidecarmonitor.ui.NotesScreen { screen = Screen.Home }
+                            Screen.WorkStream -> app.sidecarmonitor.ui.WorkStreamScreen(vm) { screen = Screen.Home }
                             // The rest are single pages: kept to a readable width on a tablet.
                             else -> app.sidecarmonitor.ui.Readable(if (screen == Screen.Cameras || screen == Screen.Mail) 1400.dp else 1000.dp) {
                                 when (screen) {

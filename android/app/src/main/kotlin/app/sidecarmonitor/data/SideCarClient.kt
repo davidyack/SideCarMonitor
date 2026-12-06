@@ -221,7 +221,8 @@ data class FeedSummary(val signal: Int = 0, val newest: String? = null)
 data class HouseSummary(val paused: String? = null, val lightsOn: Int = 0, val lights: Int = 0, val locks: Int = 0, val unlocked: List<String> = emptyList())
 
 @Serializable
-data class HomeSummary(val x: FeedSummary? = null, val linkedin: FeedSummary? = null, val house: HouseSummary? = null, val weatherNext: String? = null)
+data class HomeSummary(val x: FeedSummary? = null, val linkedin: FeedSummary? = null, val house: HouseSummary? = null, val weatherNext: String? = null,
+                       val workstream: WorkStreamSummary? = null)
 
 @Serializable
 data class LiSource(val author: String = "", val headline: String = "", val authorUrl: String = "", val posts: Int = 0, val signal: Int = 0, val ads: Int = 0, val suppressed: Boolean = false)
@@ -681,6 +682,35 @@ class SideCarClient(private val pairing: Pairing) {
     }
 
     suspend fun summary(): HomeSummary = withContext(Dispatchers.IO) { call(Request.Builder().url("$base/api/summary").build()).use { json.decodeFromString(it.body.string()) } }
+
+    // ---- Workstream (CoWorkStream on the kiosk PC) ----
+    /** The waiting cards (through the read cache, so a short outage shows the saved list). */
+    suspend fun workStream(): WorkStreamInfo = withContext(Dispatchers.IO) {
+        call(Request.Builder().url("$base/api/workstream").build()).use { json.decodeFromString(it.body.string()) }
+    }
+
+    /**
+     * A verb on a card, sent live and never queued: a stale approve could act on something that changed meanwhile.
+     * Null when done, else what to show (the card stays).
+     */
+    suspend fun workStreamAction(id: String, action: String, option: String? = null, note: String? = null): String? = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("action", action); put("device", "phone")
+            if (option != null) put("option", option)
+            if (!note.isNullOrBlank()) put("note", note)
+        }.toString().toRequestBody("application/json".toMediaType())
+        try {
+            val (code, text) = live("POST", "/api/workstream/${java.net.URLEncoder.encode(id, "UTF-8")}/action", body)
+            val o = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+            val error = o?.get("error")?.let { runCatching { it.jsonPrimitive.content }.getOrNull() }
+            when {
+                code < 400 && o?.get("ok")?.jsonPrimitive?.content == "true" -> null
+                error != null -> error
+                code == 404 -> NOT_ON_KIOSK
+                else -> "The kiosk returned HTTP $code"
+            }
+        } catch (e: java.io.IOException) { "Kiosk out of reach, try again" }
+    }
 
     // ---- Idea radar ----
     suspend fun ideas(filter: String): IdeasInfo = withContext(Dispatchers.IO) {

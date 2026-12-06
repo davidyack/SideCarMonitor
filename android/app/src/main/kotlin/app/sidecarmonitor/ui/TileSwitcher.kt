@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
@@ -79,6 +80,7 @@ private val switchTiles = listOf(
     SwitchTile(Screen.LinkedIn, "LinkedIn", Icons.Filled.Groups, Color(0xFF0A66C2)),
     SwitchTile(Screen.Mail, "Mail", Icons.Filled.Email, SideCarColors.Cobalt),
     SwitchTile(Screen.Ideas, "Ideas", Icons.Filled.Lightbulb, SideCarColors.Mauve),
+    SwitchTile(Screen.WorkStream, "Workstream", Icons.Filled.Inbox, SideCarColors.Crimson),
     SwitchTile(Screen.Notes, "Notes", Icons.Filled.EditNote, Color(0xFF6A00FF)),
     SwitchTile(Screen.Settings, "Settings", Icons.Filled.Settings, SideCarColors.Steel),
 )
