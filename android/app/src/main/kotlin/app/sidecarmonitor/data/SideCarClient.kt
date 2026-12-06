@@ -458,12 +458,24 @@ class SideCarClient(private val pairing: Pairing) {
         runCatching { live("GET", "/api/$feed/podcast/text") }.getOrNull()?.takeIf { it.first < 400 }?.let { json.decodeFromString<BriefingTextInfo>(it.second) }
     }
 
-    /** Tag from the reading view: a follow-up to-do for that post. Returns what to show. */
-    suspend fun briefingTagPost(feed: String, postId: String): String = withContext(Dispatchers.IO) {
-        val body = buildJsonObject { put("id", postId); put("text", "") }.toString()
-        val (code, text) = live("POST", "/api/$feed/podcast/tag-post", body.toRequestBody("application/json".toMediaType()))
-        if (code >= 400) "Couldn't save the follow-up (HTTP $code)"
-        else runCatching { json.parseToJsonElement(text).jsonObject["reply"]?.jsonPrimitive?.content }.getOrNull() ?: "Saved a follow-up to-do"
+    /**
+     * Tag one post (reading view, "Now discussing", a post's ⋯ menu): a "LinkedIn/X Followup: ..." to-do linked to that
+     * post, with [note] as a note on it. Sent with an Idempotency-Key; out of reach, it waits in the outbox. Returns what to show.
+     */
+    suspend fun briefingTagPost(feed: String, postId: String, note: String = ""): String = withContext(Dispatchers.IO) {
+        val body = buildJsonObject { put("id", postId); put("text", note) }.toString()
+        val key = Outbox.newId()
+        try {
+            client.newCall(Request.Builder().url("$base/api/$feed/podcast/tag-post").header("Idempotency-Key", key)
+                .post(body.toRequestBody("application/json".toMediaType())).build()).execute().use { r ->
+                val text = r.body.string()
+                if (!r.isSuccessful) "Couldn't save the follow-up (HTTP ${r.code})"
+                else runCatching { json.parseToJsonElement(text).jsonObject["reply"]?.jsonPrimitive?.content }.getOrNull() ?: "Saved a follow-up to-do"
+            }
+        } catch (e: java.io.IOException) {
+            Outbox.queuePost("/api/$feed/podcast/tag-post", body, if (feed == "x") "X tag" else "LinkedIn tag", key)
+            "Tag saved; it'll reach the kiosk when it's back in reach"
+        }
     }
 
     fun xPostFrom(e: kotlinx.serialization.json.JsonElement): XPost? = runCatching { json.decodeFromJsonElement<XPost>(e) }.getOrNull()

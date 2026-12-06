@@ -57,9 +57,21 @@ fun XScreen(vm: AppViewModel, onBack: () -> Unit) {
     var analysisFor by remember { mutableStateOf<XPost?>(null) }
     val scope = rememberCoroutineScope()
     var nowIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    // While a briefing is under way the top card gives way to the post it's discussing (with Tag).
+    var briefingActive by remember { mutableStateOf(false) }
+    val dock = remember { DockControl() }
+    var tagging by remember { mutableStateOf<TagTarget?>(null) }
+    var briefingPosts by remember { mutableStateOf<Map<String, XPost>>(emptyMap()) }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     suspend fun reload() { info = runCatching { vm.kiosk?.x() }.getOrNull(); loaded = true }
+    // A discussed post that isn't in the lists any more: look it up in the written briefing once.
+    LaunchedEffect(nowIds) {
+        val known = info?.let { it.signal + it.noise + it.saved }.orEmpty().map { it.id }.toSet() + briefingPosts.keys
+        if (nowIds.any { it !in known }) vm.kiosk?.let { k ->
+            k.briefingText("x")?.posts?.forEach { (id, e) -> k.xPostFrom(e)?.let { briefingPosts = briefingPosts + (id to it) } }
+        }
+    }
     LaunchedEffect(Unit) { while (true) { reload(); delay(if (info?.busy == true || info?.podcast?.status == "preparing") 4_000 else 60_000) } }
 
     // View: the briefing as text, posts one tap away.
@@ -101,7 +113,16 @@ fun XScreen(vm: AppViewModel, onBack: () -> Unit) {
                 return@Column
             }
             LazyColumn(body, state = listState, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (tab != "sources") item {
+                if (briefingActive) {
+                    // The post(s) the briefing is talking about right now, pinned at the top with Tag.
+                    val all = i?.signal.orEmpty() + i?.noise.orEmpty() + i?.saved.orEmpty()
+                    val now = nowIds.mapNotNull { id -> all.firstOrNull { it.id == id } ?: briefingPosts[id] }
+                    if (now.isEmpty()) item(key = "now-none") { NowDiscussingPlaceholder() }
+                    items(now, key = { "now-" + it.id }) { p ->
+                        XNowCard(vm, p, onTag = { tagging = TagTarget(p.id, p.author, p.text) }, onAnalyze = { analysisFor = p }) { scope.launch { reload() } }
+                    }
+                }
+                if (tab != "sources" && !briefingActive) item {
                     FeedHero(
                         problem = when {
                             i == null -> if (loaded) "Can't reach the kiosk" else null
@@ -119,12 +140,10 @@ fun XScreen(vm: AppViewModel, onBack: () -> Unit) {
                     items(i?.noisy.orEmpty(), key = { it.id }) { a -> NoisyRow(vm, a) { scope.launch { reload() } } }
                     if (i?.noisy.isNullOrEmpty()) item { Text("No noisy accounts yet.", color = Fluent.Text2) }
                 } else {
-                    // While a briefing plays: the post(s) it's talking about right now, pinned at the top.
-                    val all = i?.signal.orEmpty() + i?.noise.orEmpty() + i?.saved.orEmpty()
-                    val now = nowIds.mapNotNull { id -> all.firstOrNull { it.id == id } }
-                    items(now, key = { "now-" + it.id }) { p -> XCard(vm, p, nowDiscussing = true, onAnalyze = { analysisFor = p }) { scope.launch { reload() } } }
                     val posts = when (tab) { "noise" -> i?.noise; "saved" -> i?.saved; else -> i?.signal }.orEmpty()
-                    items(posts, key = { it.id }) { p -> XCard(vm, p, nowDiscussing = false, onAnalyze = { analysisFor = p }) { scope.launch { reload() } } }
+                    items(posts, key = { it.id }) { p ->
+                        XCard(vm, p, nowDiscussing = false, onAnalyze = { analysisFor = p }, onTag = { tagging = TagTarget(p.id, p.author, p.text) }) { scope.launch { reload() } }
+                    }
                     if (posts.isEmpty() && i != null) item { Text(if (tab == "saved") "Nothing saved yet." else "Nothing here. Press Update to pull new posts.", color = Fluent.Text2) }
                     if (tab == "signal" && i != null) item { FeedHealth(i.health, i.noisy.size) { tab = "sources" } }
                 }
@@ -139,9 +158,27 @@ fun XScreen(vm: AppViewModel, onBack: () -> Unit) {
                 onView = { reading = true },
                 modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 820.dp).padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
                 onNow = { ids -> if (ids != nowIds) { nowIds = ids; if (ids.isNotEmpty()) scope.launch { listState.animateScrollToItem(0) } } },
+                onActive = { on -> if (on != briefingActive) { briefingActive = on; scope.launch { listState.animateScrollToItem(0) } } },
+                control = dock,
                 onChanged = { scope.launch { reload() } },
             )
         }
+    }
+    tagging?.let { t -> PostTagDialog(vm, "x", t, dock) { tagging = null } }
+}
+
+/** The post the briefing is on: Tag (follow-up to-do), Open post, Save, Replies analysis. */
+@Composable
+private fun XNowCard(vm: AppViewModel, p: XPost, onTag: () -> Unit, onAnalyze: () -> Unit, onChanged: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var status by remember(p.id) { mutableStateOf("") }
+    NowDiscussingCard(p.author, listOf("@${p.username}".takeIf { p.username.isNotBlank() }, "${p.likes} likes · ${p.replies} replies").filterNotNull().joinToString(" · "), p.text,
+        extra = { if (status.isNotBlank()) Text(status, color = Fluent.Text2, fontSize = 13.sp) }) {
+        PrimaryButton("Tag · follow-up to-do", onClick = onTag)
+        if (p.link.isNotBlank()) SecondaryButton("Open post") { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(p.link))) } }
+        if (!p.saved) SecondaryButton("Save") { scope.launch { status = vm.kiosk?.xSave(p.id)?.let { "Couldn't save: $it" } ?: "Saved"; onChanged() } }
+        SecondaryButton(if (p.analysis.isNotBlank()) "Replies analysis" else "Analyze replies (${p.replies})", onClick = onAnalyze)
     }
 }
 
@@ -154,7 +191,7 @@ private fun firstSentence(text: String): String {
 
 /** A post: what was said first, who and engagement quietly under it, actions behind ⋯ (Unfollow asks first). */
 @Composable
-private fun XCard(vm: AppViewModel, p: XPost, nowDiscussing: Boolean, onAnalyze: () -> Unit, onChanged: () -> Unit) {
+private fun XCard(vm: AppViewModel, p: XPost, nowDiscussing: Boolean, onAnalyze: () -> Unit, onTag: (() -> Unit)? = null, onChanged: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
@@ -188,6 +225,7 @@ private fun XCard(vm: AppViewModel, p: XPost, nowDiscussing: Boolean, onAnalyze:
                     FIconButton(Icons.Filled.MoreHoriz, "Actions", tint = Color(0xFFD6D6D6)) { menu = true }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         @Composable fun Item(text: String, action: () -> Unit) = DropdownMenuItem(text = { Text(text, fontSize = 16.sp) }, onClick = { menu = false; action() })
+                        onTag?.let { Item("Tag · follow-up to-do", it) }
                         Item(if (p.signal) "Not useful" else "Useful · move to Signal") { scope.launch { vm.kiosk?.xLabel(p.id, !p.signal); onChanged() } }
                         Item(if (p.analysis.isNotBlank()) "Read the replies analysis" else "Analyze the replies (${p.replies})", onAnalyze)
                         Item("Ask Grok") {
