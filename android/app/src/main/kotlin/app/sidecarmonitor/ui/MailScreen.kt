@@ -131,7 +131,7 @@ fun MailScreen(vm: AppViewModel, onBack: () -> Unit) {
                     when {
                         i == null -> "Loading…"
                         !i.available -> "Mail isn't set up on the kiosk."
-                        else -> (if (i.trial) "TRIAL: nothing is moved yet · " else "") + (if (i.busy) i.progress.ifEmpty { "Sorting new mail…" } else i.lastResult) + " · hourly · " + i.catchUp
+                        else -> (if (i.trial) "TRIAL: nothing is moved yet · " else "") + (if (i.busy) i.progress.ifEmpty { "Triaging new mail…" } else i.lastResult) + " · hourly · " + i.catchUp
                     }, fontSize = 13.sp, color = SideCarColors.Muted)
                 Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (i?.catchingUp == true) Chip("Stop", SideCarColors.Alert) { scope.launch { vm.kiosk?.mailStop(); note = "Stopping the catch-up\u2026" } }
@@ -142,7 +142,7 @@ fun MailScreen(vm: AppViewModel, onBack: () -> Unit) {
                         archived.addAll(ids); undoAll = ids; undoId = null; note = "Archived ${ids.size} digests."
                         scope.launch { vm.kiosk?.mailArchiveAll() }
                     }
-                    Chip(if (i?.busy == true) i.progress.ifEmpty { "Sorting…" } else "Run now", SideCarColors.PanelBorder) {
+                    Chip(if (i?.busy == true) i.progress.ifEmpty { "Triaging…" } else "Run now", SideCarColors.PanelBorder) {
                         scope.launch { vm.kiosk?.mailRun(); note = "Checking for new mail…"; delay(3_000); reload() }
                     }
                     if ((i?.smallDigests ?: 0) > 1 && i?.busy != true) Chip("Combine (${i?.smallDigests})", SideCarColors.PanelBorder) {
@@ -177,7 +177,7 @@ fun MailScreen(vm: AppViewModel, onBack: () -> Unit) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(8.dp)).clickable { toggle(d.id, isOpen) },
                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(if (isOpen) "\u25BE" else "\u25B8", fontSize = 20.sp, color = SideCarColors.Muted)
-                        Text((if (d.title.isNotEmpty()) "${d.title} · " else "") + "${time(d.at, "EEE h:mm a")} · ${d.sorted} sorted",
+                        Text((if (d.title.isNotEmpty()) "${d.title} · " else "") + "${time(d.at, "EEE h:mm a")} · ${d.sorted} triaged",
                             fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

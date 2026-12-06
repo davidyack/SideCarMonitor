@@ -318,7 +318,7 @@ public static class IdeaCards
     }
 
     /// <summary>Light markdown for answers: paragraphs, # headings, - and 1. lists, **bold**, `code`, [links](https://...) and bare links.</summary>
-    private static StackPanel Markdown(string text, double size)
+    internal static StackPanel Markdown(string text, double size)
     {
         var panel = new StackPanel { Spacing = 6 };
         foreach (var raw in text.Replace("\r", "").Split('\n'))

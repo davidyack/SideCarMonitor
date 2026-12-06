@@ -95,7 +95,7 @@ public sealed partial class MailPage : UserControl
         }
         var d = _mail.Data;
         _subtitle.Text = (d.Trial ? "TRIAL: nothing is moved yet · " : "") +
-                         (_mail.Busy ? (_mail.Progress.Length > 0 ? _mail.Progress : "Sorting new mail\u2026") : d.LastRun is { } at ? $"Checked {at:h:mm tt} · {d.LastResult}" : "Not run yet") +
+                         (_mail.Busy ? (_mail.Progress.Length > 0 ? _mail.Progress : "Triaging new mail\u2026") : d.LastRun is { } at ? $"Checked {at:h:mm tt} · {d.LastResult}" : "Not run yet") +
                          " · CTC, hourly · digests of about 50 · " + _mail.CatchUpStatus;
         if (_note.Length > 0)
         {
@@ -103,12 +103,10 @@ public sealed partial class MailPage : UserControl
             row.Children.Add(Caption(_note, "AccentText"));
             if (_undoId is { } undo)
                 row.Children.Add(Btn("\uE7A7", "Undo", "PanelBorder", () => { _mail.Archive(undo, false); _undoId = null; _note = ""; Render(); }));
-            else if (_undoAll is { } all)
-                row.Children.Add(Btn("\uE7A7", "Undo", "PanelBorder", () => { _mail.Unarchive(all); _undoAll = null; _note = ""; Render(); }));
             _list.Children.Add(row);
         }
         var digests = _mail.OpenDigests();
-        if (digests.Count == 0) _list.Children.Add(Caption("All caught up: no digests waiting. A new one is made after each hourly run that sorts mail.", "MutedText"));
+        if (digests.Count == 0) _list.Children.Add(Caption("All caught up: no digests waiting. A new one is made after each hourly run that triages mail.", "MutedText"));
         // Tap a digest's header to fold or open it, remembered per digest on this PC (mail-view.json). Without a choice the
         // newest is open and the rest are folded to their header line.
         PruneView(digests.Select(g => g.Id));
@@ -117,14 +115,21 @@ public sealed partial class MailPage : UserControl
         if (keepScroll) _scroll.ChangeView(null, offset, null, disableAnimation: true);
     }
 
-    private List<string>? _undoAll;
-
     // ---- Folded / open digests, remembered on this PC ----
 
     private static readonly string ViewStatePath = System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarMonitor", "mail-view.json");
     private readonly HashSet<string> _folded = LoadView("folded");
     private readonly HashSet<string> _expanded = LoadView("expanded");
+    /// <summary>Sections that are folded by default (GitHub PRs) but opened here: "digestId|GitHub PRs".</summary>
+    private readonly HashSet<string> _openSections = LoadView("sections");
+
+    private void ToggleSection(string key)
+    {
+        if (!_openSections.Remove(key)) _openSections.Add(key);
+        SaveView();
+        Render();
+    }
 
     private bool IsOpen(string id, string? newest) => _expanded.Contains(id) || (!_folded.Contains(id) && id == newest);
 
@@ -140,7 +145,8 @@ public sealed partial class MailPage : UserControl
     private void PruneView(IEnumerable<string> ids)
     {
         var live = ids.ToHashSet();
-        if (_folded.RemoveWhere(i => !live.Contains(i)) + _expanded.RemoveWhere(i => !live.Contains(i)) > 0) SaveView();
+        if (_folded.RemoveWhere(i => !live.Contains(i)) + _expanded.RemoveWhere(i => !live.Contains(i))
+            + _openSections.RemoveWhere(k => !live.Contains(k.Split('|')[0])) > 0) SaveView();
     }
 
     private static HashSet<string> LoadView(string key)
@@ -160,7 +166,7 @@ public sealed partial class MailPage : UserControl
         try
         {
             System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(ViewStatePath)!);
-            System.IO.File.WriteAllText(ViewStatePath, System.Text.Json.JsonSerializer.Serialize(new { folded = _folded, expanded = _expanded }));
+            System.IO.File.WriteAllText(ViewStatePath, System.Text.Json.JsonSerializer.Serialize(new { folded = _folded, expanded = _expanded, sections = _openSections }));
         }
         catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[mail] couldn't save the view: {ex.Message}"); }
     }
@@ -181,7 +187,7 @@ public sealed partial class MailPage : UserControl
         var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         titles.Children.Add(new TextBlock
         {
-            Text = (g.Title.Length > 0 ? g.Title + "  ·  " : "") + $"{g.At.LocalDateTime:ddd h:mm tt}  ·  {g.Sorted} sorted",
+            Text = (g.Title.Length > 0 ? g.Title + "  ·  " : "") + $"{g.At.LocalDateTime:ddd h:mm tt}  ·  {g.Sorted} triaged",
             FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
         });
         if (!open) titles.Children.Add(Caption(_mail!.FolderCounts(g), "MutedText"));
@@ -203,13 +209,7 @@ public sealed partial class MailPage : UserControl
             buttons.Children.Add(_timeText = Caption($"{(int)pos.TotalMinutes}:{pos.Seconds:00} / {(int)len.TotalMinutes}:{len.Seconds:00}", "MutedText"));
         }
         else if (_mail!.AudioReady(g)) buttons.Children.Add(Btn("\uE768", "Play", "TileCobalt", () => Play(g)));
-        buttons.Children.Add(Btn("\uE7B8", "Archive", "TileEmerald", () =>
-        {
-            if (_playingId == g.Id) StopPlayer();
-            _mail!.Archive(g.Id);
-            _undoAll = null; _undoId = g.Id; _note = $"Archived the {g.At.LocalDateTime:h:mm tt} digest.";
-            Render();
-        }));
+        buttons.Children.Add(Btn("\uE7B8", "Archive", "TileEmerald", () => ArchiveDigest(g)));
         Grid.SetColumn(buttons, 1);
         top.Children.Add(buttons);
 
@@ -217,12 +217,13 @@ public sealed partial class MailPage : UserControl
         // the desk window, balanced by length. Kept-for-you parts (older digests) are skipped: that mail is still in the Inbox.
         var cards = new List<(Border Card, int Weight)>();
         var heading = "Kept for you";
+        var lineCount = 0;
         foreach (var block in (open ? g.Text : "").Split("\n\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             var lines = block.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
-            var m = System.Text.RegularExpressions.Regex.Match(lines[0], @"^(Kept for you|Dev|Lists|Newsletters|Updates|Invites|Orders(?: & Receipts| and receipts)?|Notifications|Sales|Suspicious)\s*[.:]\s*", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            var nl = System.Text.RegularExpressions.Regex.Match(lines[0], @"^Newsletter:\s*(.+?)\.?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            if (nl.Success) { heading = "Newsletter \u00b7 " + nl.Groups[1].Value; lines[0] = ""; m = nl; } // each newsletter its own card
+            var m = System.Text.RegularExpressions.Regex.Match(lines[0], @"^(Kept for you|Dev|GitHub PRs|GitHub|Lists|Newsletters|Updates|Invites|Orders(?: & Receipts| and receipts)?|Notifications|Sales|Suspicious)\s*[.:]\s*", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            var nl = System.Text.RegularExpressions.Regex.Match(lines[0], @"^(Newsletter|List):\s*(.+?)\.?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (nl.Success) { heading = (nl.Groups[1].Value.Equals("List", StringComparison.OrdinalIgnoreCase) ? "List" : "Newsletter") + " \u00b7 " + nl.Groups[2].Value; lines[0] = ""; m = nl; } // each newsletter and each list its own card
             else if (m.Success) { heading = m.Groups[1].Value; lines[0] = lines[0][m.Length..]; }
             if (heading.Equals("Kept for you", StringComparison.OrdinalIgnoreCase)) continue;
             var points = new List<(string Text, List<MailTriage.Item> Items)>();
@@ -233,7 +234,9 @@ public sealed partial class MailPage : UserControl
                     .Where(s => s.Trim().Length > 0).Select(s => (s.Trim(), new List<MailTriage.Item>()))); // older digests: untagged sentences
             }
             if (points.Count == 0) continue;
-            cards.Add((SectionCard(g.Id, heading, !m.Success, points), block.Length + 200));
+            lineCount += points.Count;
+            var folded = heading.Equals(SideCarTasks.MailRules.GitHubPrs, StringComparison.OrdinalIgnoreCase) && !_openSections.Contains($"{g.Id}|{SideCarTasks.MailRules.GitHubPrs}");
+            cards.Add((SectionCard(g.Id, heading, !m.Success, points, folded), folded ? 200 : block.Length + 200));
         }
         if (InWindow && cards.Count > 1)
         {
@@ -248,41 +251,34 @@ public sealed partial class MailPage : UserControl
             body.Children.Add(grid);
         }
         else foreach (var (card, _) in cards) body.Children.Add(card);
+        // A long set gets a second Archive at the bottom, so there's no scrolling back up to the header.
+        if (open && lineCount > 8)
+        {
+            var bottom = Btn("", "Archive", "TileEmerald", () => ArchiveDigest(g));
+            bottom.HorizontalAlignment = HorizontalAlignment.Right;
+            body.Children.Add(bottom);
+        }
 
         return new Border { Background = Res<Brush>("PanelBackground"), Padding = Pad("PanelPadding"), CornerRadius = Res<CornerRadius>("SmallCorner"), Child = body };
     }
 
     private static readonly Dictionary<string, string> SectionBrush = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Kept for you"] = "TileAmber", ["Dev"] = "TileCobalt", ["Lists"] = "TileTeal", ["Newsletters"] = "TileMauve", ["Updates"] = "TileSteel",
-        ["Invites"] = "TileEmerald", ["Notifications"] = "TileSky", ["Sales"] = "TileCrimson", ["Suspicious"] = "AlertBrush",
+        ["Kept for you"] = "TileAmber", ["Dev"] = "TileCobalt", ["GitHub PRs"] = "TileSteel", ["GitHub"] = "TileSteel", ["Lists"] = "TileTeal",
+        ["Newsletters"] = "TileMauve", ["Updates"] = "TileSteel", ["Invites"] = "TileEmerald", ["Notifications"] = "TileSky", ["Sales"] = "TileCrimson",
+        ["Suspicious"] = "AlertBrush",
     };
 
-    /// <summary>Lines already made into to-dos (digest + message ids), so the button stays "Added" across redraws.</summary>
-    private readonly HashSet<string> _todoAdded = [];
-
-    /// <summary>A line's To-do button: makes a to-do for today from the line and its messages.</summary>
-    private Button TodoButton(string digestId, string text, List<MailTriage.Item> items)
+    private void ArchiveDigest(MailTriage.Digest g)
     {
-        var key = digestId + "|" + string.Join(",", items.Select(i => i.Id));
-        var done = _todoAdded.Contains(key);
-        var b = SmallBtn(done ? "\uE73E" : "\uE8FD", done ? "Added" : "To-do");
-        b.IsEnabled = !done;
-        ToolTipService.SetToolTip(b, done ? "Added to today's to-dos" : "Make a to-do for today from this line");
-        b.Tapped += (_, e) => e.Handled = true; // don't also open the mail
-        b.Click += (_, _) =>
-        {
-            try
-            {
-                _mail!.AddTodo(digestId, items.Select(i => i.Id), text);
-                _todoAdded.Add(key);
-                b.Content = SmallContent("\uE73E", "Added to today's to-dos");
-                b.IsEnabled = false;
-            }
-            catch (Exception ex) { ToolTipService.SetToolTip(b, "Couldn't add it: " + ex.Message); b.Content = SmallContent("\uE783", "Couldn't add"); }
-        };
-        return b;
+        if (_playingId == g.Id) StopPlayer();
+        _mail!.Archive(g.Id);
+        _undoId = g.Id; _note = $"Archived the {g.At.LocalDateTime:h:mm tt} digest.";
+        Render();
     }
+
+    /// <summary>Lines already made into to-dos (digest + message ids), so the menu says "Added" across redraws.</summary>
+    private readonly HashSet<string> _todoAdded = [];
 
     private StackPanel SmallContent(string glyph, string text)
     {
@@ -305,60 +301,215 @@ public sealed partial class MailPage : UserControl
         return b;
     }
 
-    private Border SectionCard(string digestId, string heading, bool continued, List<(string Text, List<MailTriage.Item> Items)> points)
+    /// <summary>
+    /// A tagged line's Actions button: a menu for the message(s) it covers (grouped "From — Subject" when several): Open,
+    /// Unsubscribe (opens the List-Unsubscribe page to confirm, or an email draft for a mailto: one; never sent for you),
+    /// Summarize the whole thread (when the conversation has more than one message), Back to Inbox, and Make a to-do.
+    /// Unsubscribe links and thread sizes are read from Graph on the first tap, then cached.
+    /// </summary>
+    private Button ActionsButton(string digestId, string text, List<MailTriage.Item> items)
+    {
+        var b = SmallBtn("", "Actions");
+        ToolTipService.SetToolTip(b, "Open, unsubscribe, summarize the thread, to-do");
+        b.Click += async (_, _) =>
+        {
+            var mail = _mail;
+            if (mail is null) return;
+            b.IsEnabled = false;
+            b.Content = SmallContent("", "…");
+            async Task<MailTriage.ItemActions?> Get(string id)
+            {
+                try { return await Task.Run(() => mail.ItemActionsAsync(id)).WaitAsync(TimeSpan.FromSeconds(10)); }
+                catch (Exception) { return null; }
+            }
+            var results = await Task.WhenAll(items.Select(i => Get(i.Id)));
+            b.IsEnabled = true;
+            b.Content = SmallContent("", "Actions");
+
+            var size = Font("FontBody");
+            var itemHeight = Res<double>("TouchTarget") * 0.8 * _k;
+            MenuFlyoutItem Item(string glyph, string label, Action onClick, bool enabled = true)
+            {
+                var mi = new MenuFlyoutItem { Text = label, Icon = new FontIcon { Glyph = glyph }, FontSize = size, MinHeight = itemHeight, IsEnabled = enabled };
+                mi.Click += (_, _) => onClick();
+                return mi;
+            }
+            static void Launch(string url) { if (Uri.TryCreate(url, UriKind.Absolute, out var u)) _ = Windows.System.Launcher.LaunchUriAsync(u); }
+            var menu = new MenuFlyout();
+            for (var n = 0; n < items.Count; n++)
+            {
+                var i = items[n]; var a = results[n];
+                if (items.Count > 1)
+                {
+                    if (n > 0) menu.Items.Add(new MenuFlyoutSeparator());
+                    menu.Items.Add(new MenuFlyoutItem { Text = $"{i.From} — {i.Subject}", FontSize = Font("FontCaption"), IsEnabled = false });
+                }
+                if (i.WebLink.Length > 0) menu.Items.Add(Item("", "Open", () => Launch(i.WebLink)));
+                if (a is { UnsubscribeUrl.Length: > 0 }) menu.Items.Add(Item("", "Unsubscribe (opens the page to confirm)", () => Launch(a.UnsubscribeUrl)));
+                else if (a is { UnsubscribeMailto.Length: > 0 }) menu.Items.Add(Item("", "Unsubscribe by email (opens a draft)", () => Launch(a.UnsubscribeMailto)));
+                if (a is { ThreadCount: > 1 }) menu.Items.Add(Item("", $"Summarize the whole thread ({a.ThreadCount})", () => _ = ShowThreadAsync(digestId, i)));
+                if (i.Outcome != "Inbox" && !i.ReturnedToInbox && !mail.Data.Trial)
+                    menu.Items.Add(Item("", "Back to Inbox", () => ReturnToInbox(i.Id)));
+                if (a?.Error is { } err) menu.Items.Add(new MenuFlyoutItem { Text = err, FontSize = Font("FontCaption"), IsEnabled = false });
+            }
+            if (mail.Tasks is not null)
+            {
+                var key = digestId + "|" + string.Join(",", items.Select(i => i.Id));
+                menu.Items.Add(new MenuFlyoutSeparator());
+                menu.Items.Add(_todoAdded.Contains(key)
+                    ? Item("", "Added to today's to-dos", () => { }, enabled: false)
+                    : Item("", "Make a to-do", () =>
+                    {
+                        try { mail.AddTodo(digestId, items.Select(i => i.Id), text); _todoAdded.Add(key); _note = "Added to today's to-dos."; }
+                        catch (Exception ex) { _note = "Couldn't add the to-do: " + ex.Message; }
+                        _undoId = null; Render();
+                    }));
+            }
+            menu.ShowAt(b);
+        };
+        return b;
+    }
+
+    private void ReturnToInbox(string id)
+    {
+        var mail = _mail;
+        if (mail is null) return;
+        _note = "Moving it back to the Inbox…"; _undoId = null; Render();
+        _ = Task.Run(async () =>
+        {
+            var error = await mail.ReturnToInboxAsync(id);
+            DispatcherQueue.TryEnqueue(() => { _note = error is null ? "Moved back to the Inbox." : "Couldn't move it back: " + error; Render(); });
+        });
+    }
+
+    /// <summary>Summarize the whole thread: a touch-sized dialog that fills in when the summary is written (cached on the kiosk until a new reply).</summary>
+    private async Task ShowThreadAsync(string digestId, MailTriage.Item item)
+    {
+        var mail = _mail;
+        if (mail is null || XamlRoot is null) return;
+        var size = Font("FontBody");
+        var content = new StackPanel { Spacing = 10 * _k };
+        content.Children.Add(new TextBlock { Text = "Reading the thread and writing the summary… (up to a few minutes the first time)", FontSize = size, TextWrapping = TextWrapping.Wrap, Foreground = Res<Brush>("MutedText") });
+        var touch = Res<double>("TouchTarget") * _k;
+        var dialog = new ContentDialog
+        {
+            Title = new TextBlock { Text = "Thread · " + item.Subject, FontSize = Font("FontTitle") * 0.8, TextWrapping = TextWrapping.Wrap },
+            Content = new ScrollViewer { Content = content, MaxHeight = XamlRoot.Size.Height * 0.6 },
+            PrimaryButtonText = "Make a to-do", SecondaryButtonText = "Open", CloseButtonText = "Close",
+            IsPrimaryButtonEnabled = false, IsSecondaryButtonEnabled = item.WebLink.Length > 0, DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot, FontSize = size,
+        };
+        dialog.Resources["ContentDialogMaxWidth"] = touch * 18;
+        dialog.Resources["ContentDialogMaxHeight"] = XamlRoot.Size.Height;
+        MailTriage.ThreadResult? result = null;
+        dialog.PrimaryButtonClick += (s, e) =>
+        {
+            e.Cancel = true;
+            if (result is null) return;
+            try
+            {
+                mail.AddTodo(digestId, [item.Id], "Thread: " + result.Subject, result.Summary);
+                dialog.PrimaryButtonText = "Added to today's to-dos"; dialog.IsPrimaryButtonEnabled = false;
+            }
+            catch (Exception ex) { dialog.PrimaryButtonText = "Couldn't add: " + ex.Message; }
+        };
+        dialog.SecondaryButtonClick += (s, e) =>
+        {
+            e.Cancel = true;
+            if (Uri.TryCreate(item.WebLink, UriKind.Absolute, out var u)) _ = Windows.System.Launcher.LaunchUriAsync(u);
+        };
+        var work = Task.Run(() => mail.ThreadSummaryAsync(item.Id));
+        _ = work.ContinueWith(t => DispatcherQueue.TryEnqueue(() =>
+        {
+            content.Children.Clear();
+            if (t.IsCompletedSuccessfully)
+            {
+                result = t.Result;
+                content.Children.Add(new TextBlock { Text = $"{result.Count} messages", FontSize = Font("FontCaption"), Foreground = Res<Brush>("MutedText") });
+                content.Children.Add(IdeaCards.Markdown(result.Summary, size));
+                dialog.IsPrimaryButtonEnabled = true;
+            }
+            else content.Children.Add(new TextBlock
+            {
+                Text = "Couldn't summarize the thread: " + (t.Exception?.GetBaseException().Message ?? "unknown error"),
+                FontSize = size, TextWrapping = TextWrapping.Wrap, Foreground = Res<Brush>("AlertBrush"),
+            });
+        }), TaskScheduler.Default);
+        try { await dialog.ShowAsync(); }
+        catch (Exception) { /* another dialog is open */ }
+    }
+
+    private Border SectionCard(string digestId, string heading, bool continued, List<(string Text, List<MailTriage.Item> Items)> points, bool folded = false)
     {
         var brush = Res<Brush>(SectionBrush.GetValueOrDefault(heading, heading.StartsWith("Orders", StringComparison.OrdinalIgnoreCase) ? "TileEmerald"
-            : heading.StartsWith("Newsletter", StringComparison.OrdinalIgnoreCase) ? "TileMauve" : "TileSteel"));
+            : heading.StartsWith("Newsletter", StringComparison.OrdinalIgnoreCase) ? "TileMauve"
+            : heading.StartsWith("List", StringComparison.OrdinalIgnoreCase) ? "TileTeal" : "TileSteel"));
         var size = Font("FontCaption");
         var stack = new StackPanel { Spacing = size * 0.5 }; // with 1.5 line height: items sit 1.5 lines apart
-        if (!continued)
-            stack.Children.Add(new TextBlock { Text = heading.ToUpperInvariant(), FontSize = size, FontWeight = FontWeights.Bold, Foreground = brush, CharacterSpacing = 60 });
+        var stars = points.Count(p => p.Text.TrimStart().StartsWith(SideCarTasks.MailRules.Star, StringComparison.Ordinal));
+        if (heading.Equals(SideCarTasks.MailRules.GitHubPrs, StringComparison.OrdinalIgnoreCase))
+        {
+            // GitHub PRs: folded to its heading by default (tap to open), remembered per digest on this PC.
+            var count = points.SelectMany(p => p.Items).Select(i => i.Id).Distinct().Count();
+            var head = new Grid { ColumnSpacing = 10 * _k, MinHeight = Res<double>("TouchTarget") * 0.8 * _k, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            head.Children.Add(new FontIcon { Glyph = folded ? "" : "", FontSize = size, Foreground = brush, VerticalAlignment = VerticalAlignment.Center });
+            var label = new TextBlock
+            {
+                Text = "GITHUB PRS" + $"  ·  {(count > 0 ? count : points.Count)} {(count == 1 ? "message" : "messages")}" + (folded ? "  ·  tap to show" : ""),
+                FontSize = size, FontWeight = FontWeights.Bold, Foreground = brush, CharacterSpacing = 60, VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(label, 1);
+            head.Children.Add(label);
+            head.Tapped += (_, _) => ToggleSection($"{digestId}|{SideCarTasks.MailRules.GitHubPrs}");
+            AutomationProperties.SetName(head, folded ? "Show GitHub PRs" : "Fold GitHub PRs");
+            stack.Children.Add(head);
+            if (folded) return SectionBorder(brush, stack);
+        }
+        else if (!continued)
+            stack.Children.Add(new TextBlock
+            {
+                Text = heading.ToUpperInvariant() + (stars > 0 ? $"  ·  {stars} highlighted" : ""),
+                FontSize = size, FontWeight = FontWeights.Bold, Foreground = brush, CharacterSpacing = 60, TextWrapping = TextWrapping.Wrap,
+            });
         foreach (var (text, items) in points)
         {
-            var row = new Grid { ColumnSpacing = 10 * _k, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), Padding = new Thickness(4 * _k, 2 * _k, 4 * _k, 2 * _k), CornerRadius = new CornerRadius(4) };
+            var star = text.TrimStart().StartsWith(SideCarTasks.MailRules.Star, StringComparison.Ordinal);
+            var row = new Grid
+            {
+                ColumnSpacing = 10 * _k, Padding = new Thickness(4 * _k, 2 * _k, 4 * _k, 2 * _k), CornerRadius = new CornerRadius(4),
+                Background = star ? new SolidColorBrush(Windows.UI.Color.FromArgb(36, 255, 196, 0)) : new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.Children.Add(new TextBlock { Text = "\u2022", FontSize = size, Foreground = brush });
-            if (items.Count > 0 && _mail?.Tasks is not null)
+            row.Children.Add(new TextBlock { Text = star ? SideCarTasks.MailRules.Star : "•", FontSize = size, Foreground = star ? Res<Brush>("TileAmber") : brush });
+            if (items.Count > 0)
             {
-                var todo = TodoButton(digestId, text, items);
-                Grid.SetColumn(todo, 2);
-                row.Children.Add(todo);
+                var actions = ActionsButton(digestId, text, items);
+                Grid.SetColumn(actions, 2);
+                row.Children.Add(actions);
+                ToolTipService.SetToolTip(row, string.Join("\n", items.Select(i => $"{i.From}: {i.Subject}")));
             }
-            var tb = new TextBlock { Text = text, FontSize = size, TextWrapping = TextWrapping.Wrap, LineHeight = size * 1.5, Opacity = 0.92 };
+            var tb = new TextBlock
+            {
+                Text = star ? SideCarTasks.MailRules.WithoutStar(text) : text, FontSize = size, TextWrapping = TextWrapping.Wrap, LineHeight = size * 1.5,
+                Opacity = star ? 1 : 0.92, FontWeight = star ? FontWeights.SemiBold : FontWeights.Normal, IsTextSelectionEnabled = true,
+            };
             if (items.Count > 1) tb.Text += $"  ({items.Count})";
             Grid.SetColumn(tb, 1);
             row.Children.Add(tb);
-            var links = items.Where(i => i.WebLink.Length > 0).ToList();
-            if (links.Count > 0)
-            {
-                // Tap a line to open its message; a merged line offers its messages to pick from.
-                ToolTipService.SetToolTip(row, links.Count == 1 ? $"{links[0].From}: {links[0].Subject}" : $"{links.Count} messages");
-                var hover = new SolidColorBrush(Windows.UI.Color.FromArgb(40, 255, 255, 255));
-                row.PointerEntered += (_, _) => { row.Background = hover; tb.Opacity = 1; };
-                row.PointerExited += (_, _) => { row.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent); tb.Opacity = 0.92; };
-                row.Tapped += (_, _) =>
-                {
-                    if (links.Count == 1) { _ = Windows.System.Launcher.LaunchUriAsync(new Uri(links[0].WebLink)); return; }
-                    var menu = new MenuFlyout();
-                    foreach (var i in links)
-                    {
-                        var mi = new MenuFlyoutItem { Text = $"{i.From}: {i.Subject}", FontSize = size };
-                        mi.Click += (_, _) => _ = Windows.System.Launcher.LaunchUriAsync(new Uri(i.WebLink));
-                        menu.Items.Add(mi);
-                    }
-                    menu.ShowAt(row);
-                };
-            }
             stack.Children.Add(row);
         }
-        return new Border
-        {
-            Background = Res<Brush>("KioskBackground"), BorderBrush = brush, BorderThickness = new Thickness(5 * _k + 2, 0, 0, 0),
-            CornerRadius = Res<CornerRadius>("SmallCorner"), Padding = Pad("PanelPadding"), Child = stack,
-        };
+        return SectionBorder(brush, stack);
     }
+
+    private Border SectionBorder(Brush brush, UIElement child) => new()
+    {
+        Background = Res<Brush>("KioskBackground"), BorderBrush = brush, BorderThickness = new Thickness(5 * _k + 2, 0, 0, 0),
+        CornerRadius = Res<CornerRadius>("SmallCorner"), Padding = Pad("PanelPadding"), Child = child,
+    };
 
     private Border Card(MailTriage.Item i)
     {
@@ -399,7 +550,7 @@ public sealed partial class MailPage : UserControl
     {
         _bar.Children.Clear();
         if (_mail is null) return;
-        _bar.Children.Add(Btn("\uE72C", _mail.Busy ? (_mail.Progress.Length > 0 ? _mail.Progress : "Sorting\u2026") : "Run now", "PanelBorder", () =>
+        _bar.Children.Add(Btn("\uE72C", _mail.Busy ? (_mail.Progress.Length > 0 ? _mail.Progress : "Triaging\u2026") : "Run now", "PanelBorder", () =>
         {
             if (_mail.Busy) return;
             var mail = _mail;
@@ -416,15 +567,6 @@ public sealed partial class MailPage : UserControl
                 StopPlayer();
                 var mail = _mail;
                 _ = Task.Run(async () => { _note = await mail.CombineSmallDigestsAsync(); DispatcherQueue.TryEnqueue(() => Render()); });
-                Render();
-            }));
-        var openCount = _mail.OpenDigests().Count;
-        if (openCount > 1)
-            _bar.Children.Add(Btn("\uE7B8", $"Archive all ({openCount})", "TileEmerald", () =>
-            {
-                StopPlayer();
-                _undoAll = _mail.ArchiveAll(); _undoId = null;
-                _note = $"Archived {_undoAll.Count} digests.";
                 Render();
             }));
         if (_mail.Data.Trial)

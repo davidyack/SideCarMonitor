@@ -429,10 +429,40 @@ public sealed class Gateway : IAsyncDisposable
                 : [];
             try
             {
-                var t = await OnUiAsync(() => m.AddTodo(S("digest"), ids, S("text"))); // tasks change on the UI thread, like /api/tasks
+                var t = await OnUiAsync(() => m.AddTodo(S("digest"), ids, S("text"), S("details"))); // tasks change on the UI thread, like /api/tasks
                 return Results.Json(new { ok = true, id = t.Id, title = t.Title });
             }
             catch (SideCarMonitor.Mail.MailTriage.TodoException ex) { return Results.Json(new { error = ex.Message }, statusCode: ex.Status); }
+        });
+        // A digest line's Actions menu, per message: List-Unsubscribe links (an http(s) page the user opens and confirms,
+        // never posted to; or a mailto: for the device's mail app), the Outlook link, and the conversation's size (Summarize
+        // the whole thread shows when it's over 1). Read from Graph on first ask, then cached on the item.
+        app.MapGet("/api/mail/item/{id}/actions", async (string id) =>
+        {
+            if (Mail is not { } m) return Results.Json(new { error = "Mail triage isn't running on the kiosk." }, statusCode: 503);
+            if (await m.ItemActionsAsync(id) is not { } a) return Results.Json(new { error = "Unknown mail item." }, statusCode: 404);
+            return Results.Json(new { unsubscribeUrl = a.UnsubscribeUrl, unsubscribeMailto = a.UnsubscribeMailto, link = a.Link, threadCount = a.ThreadCount, error = a.Error });
+        });
+        // Summarize the whole thread: {subject, count, summary} (markdown), from a background read-only agent turn (up to ~4
+        // minutes the first time; cached until a new reply arrives). Live only: the phone and desk send it once.
+        app.MapPost("/api/mail/item/{id}/thread", async (string id) =>
+        {
+            if (Mail is not { } m) return Results.Json(new { error = "Mail triage isn't running on the kiosk." }, statusCode: 503);
+            try
+            {
+                var r = await m.ThreadSummaryAsync(id);
+                return Results.Json(new { subject = r.Subject, count = r.Count, summary = r.Summary });
+            }
+            catch (KeyNotFoundException) { return Results.Json(new { error = "Unknown mail item." }, statusCode: 404); }
+            catch (Exception ex) { return Results.Json(new { error = "Couldn't summarize the thread: " + ex.Message }, statusCode: 502); }
+        });
+        // Rewrite open digests nobody has listened to with the current rules (re-summarizes their newsletters and sales,
+        // fills in list names). Runs in the background; not run automatically.
+        app.MapPost("/api/mail/rewrite", () =>
+        {
+            if (Mail is not { Busy: false } m) return Results.Json(new { error = "Mail is busy, try again in a moment." }, statusCode: 409);
+            _ = Task.Run(m.RewriteOpenDigestsAsync);
+            return Results.Ok(new { ok = true });
         });
         app.MapPost("/api/mail/stop", () => { Mail?.StopCatchUp(); return Results.Ok(new { ok = true }); });
         // Combine: regroup small digests nobody has listened to into digests of about 50 messages (runs in the background).

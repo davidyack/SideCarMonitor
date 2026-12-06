@@ -10,9 +10,10 @@ namespace SideCarDesk.Pages;
 
 /// <summary>
 /// Mail triage (CTC) for a desk monitor, like the kiosk's Mail window: status and Run now / Stop catch-up /
-/// Archive all, then one card per open digest (two across when wide) with its folder sections, each point
-/// linking to the messages it covers ([M3 M7] tags), Play, Archive (with Undo), and the messages themselves
-/// with Open and Back to Inbox.
+/// Combine, then one card per open digest (two across when wide) with its sections (GitHub PRs folded by default,
+/// one per mailing list with ★ highlights, one per newsletter), each tagged line with an Actions menu for the
+/// messages it covers ([M3 M7] tags: Open, Unsubscribe, Summarize the whole thread, Back to Inbox, Make a to-do),
+/// Play, Archive (with Undo; repeated at the bottom of a long set), and the messages themselves.
 /// </summary>
 public sealed partial class MailPage(Desk desk) : DeskPage(desk)
 {
@@ -32,6 +33,8 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarDesk", "mail-view.json");
     private readonly HashSet<string> _folded = LoadSet("folded");
     private readonly HashSet<string> _expanded = LoadSet("expanded");
+    /// <summary>Sections folded by default (GitHub PRs) that you opened: "digestId|GitHub PRs".</summary>
+    private readonly HashSet<string> _openSections = LoadSet("sections");
     private string? _newestId;
 
     private static HashSet<string> LoadSet(string key)
@@ -53,6 +56,7 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
             {
                 ["folded"] = new JsonArray(_folded.Select(i => (JsonNode)JsonValue.Create(i)).ToArray()),
                 ["expanded"] = new JsonArray(_expanded.Select(i => (JsonNode)JsonValue.Create(i)).ToArray()),
+                ["sections"] = new JsonArray(_openSections.Select(i => (JsonNode)JsonValue.Create(i)).ToArray()),
             }.ToJsonString());
         }
         catch (Exception) { }
@@ -111,7 +115,7 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         var parts = new List<string>();
         if (Flag(m, "trial")) parts.Add("Trial mode (recording only, nothing is moved)");
         if (Str(m, "progress") is { Length: > 0 } progress) parts.Add(progress);
-        else if (Flag(m, "busy")) parts.Add("Sorting…");
+        else if (Flag(m, "busy")) parts.Add("Triaging…");
         if (Str(m, "catchUp") is { Length: > 0 } catchUp && catchUp != Str(m, "progress")) parts.Add(catchUp);
         if (When(m, "lastRun") is { } last) parts.Add($"Last run {last:ddd h:mm tt}" + (Str(m, "lastResult") is { Length: > 0 } r ? $" · {r}" : ""));
         _status.Text = string.Join("  ·  ", parts);
@@ -120,8 +124,6 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         if (Flag(m, "catchingUp")) _buttons.Children.Add(Btn("Stop catch-up", () => Act("/api/mail/stop", null, "Stop catch-up", "Catch-up stops after this batch."), ""));
         if (!Flag(m, "busy") && Int(m, "smallDigests") > 1)
             _buttons.Children.Add(Btn($"Combine small digests ({Int(m, "smallDigests")})", () => Act("/api/mail/combine", null, "Combine digests", "Combining small digests into sets of about 50…"), "\uE8B3"));
-        if (Arr(m, "digests").Any())
-            _buttons.Children.Add(Btn("Archive all", ArchiveAllAsync, "", accent: true));
         DrawCards();
     }
 
@@ -132,11 +134,12 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         var digests = Arr(_mail, "digests").ToList();
         if (!Flag(_mail, "available")) return;
         var live = digests.Select(g => Str(g, "id")).OfType<string>().ToHashSet();
-        if (_folded.RemoveWhere(i => !live.Contains(i)) + _expanded.RemoveWhere(i => !live.Contains(i)) > 0) SaveFolded(); // forget digests that are gone
+        if (_folded.RemoveWhere(i => !live.Contains(i)) + _expanded.RemoveWhere(i => !live.Contains(i))
+            + _openSections.RemoveWhere(k => !live.Contains(k.Split('|')[0])) > 0) SaveFolded(); // forget digests that are gone
         _newestId = digests.Count > 0 ? Str(digests[0], "id") : null;
         if (digests.Count == 0)
         {
-            _cards.Children.Add(Muted("All caught up. New mail is sorted every hour."));
+            _cards.Children.Add(Muted("All caught up. New mail is triaged every hour."));
             return;
         }
         var columns = _twoAcross ? 2 : 1;
@@ -168,7 +171,7 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         head.Children.Add(new FontIcon { Glyph = folded ? "\uE76C" : "\uE70D", FontSize = 14, VerticalAlignment = VerticalAlignment.Center });
         var titles = Stack(2,
             Heading(Str(g, "title") ?? "Digest", 19),
-            Muted($"{When(g, "at"):ddd MMM d, h:mm tt} · {Int(g, "sorted")} sorted, {Int(g, "kept")} kept in the Inbox", 13));
+            Muted($"{When(g, "at"):ddd MMM d, h:mm tt} · {Int(g, "sorted")} triaged, {Int(g, "kept")} kept in the Inbox", 13));
         Grid.SetColumn(titles, 1);
         head.Children.Add(titles);
         head.Tapped += (_, _) => ToggleFolded(id);
@@ -182,14 +185,21 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         Grid.SetColumn(acts, 1);
         top.Children.Add(acts);
         panel.Children.Add(top);
+        if (Str(g, "counts") is { Length: > 0 } counts) panel.Children.Add(Muted(counts, 13)); // includes "N highlighted"
         if (folded) return Card(panel);
-
-        if (Str(g, "counts") is { Length: > 0 } counts) panel.Children.Add(Muted(counts, 13));
 
         var items = Arr(g, "items").Where(n => n is not null).Select(n => n!).ToList();
         var byId = items.Where(i => Str(i, "id") is not null).GroupBy(i => Str(i, "id")!).ToDictionary(x => x.Key, x => x.First());
         var order = Arr(g, "order").Select(n => n?.ToString() ?? "").ToList();
-        foreach (var section in Sections(id, Str(g, "text") ?? "", order, byId)) panel.Children.Add(section);
+        var (sections, lineCount) = Sections(id, Str(g, "text") ?? "", order, byId);
+        foreach (var section in sections) panel.Children.Add(section);
+        // A long set gets a second Archive at the bottom, so there's no scrolling back up to its header.
+        if (lineCount > 8)
+        {
+            var bottom = Btn("Archive", () => ArchiveAsync(id, Str(g, "title") ?? "Digest"), "");
+            bottom.HorizontalAlignment = HorizontalAlignment.Right;
+            panel.Children.Add(bottom);
+        }
 
         if (items.Count > 0)
         {
@@ -206,11 +216,12 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
 
     // ---- The digest text as folder sections, like the phone ----
 
-    [GeneratedRegex(@"^(Kept for you|Dev|Lists|Newsletters|Updates|Invites|Orders(?: & Receipts| and receipts)?|Notifications|Sales|Suspicious)\s*[.:]\s*", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(Kept for you|Dev|GitHub PRs|GitHub|Lists|Newsletters|Updates|Invites|Orders(?: & Receipts| and receipts)?|Notifications|Sales|Suspicious)\s*[.:]\s*", RegexOptions.IgnoreCase)]
     private static partial Regex SectionHead();
 
-    [GeneratedRegex(@"^Newsletter:\s*(.+?)\.?$", RegexOptions.IgnoreCase)]
-    private static partial Regex NewsletterHead();
+    /// <summary>"Newsletter: The Batch." and "List: MVP Discussion." blocks: each newsletter and each mailing list is its own section.</summary>
+    [GeneratedRegex(@"^(Newsletter|List):\s*(.+?)\.?$", RegexOptions.IgnoreCase)]
+    private static partial Regex NamedHead();
 
     [GeneratedRegex(@"^\[([^\]]*)\]\s*")]
     private static partial Regex LineTag();
@@ -220,6 +231,9 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
 
     [GeneratedRegex(@"(?<=[.!?])\s+(?=[A-Z0-9""])")]
     private static partial Regex Sentence();
+
+    private const string Star = "★";
+    private const string GitHubPrs = "GitHub PRs";
 
     private static string SectionColor(string heading) => heading.ToLowerInvariant() switch
     {
@@ -233,18 +247,22 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         "suspicious" => "AlertBrush",
         var h when h.StartsWith("orders") => "TileEmerald",
         var h when h.StartsWith("newsletter") => "TileMauve",
+        var h when h.StartsWith("list") => "TileTeal",
         _ => "TileSteel",
     };
 
-    private IEnumerable<UIElement> Sections(string digestId, string text, List<string> order, Dictionary<string, JsonNode> byId)
+    /// <summary>The digest's sections and how many lines they have (a long set gets a second Archive at the bottom).</summary>
+    private (List<UIElement> Sections, int Lines) Sections(string digestId, string text, List<string> order, Dictionary<string, JsonNode> byId)
     {
+        var result = new List<UIElement>();
+        var lineCount = 0;
         var heading = "Kept for you";
         foreach (var block in text.Split("\n\n").Select(b => b.Trim()).Where(b => b.Length > 0))
         {
             var lines = block.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
-            var nl = NewsletterHead().Match(lines[0]);
-            var m = nl.Success ? nl : SectionHead().Match(lines[0]);
-            if (nl.Success) { heading = "Newsletter · " + nl.Groups[1].Value; lines[0] = ""; }
+            var named = NamedHead().Match(lines[0]);
+            var m = named.Success ? named : SectionHead().Match(lines[0]);
+            if (named.Success) { heading = (named.Groups[1].Value.Equals("List", StringComparison.OrdinalIgnoreCase) ? "List" : "Newsletter") + " · " + named.Groups[2].Value; lines[0] = ""; }
             else if (m.Success) { heading = m.Groups[1].Value; lines[0] = lines[0][m.Length..]; }
             if (heading.Equals("Kept for you", StringComparison.OrdinalIgnoreCase)) continue; // still in the Inbox
 
@@ -263,27 +281,59 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
                 else points.AddRange(Sentence().Split(line).Where(p => p.Trim().Length > 0).Select(p => (p.Trim(), new List<JsonNode>())));
             }
             if (points.Count == 0) continue;
+            lineCount += points.Count;
 
             var color = SectionColor(heading);
             var body = new StackPanel { Spacing = 6, Padding = new Thickness(12, 8, 8, 8) };
-            if (m.Success)
-                body.Children.Add(new TextBlock { Text = heading.ToUpperInvariant(), FontSize = 12, FontWeight = FontWeights.Bold, Foreground = Res(color), CharacterSpacing = 60 });
-            foreach (var (pointText, linked) in points) body.Children.Add(WithTodo(digestId, pointText, linked, Point(pointText, linked, color)));
+            var stars = points.Count(p => p.Text.TrimStart().StartsWith(Star, StringComparison.Ordinal));
+            var isPrs = heading.Equals(GitHubPrs, StringComparison.OrdinalIgnoreCase);
+            var folded = isPrs && !_openSections.Contains($"{digestId}|{GitHubPrs}");
+            if (isPrs)
+            {
+                // GitHub PRs: folded to its heading by default, click to open (remembered per digest on this PC).
+                var count = points.SelectMany(p => p.Items).Select(i => Str(i, "id")).Distinct().Count();
+                var head = new Button
+                {
+                    Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0), Padding = new Thickness(0, 2, 0, 2),
+                    HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
+                    Content = new TextBlock
+                    {
+                        Text = (folded ? "▸  " : "▾  ") + $"GITHUB PRS  ·  {(count > 0 ? count : points.Count)} {(count == 1 ? "message" : "messages")}",
+                        FontSize = 12, FontWeight = FontWeights.Bold, Foreground = Res(color), CharacterSpacing = 60,
+                    },
+                };
+                ToolTipService.SetToolTip(head, folded ? "Show the pull request lines" : "Fold the pull request lines");
+                var key = $"{digestId}|{GitHubPrs}";
+                head.Click += (_, _) => { if (!_openSections.Remove(key)) _openSections.Add(key); SaveFolded(); DrawCards(); };
+                body.Children.Add(head);
+            }
+            else if (m.Success)
+                body.Children.Add(new TextBlock
+                {
+                    Text = heading.ToUpperInvariant() + (stars > 0 ? $"  ·  {stars} highlighted" : ""), FontSize = 12, FontWeight = FontWeights.Bold,
+                    Foreground = Res(color), CharacterSpacing = 60, TextWrapping = TextWrapping.Wrap,
+                });
+            if (!folded)
+                foreach (var (pointText, linked) in points) body.Children.Add(WithActions(digestId, pointText, linked, Point(pointText, linked, color)));
             var row = new Grid { Background = Res("DeskBackground") };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5) });
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.Children.Add(new Border { Background = Res(color) });
             Grid.SetColumn(body, 1);
             row.Children.Add(body);
-            yield return row;
+            result.Add(row);
         }
+        return (result, lineCount);
     }
 
     /// <summary>
-    /// A tagged line gets a small To-do link beside it: POST /api/mail/todo through the outbox (Idempotency-Key), so a
-    /// to-do for today is made from the line and its messages, linked to the first one.
+    /// A tagged line gets an Actions button: a menu for the message(s) it covers (grouped "From — Subject" when several):
+    /// Open, Unsubscribe (opens the List-Unsubscribe page to confirm, or an email draft for a mailto: one; never sent for
+    /// you), Summarize the whole thread (when the conversation has more than one message), Back to Inbox, and once per
+    /// line Make a to-do (POST /api/mail/todo through the outbox). Unsubscribe links and thread sizes come from
+    /// GET /api/mail/item/{id}/actions on first click.
     /// </summary>
-    private UIElement WithTodo(string digestId, string text, List<JsonNode> items, UIElement point)
+    private UIElement WithActions(string digestId, string text, List<JsonNode> items, UIElement point)
     {
         var ids = items.Select(i => Str(i, "id")).Where(x => x is { Length: > 0 }).Select(x => x!).ToList();
         if (ids.Count == 0 || digestId.Length == 0) return point;
@@ -291,57 +341,130 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.Children.Add(point);
-        var todo = new HyperlinkButton { Content = "To-do", FontSize = 12, Padding = new Thickness(6, 2, 6, 2), VerticalAlignment = VerticalAlignment.Top };
-        ToolTipService.SetToolTip(todo, "Make a to-do for today from this line");
-        todo.Click += async (_, _) =>
+        var button = new Button { Content = new FontIcon { Glyph = "", FontSize = 14 }, Padding = new Thickness(8, 4, 8, 4), VerticalAlignment = VerticalAlignment.Top };
+        ToolTipService.SetToolTip(button, "Actions: open, unsubscribe, summarize the thread, to-do");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "Actions");
+        var key = digestId + "|" + string.Join(",", ids);
+        button.Click += async (_, _) =>
         {
-            todo.IsEnabled = false;
-            var body = new JsonObject { ["digest"] = digestId, ["items"] = new JsonArray(ids.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()), ["text"] = text };
-            var r = await Desk.Send("/api/mail/todo", body, "Mail to-do", "Added to today's to-dos.");
-            if (r.Accepted) todo.Content = r.Queued ? "Saved" : "Added ✓";
-            else todo.IsEnabled = true;
+            button.IsEnabled = false;
+            var actions = await Task.WhenAll(items.Select(async i =>
+            {
+                try { return await Client.GetJsonAsync($"/api/mail/item/{Uri.EscapeDataString(Str(i, "id") ?? "")}/actions"); }
+                catch (Exception) { return null; }
+            }));
+            button.IsEnabled = true;
+            var menu = new MenuFlyout();
+            MenuFlyoutItem Item(string glyph, string label, Action onClick, bool enabled = true)
+            {
+                var mi = new MenuFlyoutItem { Text = label, Icon = new FontIcon { Glyph = glyph }, IsEnabled = enabled };
+                mi.Click += (_, _) => onClick();
+                return mi;
+            }
+            for (var n = 0; n < items.Count; n++)
+            {
+                var item = items[n]; var a = actions[n];
+                var id = Str(item, "id") ?? "";
+                if (items.Count > 1)
+                {
+                    if (n > 0) menu.Items.Add(new MenuFlyoutSeparator());
+                    menu.Items.Add(new MenuFlyoutItem { Text = $"{Str(item, "from")} — {Str(item, "subject")}", IsEnabled = false });
+                }
+                var link = Str(a, "link") is { Length: > 0 } l ? l : Str(item, "link");
+                if (link is { Length: > 0 }) menu.Items.Add(Item("", "Open", () => Desk.OpenUrl(link)));
+                if (Str(a, "unsubscribeUrl") is { Length: > 0 } unsub) menu.Items.Add(Item("", "Unsubscribe (opens the page to confirm)", () => Desk.OpenUrl(unsub)));
+                else if (Str(a, "unsubscribeMailto") is { Length: > 0 } mailto) menu.Items.Add(Item("", "Unsubscribe by email (opens a draft)", () => Desk.OpenUrl(mailto)));
+                if (Int(a, "threadCount") is var tc && tc > 1)
+                    menu.Items.Add(Item("", $"Summarize the whole thread ({tc})", () => _ = ThreadAsync(digestId, id, Str(item, "subject") ?? "", link)));
+                if (Flag(item, "canReturn"))
+                    menu.Items.Add(Item("", "Back to Inbox", async () =>
+                    {
+                        if ((await Desk.Send("/api/mail/item/inbox", new JsonObject { ["id"] = id }, "Back to Inbox", "Moved back to the Inbox.")).Accepted) await LoadAsync();
+                    }));
+                if (a is null) menu.Items.Add(new MenuFlyoutItem { Text = "Unsubscribe and thread options need the kiosk", IsEnabled = false });
+                else if (Str(a, "error") is { Length: > 0 } err) menu.Items.Add(new MenuFlyoutItem { Text = err, IsEnabled = false });
+            }
+            menu.Items.Add(new MenuFlyoutSeparator());
+            menu.Items.Add(_todoAdded.Contains(key)
+                ? Item("", "Added to today's to-dos", () => { }, enabled: false)
+                : Item("", "Make a to-do", async () =>
+                {
+                    var body = new JsonObject { ["digest"] = digestId, ["items"] = new JsonArray(ids.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()), ["text"] = text };
+                    if ((await Desk.Send("/api/mail/todo", body, "Mail to-do", "Added to today's to-dos.")).Accepted) _todoAdded.Add(key);
+                }));
+            menu.ShowAt(button);
         };
-        Grid.SetColumn(todo, 1);
-        grid.Children.Add(todo);
+        Grid.SetColumn(button, 1);
+        grid.Children.Add(button);
         return grid;
     }
 
-    /// <summary>One point; clickable when it covers messages (one opens directly, several offer a list).</summary>
+    private readonly HashSet<string> _todoAdded = [];
+
+    /// <summary>Summarize the whole thread: POST /api/mail/item/{id}/thread, sent once (the kiosk's agent writes it; cached there until a new reply).</summary>
+    private async Task ThreadAsync(string digestId, string id, string subject, string? link)
+    {
+        var content = new StackPanel { Spacing = 10, MinWidth = 560 };
+        content.Children.Add(Muted("Reading the thread and writing the summary… (up to a few minutes the first time)"));
+        var todo = Btn("Make a to-do", () => { }, "");
+        todo.IsEnabled = false;
+        var actions = Row(todo);
+        if (link is { Length: > 0 }) actions.Children.Add(Btn("Open", () => Desk.OpenUrl(link), ""));
+        var outer = Stack(12, content, actions);
+        string? summary = null, title = null;
+        todo.Click += async (_, _) =>
+        {
+            if (summary is null) return;
+            todo.IsEnabled = false;
+            var body = new JsonObject { ["digest"] = digestId, ["items"] = new JsonArray(JsonValue.Create(id)), ["text"] = "Thread: " + (title ?? subject), ["details"] = summary };
+            var r = await Desk.Send("/api/mail/todo", body, "Mail to-do", "Added to today's to-dos.");
+            todo.Content = r.Accepted ? (r.Queued ? "Saved" : "Added ✓") : "Make a to-do";
+            todo.IsEnabled = !r.Accepted;
+        };
+        _ = Task.Run(async () =>
+        {
+            string? error = null; JsonNode? node = null;
+            try
+            {
+                var (status, b) = await Client.PostOnceAsync($"/api/mail/item/{Uri.EscapeDataString(id)}/thread", new JsonObject(), TimeSpan.FromMinutes(5));
+                node = b;
+                if (status is < 200 or >= 300) error = Str(b, "error") ?? (status == 404 ? "The kiosk needs an update for thread summaries." : $"The kiosk returned HTTP {status}");
+            }
+            catch (SideCarDesk.Services.KioskOfflineException) { error = "Summarizing a thread needs the kiosk, and it can't be reached right now."; }
+            catch (TimeoutException) { error = "No answer yet; it may still be writing. Try again in a minute."; }
+            catch (Exception ex) { error = ex.Message; }
+            Desk.Ui.TryEnqueue(() =>
+            {
+                content.Children.Clear();
+                if (error is not null) { content.Children.Add(new TextBlock { Text = error, TextWrapping = TextWrapping.Wrap, Foreground = Res("AlertBrush") }); return; }
+                summary = Str(node, "summary"); title = Str(node, "subject");
+                content.Children.Add(Muted($"{Int(node, "count")} messages", 13));
+                content.Children.Add(IdeasList.Markdown(summary ?? ""));
+                todo.IsEnabled = summary is { Length: > 0 };
+            });
+        });
+        await Desk.ShowAsync("Thread · " + subject, outer);
+    }
+
+    /// <summary>One point (the line's Actions button opens and acts on its messages); a ★ line is highlighted.</summary>
     private static UIElement Point(string text, List<JsonNode> items, string color)
     {
-        var links = items.Where(i => Str(i, "link") is { Length: > 0 }).ToList();
-        var grid = new Grid { ColumnSpacing = 8 };
+        var star = text.TrimStart().StartsWith(Star, StringComparison.Ordinal);
+        var grid = new Grid { ColumnSpacing = 8, Padding = new Thickness(2), CornerRadius = new CornerRadius(4) };
+        if (star) grid.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(36, 255, 196, 0));
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
-        grid.Children.Add(new TextBlock { Text = "•", Foreground = Res(color) });
+        grid.Children.Add(new TextBlock { Text = star ? Star : "•", Foreground = star ? Res("TileAmber") : Res(color) });
+        var shown = star ? text.TrimStart()[Star.Length..].TrimStart() : text;
         var label = new TextBlock
         {
-            Text = text + (links.Count > 1 ? $"  ({links.Count})" : ""), TextWrapping = TextWrapping.Wrap, FontSize = 14,
-            Foreground = links.Count > 0 ? Res("AccentText") : Ui.Text,
+            Text = shown + (items.Count > 1 ? $"  ({items.Count})" : ""), TextWrapping = TextWrapping.Wrap, FontSize = 14, IsTextSelectionEnabled = true,
+            Foreground = Ui.Text, FontWeight = star ? FontWeights.SemiBold : FontWeights.Normal,
         };
         Grid.SetColumn(label, 1);
         grid.Children.Add(label);
-        if (links.Count == 0) return grid;
-
-        var button = new Button
-        {
-            Content = grid, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0),
-            Padding = new Thickness(2), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
-        };
-        ToolTipService.SetToolTip(button, string.Join("\n", links.Select(i => $"{Str(i, "from")}: {Str(i, "subject")}")));
-        if (links.Count == 1) button.Click += (_, _) => Desk.OpenUrl(Str(links[0], "link"));
-        else
-        {
-            var menu = new MenuFlyout();
-            foreach (var item in links)
-            {
-                var mi = new MenuFlyoutItem { Text = $"{Str(item, "from")}: {Str(item, "subject")}" };
-                mi.Click += (_, _) => Desk.OpenUrl(Str(item, "link"));
-                menu.Items.Add(mi);
-            }
-            button.Flyout = menu;
-        }
-        return button;
+        if (items.Count > 0) ToolTipService.SetToolTip(grid, string.Join("\n", items.Select(i => $"{Str(i, "from")}: {Str(i, "subject")}")));
+        return grid;
     }
 
     private UIElement ItemRow(JsonNode item)
@@ -382,22 +505,6 @@ public sealed partial class MailPage(Desk desk) : DeskPage(desk)
         {
             if ((await Desk.Send($"/api/mail/digest/{id}/archive", new JsonObject { ["archived"] = false }, "Undo archive")).Accepted) await LoadAsync();
         });
-        await LoadAsync();
-    }
-
-    private async Task ArchiveAllAsync()
-    {
-        var count = Arr(_mail, "digests").Count();
-        if (!await Desk.ConfirmAsync("Archive all digests?", $"All {count} open digest{(count == 1 ? "" : "s")} will be archived. You can undo right after.", "Archive all")) return;
-        var r = await Desk.Send("/api/mail/archive-all", new JsonObject(), "Archive all");
-        if (!r.Accepted) return;
-        var ids = Arr(r.Body, "ids").Select(n => n?.ToString()).OfType<string>().ToList();
-        if (ids.Count > 0)
-            ShowUndo($"Archived {ids.Count} digest{(ids.Count == 1 ? "" : "s")}.", async () =>
-            {
-                var undo = new JsonArray(ids.Select(i => (JsonNode)JsonValue.Create(i)).ToArray());
-                if ((await Desk.Send("/api/mail/archive-all", new JsonObject { ["undo"] = undo }, "Undo archive all")).Accepted) await LoadAsync();
-            });
         await LoadAsync();
     }
 
