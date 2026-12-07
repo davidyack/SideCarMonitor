@@ -20,6 +20,8 @@ kiosk, desk and phone/tablet. It lives in the Stocks page's **Retirement** tab.
 | Kiosk UI | `src/SideCarMonitor/Controls/RetirementView.cs` (+ `.Start.cs`: Quick start, accuracy checklist) |
 | Desk UI | `src/SideCarDesk/Pages/RetirementView.cs` (+ `.Start.cs`) |
 | Phone/tablet UI | `android/app/src/main/kotlin/app/sidecarmonitor/ui/RetirementScreen.kt` (+ `RetirementStart.kt`) |
+| Year-by-year budget | engine `src/SideCarTasks/Retirement/Budget.cs`, template `RetirementTables/budget-template.json`; editors kiosk `Controls/RetirementView.Budget.cs`, desk `Pages/RetirementView.Budget.cs`, phone `ui/RetirementEditor.kt` (`BudgetSection`) |
+| Export to Excel (desk) | model `src/SideCarTasks/Retirement/Workbook.cs` (tested in `RetirementWorkbookTests.cs`), writer `src/SideCarDesk/Services/XlsxWriter.cs` (ClosedXML 0.105, MIT), button `Pages/RetirementView.Export.cs` |
 
 Data (never committed): profile `%APPDATA%\SideCarMonitor\retirement-profile.json`; results cache
 `%LOCALAPPDATA%\SideCarMonitor\retirement-results.json`; advisor report `%APPDATA%\SideCarMonitor\retirement-report.json`;
@@ -75,6 +77,39 @@ one-off items (a conversion, a sale). `thisYear` reports what has to happen by D
   the projection's own MAGI, always with the thresholds of the lookback return's filing status (so a survivor's
   premiums use the joint table for the two years after the death; SSA-44 could change that). The survivor spends
   `survivorSpendingPct` (80%) of the couple's spending.
+- **Year-by-year budget** (`Budget.cs`, `profile.budget`, unit tested in `RetirementBudgetTests.cs`; null = the two
+  numbers above). Items, each required or discretionary, with a category (housing, utilities, food, transport, travel,
+  health, insurance, gifts, personal, entertainment, upkeep, other), an amount in today's dollars, how it grows (`cpi` =
+  flat in today's dollars, `healthcare` = healthcare inflation like the Healthcare costs, `real` = inflation + a fixed %),
+  `start` / `end` ({person 0|1, age} or {year}; null = from now / to the end; "until 87" stops at 87; a single household
+  uses person 0), `steps` (from an age or year on, a new amount: 2 cars → 1 → none), a `repeat` ({everyYears, amount,
+  firstYear | firstAge}: a car every 7 years, on top of the yearly amount while the item runs), `overrides` ({year:
+  amount}, one cell) and `survivorShare` (what continues after the first death; null = `survivorSpendingPct`).
+  `Budget.Expand` gives the grid (`PlanResult.budget`: years, the older person's ages, every item by year at today's
+  prices, its timeline in words, required / discretionary / total). The projection (`Budget.Arrays` → `Household.Budget`)
+  uses per-year arrays split by required / discretionary × cpi / healthcare × couple / survivor: cpi items × the path's
+  price index, healthcare items × the healthcare index (so Monte Carlo inflation still applies), each item's survivor
+  share after a death; the 75+ decline doesn't apply (the budget has its own life stages); guardrails still cut only the
+  discretionary part. **Keeping in step:** with a budget, `essentialSpending` / `discretionarySpending` always equal its
+  first year (`Budget.Sync` in `Normalize`, against `refEssential` / `refDiscretionary` / `refYear`), so everything that
+  reads them (current spending, Accuracy, the diagnosis) keeps working; a what-if or lever that changes them (spend less,
+  sustainable spending, Accuracy's ±10%) scales the budget by number ÷ ref (discretionary items for a cut that fits in
+  them; an empty side gets the number as a flat amount), and `Budget.Bake` writes such a change into the items when it's
+  saved (Make it my plan, Quick start over a budget; `RetirementService.SaveProfile`). Switching to a budget keeps the
+  first year equal; switching back keeps the first year's totals. **Template** (`Budget.Seed`,
+  `RetirementTables/budget-template.json`): 22 lines weighted by the BLS Consumer Expenditure Survey 2022 means for
+  households headed by someone 65+ (total $57,818), leaving out what the plan models elsewhere (health insurance and
+  Medicare, most out-of-pocket care (in Healthcare's per-person costs: only dental, vision and hearing stay), mortgage
+  interest (Liabilities), payroll / pension contributions, charity (Giving)); required lines scaled to the current
+  essential number and discretionary ones to the discretionary number; life stages on the older person's age: travel
+  100% to 75, 50% to 85, 15% after; two cars until 80, one (55%) until 87, then rideshare; a car (net $25,000 × the overall
+  spending level, kept within 60-160%) every 7 years (10 single) from three years out until 85, skipped when a car goal
+  exists; dining 80% from 85; entertainment 70% from 80; household help 150% from 85; dental / vision / hearing 125% from
+  75, 160% from 85 (at healthcare inflation). A single household starts with one car. `seeded` / `edited` tell the
+  accuracy checklist (a budget counts as the detailed spending input; an untouched template is listed as assumed).
+  Get on track's "spend less" with a budget names the items the cut comes from (`Budget.DescribeCut`: "dining out −$3,200,
+  travel −$2,700…", in proportion to their first-year amounts) and Make it my plan scales them. Agent tool
+  `retirement_budget()` (items, timelines, yearly totals; spending only).
 - RMDs from the Uniform Lifetime Table from the SECURE 2.0 start age (73 for 1951-1959, 75 for 1960+). QCDs from 70½
   cover giving from the IRA (up to the indexed limit), count toward the RMD and aren't income.
 - Roth conversions (`strategy.rothConversion`): `bracket` converts the largest amount whose **final** ordinary taxable
@@ -436,6 +471,11 @@ the outbox with an Idempotency-Key; what-ifs are live-only (never queued).
   updated}`: Get on track's Make it my plan and the target. Only the lever fields can be adopted (retire / claiming ages,
   spending, extraSavings, partTime*, sellHomeYear / downsizePct, guardrails, stockPctAtRetirement); anything else
   (one-off conversions or expenses, assumptions, the annuity) is a 400. Through the outbox; recomputes like a save.
+  With a budget, a spending change is written into the items (`Budget.Bake`: discretionary items scaled for a cut).
+- `POST /api/retirement/budget` `{action: seed|simple, replace?, device}` → `{ok, updated}`: seed starts a year-by-year
+  budget from the typical template (first year = today's spending numbers; an existing budget is kept unless `replace`);
+  simple goes back to the two numbers (they keep the budget's first year). Through the outbox. Items are edited through
+  `POST /api/retirement/profile` (`profile.budget`); the expanded grid comes back as `results.budget`.
 - `GET /api/retirement/profile` → `{profile: RetirementProfile, portfolios: [{id, name, holdings, guessedTaxType,
   linked: {taxType, owner, include} | null}], taxTypes: [...], disclaimer}` (no portfolio values: those are totals).
 - `POST /api/retirement/profile` `{profile, device}` → `{ok, problems: [string], updated}`; stores it (stamps
@@ -509,7 +549,10 @@ weight}], caveat {confirmFirst, text, low, high, items [{id, label, section, low
 retire|retireSpouse|save|parttime|ss|mix|home|guardrails|annuity), title, summary, detail, reaches, notEnough, success,
 successDelta, amount, unit, pain, changes, canAdopt, adoptText, options [{label, success, chosen, changes}]}], balanced
 {steps, description, reaches, success, pain, **medianEndWealth**, lifetimeTax, lifetimeTaxDelta, changes, adoptText} |
-null, paths, precision, evaluations, note, spendingRoom}; `onTrackSeconds`;
+null, paths, precision, evaluations, note, spendingRoom}; `onTrackSeconds`; `budget` (null in simple mode) {years,
+ages (the older person's), items [{id, name, category, essential, inflation, survivorShare, amounts (by year, today's
+prices), overrideYears, timeline [{fromYear, toYear, fromAge, toAge, amount}], summary}], essential, discretionary,
+total, seeded, edited, note, source} (spending: never masked);
 `rmds` [{year, age, amount, qcd}]; `allocation` {us, intl, bonds, cash, byType [{type, us, intl, bonds, cash}], glide
 [{age, stockPct}], note}; `location` {moves, suggested, annualSavings}; `taxLoss` [{symbol, account, loss, value,
 taxValue, washSaleRisk, note}]; `gainHarvest` [{year, room}]; `giving` {annual, qcdFromYear, qcdTaxSaved,
@@ -537,7 +580,10 @@ noSocialSecurity, ssTypical (Quick start: assume a typical benefit when nothing 
 byAge {62..70: monthly}, earnings [{year, amount}], source manual|import|csv}, health below|average|above, sex
 male|female|""}, `priorMagi` [{year, magi, filing}]
 (the last two returns, for IRMAA), `essentialSpending`, `discretionarySpending`,
-`survivorSpendingPct`, `discretionaryDeclineAfter75`, `goals` [{id, name, kind, amount, year, repeat, every,
+`survivorSpendingPct`, `discretionaryDeclineAfter75`, `budget` (null = simple) {items [{id, name, category, amount,
+essential, inflation (cpi|healthcare|real), realGrowth, start / end {person, age, year}, survivorShare, repeat
+{everyYears, amount, person, firstAge, firstYear}, steps [{person, fromAge, fromYear, amount, label}], overrides
+{"year": amount}, note}], seeded, edited, refEssential, refDiscretionary, refYear}, `goals` [{id, name, kind, amount, year, repeat, every,
 essential}], `healthcare` {pre65PerPerson, medicareExtrasPerPerson, inflation, ltcPolicyDaily, pre65PremiumShare, cobraMonths,
 medigapShare}, `income` [{id, name,
 kind, owner, annual, startAge, endAge, cola, survivorPct, taxable, guaranteed}], `accounts` [{portfolioId, taxType
@@ -599,6 +645,28 @@ the name (`TaxTypes.Guess`: "Roth Contributory IRA" → roth) or taxable.
   profile and recompute. The profile editors take the statement amounts, its date, the earnings record (paste / CSV),
   a statement import (pictures or PDF, reviewed first), health and the life table, the healthcare shares (pre-65
   premium, COBRA months, Medigap) and when conversions stop, and the owner (you / spouse / joint) of every account.
+- Budget editors (Spending section, Simple | Budget): kiosk `Controls/RetirementView.Budget.cs` (touch-sized: summary
+  line, required vs discretionary bars by year, the item list (tap to open the editor: name, amount, required, survivor
+  share, category, how it grows, from / until by age or year, life stages, a repeat, hand-set years; Done redraws), Add an
+  item, Start over from the typical budget, and the year grid: names fixed on the left, years scrolling sideways, required
+  / discretionary / total rows, tap a cell for a flyout that sets or clears that year); desk `Pages/RetirementView.Budget.cs`
+  (the switch in Spending & healthcare and its own "Budget (year by year)" section with the same chart, list, inline
+  editor and grid; cells are TextBlocks with one flyout; redraws through `Later()`; the grid is expanded locally with
+  `Budget.Expand`, so it follows unsaved edits); phone `ui/RetirementEditor.kt` `BudgetSection` (items with their
+  timeline in words and as bars, an editor bottom sheet with every field incl. one-year amounts, the yearly totals as a
+  vertical list (every 5 years or every year); Budget asks the kiosk to seed it (`POST /api/retirement/budget`), Simple
+  removes it locally; no sideways grid and no nested horizontal scrollers).
+- Export to Excel (desk only, `Pages/RetirementView.Export.cs`): a top-bar button, enabled only while the Stocks eye is
+  revealed (tooltip "Tap the eye to export (the workbook includes account totals)"); a save picker, then
+  `RetirementWorkbook.Build` (from the results and profile the desk already has, plus the last what-if) written by
+  `XlsxWriter` (ClosedXML). Sheets: Summary (titled "Private — contains account totals": headline, decisions incl. the
+  claiming ages and Get on track, top recommendations, next 12 months, generated time, disclaimer), Year by year (every
+  year column, net worth as a live formula, lifetime SUMs), Budget (items × years with SUMIF required / discretionary and
+  SUM totals), Outcomes (fan percentiles, ruin ages), Social Security (benefit by age, break-evens, each choice through the
+  plan, recommendation), Roth & strategies (conversion strategies, plan by year with totals, withdrawal order, guardrails,
+  RMDs), Stress tests, What-if (the last run, else a note), Assumptions & sources (links as hyperlinks, estimated values
+  flagged), Inputs (the profile flattened). Each block is an Excel table (sort / filter), the first header row is frozen
+  (plus label columns), currency / percent formats, widths fitted.
 
 ## Hosting the views in the Stocks Retirement tab
 
