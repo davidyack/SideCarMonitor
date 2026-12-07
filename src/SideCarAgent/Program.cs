@@ -349,8 +349,11 @@ var retirementTools = new[]
         [Description("The Social Security claiming decision for each person (and the couple): monthly benefit at every claiming age 62-70 (today's and nominal dollars), break-even ages (nominal, real, after-tax, discounted), the longevity lens (value by age at death and weighted by the life table with health), plan impact of each claiming choice (success, lifetime tax, IRMAA years, bridge withdrawals, Roth conversion room, 2000-start sequence), spousal and survivor outcomes, the earnings test, claim-and-invest, an opinionated recommendation with confidence, reasons and what would change it, and 'claim now or wait a year'. Pass personAges (e.g. 68 or 68/66 for you / spouse) to also run that choice through the full plan (about 2 s). Per-benefit amounts and deltas only, never wealth totals.")]
         async ([Description("Optional claiming ages to evaluate, e.g. 70 or 70/65 (primary / spouse)")] string? personAges = null) =>
             await AskHostAsync("retirement_social_security", new { personAges }, 90)),
+    HostTool("retirement_get_on_track",
+        [Description("\"Get on track\": when the plan is below the user's target success rate (80% by default), what it takes to reach it. Returns what success means, the target, a diagnosis of what drives the gap (spending vs guaranteed income, years to bridge before Social Security, healthcare before 65, loan payments, sequence risk, a defensive mix), the estimates to confirm first with how far they could move success, each lever on its own (spend less, retire later per person, save more, part-time pay after retiring, claiming ages, investment mix, downsizing, guardrails, an annuity floor) with the value that reaches the target or 'not enough on its own', and the recommended balanced plan (smallest total change) with its success and lifetime tax change. Each lever carries a whatIf you can pass to retirement_scenario. Percentages and spending/income line items only, never wealth totals.")]
+        async () => await AskHostAsync("retirement_get_on_track", null, 30)),
 };
-string[] retirementToolNames = ["retirement_summary", "retirement_scenario", "retirement_actions", "retirement_social_security"];
+string[] retirementToolNames = ["retirement_summary", "retirement_scenario", "retirement_actions", "retirement_social_security", "retirement_get_on_track"];
 
 // ---- Flights: read-only search (never books or pays) -----
 var flightTools = new[]
@@ -730,8 +733,9 @@ var template = new CreateSessionOptions
             position file (position_file_get); when the user tells you why they hold something or corrects the view ("I hold
             WES for the distribution"), save it with position_file_update(symbol, userNote=...) and say it's noted.
 
-            Retirement: retirement_summary, retirement_actions, retirement_scenario and retirement_social_security (the
-            claiming decision: "should I claim at 62 or wait?") read the household's retirement plan
+            Retirement: retirement_summary, retirement_actions, retirement_scenario, retirement_social_security (the
+            claiming decision: "should I claim at 62 or wait?") and retirement_get_on_track ("what do I do to get to 80%?":
+            the levers and the balanced plan; lead with the estimates to confirm first when it lists them) read the household's retirement plan
             (computed on the kiosk from their Stocks portfolios and the profile they entered in Stocks > Retirement). Use them
             for "can I retire at 62?", "what if we spend $10k more?", "should I claim at 70?", "how much should I convert this
             year?". Give success rates, deltas and line items; never state net worth, account totals, projected wealth or

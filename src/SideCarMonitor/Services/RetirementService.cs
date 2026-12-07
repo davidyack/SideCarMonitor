@@ -144,6 +144,42 @@ public sealed class RetirementService
         return true;
     }
 
+    /// <summary>The what-if fields "Make it my plan" may write into the profile (a lever's or the balanced plan's changes).</summary>
+    private static readonly string[] AdoptableFields =
+    [
+        nameof(ScenarioChanges.RetireAge), nameof(ScenarioChanges.SpouseRetireAge), nameof(ScenarioChanges.SpendingDelta), nameof(ScenarioChanges.Essential),
+        nameof(ScenarioChanges.Discretionary), nameof(ScenarioChanges.SsAge), nameof(ScenarioChanges.SpouseSsAge), nameof(ScenarioChanges.ExtraSavings),
+        nameof(ScenarioChanges.PartTimeIncome), nameof(ScenarioChanges.PartTimeYears), nameof(ScenarioChanges.SellHomeYear), nameof(ScenarioChanges.DownsizePct),
+        nameof(ScenarioChanges.Guardrails), nameof(ScenarioChanges.StockPctAtRetirement),
+    ];
+
+    /// <summary>"Get on track": makes a lever (or the balanced plan) part of the profile, and / or sets the target success
+    /// rate, then saves and recomputes as any profile save does. Returns an error to show, or null.</summary>
+    public string? Adopt(ScenarioChanges? changes, double? targetSuccess, string by)
+    {
+        RetirementProfile p;
+        lock (_lock)
+        {
+            if (_profile is null) return "Set up the retirement profile first.";
+            p = _profile.Clone();
+        }
+        if (changes is not null && !changes.IsEmpty)
+        {
+            var other = typeof(ScenarioChanges).GetProperties().Where(x => x.CanWrite && x.GetValue(changes) is not null && !AdoptableFields.Contains(x.Name)).Select(x => x.Name).ToList();
+            if (other.Count > 0) return "That change can only be tried as a what-if, not saved to the plan (" + string.Join(", ", other) + ").";
+            var today = DateOnly.FromDateTime(DateTime.Now);
+            // Apply works on a copy; replacing the same ids keeps a re-adopt from stacking part-time pay or goals.
+            p.Income.RemoveAll(i => changes.PartTimeIncome is not null && i.Id == "in_parttime");
+            p.Goals.RemoveAll(g => changes.SellHomeYear is not null && g.Id == "g_downsize");
+            p = changes.Apply(p, new Overrides(), today.Year);
+            // A chosen spending level isn't the typical estimate any more (the essential / discretionary split stays on the checklist).
+            if (changes.SpendingDelta is not null || changes.Essential is not null || changes.Discretionary is not null) p.SpendingTypical = false;
+        }
+        if (targetSuccess is { } t) p.TargetSuccess = t > 1 ? t / 100 : t;
+        SaveProfile(p, by);
+        return null;
+    }
+
     // ---- Accounts from Stocks ----
 
     /// <summary>The Stocks portfolios with how they're linked (for the editors). No values: those are account totals.</summary>

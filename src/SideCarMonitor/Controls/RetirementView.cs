@@ -269,6 +269,8 @@ public sealed partial class RetirementView : UserControl
             Muted($"Guaranteed income (Social Security + pensions) covers {P(Math.Min(h.EssentialCoveredPct, 9.99))} of essential spending incl. healthcare from {h.GuaranteedYear}: {M(h.GuaranteedIncome)} of {M(h.EssentialNeed)} a year."),
             CoverBar(h.EssentialCoveredPct)));
         _body.Children.Add(Columns(gaugeCard, answer));
+        // Get on track: the centerpiece right under the gauge (RetirementView.OnTrack.cs).
+        _body.Children.Add(OnTrackCard(r));
         // The data-quality warnings are the checklist now (no duplicates); only cross-check warnings stay as warnings.
         _body.Children.Add(AccuracyCard(r));
         if (ThisYearCard(r) is { } thisYear) _body.Children.Add(thisYear);
