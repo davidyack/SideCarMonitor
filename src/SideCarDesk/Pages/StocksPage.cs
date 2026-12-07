@@ -437,6 +437,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
             if (D(h, "rate") is { } r) parts.Add(r.ToString("0.###", Us) + "%");
             parts.Add(Str(h, "maturityNote"));
         }
+        if (Str(h, "kind") == "cash") parts.Add(D(h, "rate") is { } cr ? cr.ToString("0.00", Us) + "% APY" : "rate not set");
         parts.Add("manual price" + (Str(h, "asOf") is { } a && DateTime.TryParse(a, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? " · as of " + d.ToString("MMM d", Us) : ""));
         return string.Join(" · ", parts.Where(s => !string.IsNullOrEmpty(s)));
     }
@@ -628,6 +629,11 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         {
             case "cash":
                 pos.Children.Add(Stat("Amount", A(D(held, "value"))));
+                // The interest rate as set (with when), else what the cash findings assume or "Not set".
+                pos.Children.Add(Stat("Interest", D(held, "rate") is { } apy
+                    ? apy.ToString("0.00", Us) + "% APY" + (Str(held, "rateAsOf") is { } ra && DateTime.TryParse(ra, CultureInfo.InvariantCulture, DateTimeStyles.None, out var rad) ? " · as of " + rad.ToString("MMM d", Us) : "")
+                    : Str(held, "rateNote") switch { "money-market fund" => "Money-market fund", { } rn when rn.EndsWith("assumed", StringComparison.Ordinal) => "Not set (sweep: ~0.5% assumed)", _ => "Not set" }));
+                if (D(held, "rate") is > 0 and var yr && D(held, "value") is { } cv) pos.Children.Add(Stat("Interest a year", A(cv * yr / 100)));
                 break;
             case "fixed":
                 pos.Children.Add(Stat("Face value", A(D(held, "faceValue") ?? D(held, "shares"))));
@@ -902,6 +908,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         var cost = new TextBox { Header = "Cost per share (optional)", Text = Str(held, "kind") != "fixed" && D(held, "costPerShare") is { } c ? Shares(c) : "" };
         var total = new TextBox { Header = "Total cost (optional)", Text = Str(held, "kind") == "fixed" && D(held, "costBasis") is { } cb ? Shares(cb) : "" };
         var rate = new TextBox { Header = "Rate % (optional)", Text = D(held, "rate") is { } r ? Shares(r) : "" };
+        var apy = new TextBox { Header = "Interest rate, APY % (optional, from your statement)", Text = Str(held, "kind") == "cash" && D(held, "rate") is { } ar ? Shares(ar) : "" };
         var maturity = new TextBox { Header = "Maturity, YYYY-MM-DD", Text = Str(held, "maturity") ?? "" };
         var pays = new ComboBox { Header = "Pays interest", MinWidth = 220 };
         var paysIds = new[] { "", "monthly", "quarterly", "semiannual", "annual", "maturity" };
@@ -925,11 +932,12 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
             cost.Visibility = V(k is "stock" or "other");
             total.Visibility = V(k == "fixed");
             rate.Visibility = maturity.Visibility = pays.Visibility = V(k == "fixed");
+            apy.Visibility = V(k == "cash");
             acquired.Visibility = V(k is "stock" or "other");
             hint.Text = k switch
             {
                 "stock" => held is null ? "A new symbol is checked on the kiosk: one that doesn't quote is refused (pick Other for mutual funds)." : "Leave cost empty if you don't know it.",
-                "cash" => "Cash, core cash, sweep or a money market fund: the amount, as of today.",
+                "cash" => "Cash, core cash, sweep, savings or a money market fund: the amount, as of today, and its interest rate if you know it (the cash findings use it).",
                 "fixed" => "Value = face × price / 100, as of today. Past its maturity it's flagged so you can update or remove it.",
                 _ => "Anything that doesn't quote: shares × your price per share, as of today.",
             };
@@ -963,7 +971,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
             var pick = found.FirstOrDefault(f => f.Label == e.SelectedItem as string);
             if (pick.Symbol is { Length: > 0 }) s.Text = pick.Symbol;
         };
-        var content = Stack(10, kind, symbol, lookupNote, name, shares, amount, face, price, value, cost, total, rate, maturity, pays, acquired, hint);
+        var content = Stack(10, kind, symbol, lookupNote, name, shares, amount, face, price, value, cost, total, rate, apy, maturity, pays, acquired, hint);
         var titleText = held is null ? "Add holding" : $"Edit {HoldingTitle(held)}";
         if (!await Desk.DialogAsync(titleText, new ScrollViewer { Content = content, MaxHeight = 640 }, held is null ? "Add" : "Save", 560)) return;
 
@@ -973,7 +981,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         if (chosen.Symbol is { Length: > 0 }) sym = chosen.Symbol;
         double? Opt(TextBox t) => t.Text.Trim().Length == 0 ? null : ParseNum(t.Text);
         bool Bad(TextBox t) => t.Text.Trim().Length > 0 && ParseNum(t.Text) is not >= 0;
-        if (new[] { shares, amount, face, price, value, cost, total, rate }.Any(t => t.Visibility == Visibility.Visible && Bad(t))) { Desk.Say("One of the numbers isn't valid.", error: true); return; }
+        if (new[] { shares, amount, face, price, value, cost, total, rate, apy }.Any(t => t.Visibility == Visibility.Visible && Bad(t))) { Desk.Say("One of the numbers isn't valid.", error: true); return; }
         string? DateText(TextBox t, string what, out bool bad)
         {
             bad = false;
@@ -994,6 +1002,8 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
                 if (Opt(amount) is not > 0) { Desk.Say("Give the amount (more than 0).", error: true); return; }
                 body["amount"] = Opt(amount);
                 body["name"] = name.Text.Trim().Length > 0 ? name.Text.Trim() : "Cash";
+                if (Opt(apy) is > 25) { Desk.Say("The interest rate is an APY in percent, e.g. 4.10.", error: true); return; }
+                body["rate"] = Opt(apy);
                 if (held is not null) body["symbol"] = Str(held, "symbol");
                 label = name.Text.Trim().Length > 0 ? name.Text.Trim() : "Cash";
                 break;
@@ -1490,7 +1500,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
             var pictureNote = manyPictures && Int(r, "picture") is > 0 and var pn ? $"Picture {pn}" : null;
             var terms = Str(r, "kind") == "fixed"
                 ? string.Join(" · ", new[] { D(r, "rate") is { } rt ? rt.ToString("0.###", Us) + "%" : null, Str(r, "maturity") is { } m ? "matures " + m : null }.Where(s => s is not null))
-                : null;
+                : Str(r, "kind") == "cash" && D(r, "rate") is { } crt ? crt.ToString("0.00", Us) + "% APY" : null;
             var amountNote = Str(r, "kind") is "cash" or "fixed" && D(r, "value") is { } v ? "Value " + A(v) : null;
             var basisNote = D(r, "costPerShare") is { } ic && Str(r, "symbol") is { } rsym && heldCost.TryGetValue(rsym, out var oldCost)
                 ? oldCost is not { } oc ? $"Cost basis: new ({ic:0.00##})" : Math.Abs(oc - ic) > 0.005 ? $"Cost basis: changed ({oc:0.00##} → {ic:0.00##})" : null
@@ -1535,6 +1545,8 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
                 {
                     o["name"] = Str(r.Original, "description") is { Length: > 0 } d && d != "--" ? d : k == "cash" ? "Cash" : null;
                     if (k == "fixed") { o["maturity"] = Str(r.Original, "maturity"); o["rate"] = D(r.Original, "rate"); }
+                    // A cash row's APY when the file or picture had one (none = the kiosk keeps the rate it knows).
+                    if (k == "cash" && D(r.Original, "rate") is { } cr) o["rate"] = cr;
                 }
                 if (Str(r.Original, "account") is { } a) o["note"] = $"Imported from {a}";
                 if (Str(r.Original, "acquired") is { } acq) o["acquired"] = acq;
