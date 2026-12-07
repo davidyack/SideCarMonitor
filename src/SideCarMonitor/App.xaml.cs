@@ -384,7 +384,7 @@ public partial class App : Application
                     var watches = settings.Cameras.FirstOrDefault(c => c.Name.Equals(camera, StringComparison.OrdinalIgnoreCase))?.Watches;
                     var brief = string.Equals(rest.ElementAtOrDefault(3), "brief", StringComparison.OrdinalIgnoreCase);
                     var started = DateTime.Now;
-                    result = await new Services.EventDescriber(vision).DescribeAsync(File.ReadAllBytes(rest[1]), camera, watches, brief)
+                    result = await new Services.EventDescriber(vision) { OurVehicles = settings.Assistant.OurVehicles }.DescribeAsync(File.ReadAllBytes(rest[1]), camera, watches, brief)
                              ?? "(no description: the call failed or timed out)";
                     result += $"\n\n[{(DateTime.Now - started).TotalSeconds:0.0}s, camera {camera}{(brief ? ", brief" : "")}]";
                 }

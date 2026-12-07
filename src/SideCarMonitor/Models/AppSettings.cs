@@ -88,6 +88,12 @@ public sealed class AssistantSettings
     /// <summary>Whether camera event pictures get a written description (Vision, one sentence per person, animal or vehicle).</summary>
     public bool DescribeMotion { get; set; } = true;
 
+    /// <summary>
+    /// The household's own vehicles, e.g. "a Range Rover Evoque and a red Tesla Model Y". Parked on the driveway they're
+    /// left out of camera descriptions and never make an event worth a look; someone at, in or touching one still is.
+    /// </summary>
+    public string? OurVehicles { get; set; }
+
     /// <summary>The local model chats can switch to (Local / Cloud at the top of chat).</summary>
     public LocalLlmSettings LocalLlm { get; set; } = new();
 

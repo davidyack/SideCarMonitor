@@ -80,6 +80,9 @@ public sealed class EventJudge(Uri endpoint, string deployment, TokenCredential 
         return host is null ? null : new EventJudge(new Uri(new Uri(host), "providers/microsoft/v1/systemone"), a.DecisionDeployment, credential);
     }
 
+    /// <summary>The household's own vehicles (settings: assistant.ourVehicles), so parked ones read as normal.</summary>
+    public string? OurVehicles { get; set; }
+
     /// <param name="watches">What the camera looks at, e.g. "the fenced dog yard behind the house".</param>
     public async Task<EventVerdict?> JudgeAsync(byte[] jpeg, string cameraName, string? watches, CancellationToken ct)
     {
@@ -89,7 +92,10 @@ public sealed class EventJudge(Uri endpoint, string deployment, TokenCredential 
             ["model"] = deployment,
             ["state"] = $"A still from our home security camera \"{cameraName}\"" +
                         (string.IsNullOrWhiteSpace(watches) ? "" : $", which watches {watches}") +
-                        ", taken the moment it detected activity. Anything on the public street beyond our property doesn't count. image:event.jpg",
+                        ", taken the moment it detected activity. Anything on the public street beyond our property doesn't count. " +
+                        (string.IsNullOrWhiteSpace(OurVehicles) ? "" :
+                            $"Our own vehicles are {OurVehicles.Trim().TrimEnd('.')}; parked on our driveway with nobody at them they're normal. ") +
+                        "image:event.jpg",
             ["assets"] = new JsonObject
             {
                 ["event.jpg"] = new JsonObject { ["type"] = "image", ["format"] = "jpeg", ["data_base64"] = Convert.ToBase64String(small) },

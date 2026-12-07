@@ -1520,7 +1520,8 @@ public sealed partial class MainWindow : Window
         _judge = EventJudge.Create(a, credential);
         _webSearch = WebSearch.Create(a, credential);
         _vision = Vision.Create(a, credential);
-        _describer = _vision is null ? null : new EventDescriber(_vision);
+        _describer = _vision is null ? null : new EventDescriber(_vision) { OurVehicles = a.OurVehicles };
+        if (_judge is not null) _judge.OurVehicles = a.OurVehicles;
         _contextDev = ContextDevMcp.Create(a.ContextDevMcp);
         if (_contextDev is not null) _contextDev.Enabled = a.ContextDev;
         if (_judge is not null) _judge.Interests = a.Interests;

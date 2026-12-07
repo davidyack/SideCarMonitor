@@ -37,10 +37,19 @@ public sealed class EventDescriber(Vision vision)
         "(e.g. \"Nothing visible — branches moving in the wind.\", \"Nothing visible — shadows shifting across the patio.\", " +
         "\"Nothing visible — headlights sweeping the wall.\"), otherwise just \"Nothing visible.\" Keep it under 12 words.";
 
-    public static string Prompt(string cameraName, string? watches, bool brief) =>
+    /// <summary>The household's own vehicles (settings: assistant.ourVehicles); parked ones aren't mentioned.</summary>
+    public string? OurVehicles { get; set; }
+
+    /// <summary>The prompt line about the household's own cars, or "" when none are set.</summary>
+    public static string OurVehiclesNote(string? ourVehicles) =>
+        string.IsNullOrWhiteSpace(ourVehicles) ? "" :
+        $"Our own vehicles are {ourVehicles.Trim().TrimEnd('.')}. When one of them is just parked with nobody at it, don't mention it at all " +
+        "and treat it as not visible; mention it only if someone is at, in, touching or looking into it, or it's arriving or leaving. ";
+
+    public static string Prompt(string cameraName, string? watches, bool brief, string? ourVehicles = null) =>
         $"This is a still from the home security camera \"{cameraName}\"" +
         (string.IsNullOrWhiteSpace(watches) ? "" : $", which watches {watches}") +
-        ", taken when it detected activity. " +
+        ", taken when it detected activity. " + OurVehiclesNote(ourVehicles) +
         (brief
             ? "In one short sentence, say what animals are visible and what they're doing (type and colour). " +
               "If a person or vehicle is also visible, mention it in the same sentence. " + NothingVisible
@@ -59,7 +68,7 @@ public sealed class EventDescriber(Vision vision)
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(Timeout);
             var small = await ShrinkAsync(jpeg);
-            var text = await vision.PromptAsync(small, "image/jpeg", Prompt(cameraName, watches, brief), cts.Token);
+            var text = await vision.PromptAsync(small, "image/jpeg", Prompt(cameraName, watches, brief, OurVehicles), cts.Token);
             text = text.Replace("\r", "").Replace("\n", " ").Trim();
             return text.Length == 0 ? null : text.Length > 600 ? text[..600].TrimEnd() + "…" : text;
         }
