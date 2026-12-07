@@ -191,20 +191,29 @@ public sealed partial class RetirementView
                 foreach (var a in d.OutsideAssets.ToList())
                 {
                     var x = a;
+                    Action? refreshLoan = null; // the loan's equity line follows the value as it's typed
                     c.Children.Add(Card(Stack(
-                        Row(Field("Name", x.Name, v => x.Name = v), Num("Value", x.Value, v => x.Value = v), Num("Cost basis (taxable)", x.CostBasis ?? 0, v => x.CostBasis = v > 0 ? v : null)),
+                        Row(Field("Name", x.Name, v => x.Name = v), Num("Value", x.Value, v => { x.Value = v; refreshLoan?.Invoke(); }), Num("Cost basis (taxable)", x.CostBasis ?? 0, v => x.CostBasis = v > 0 ? v : null)),
                         Choice("Type", x.Type, [(TaxTypes.PreTax, "Pre-tax"), (TaxTypes.Roth, "Roth"), (TaxTypes.Taxable, "Taxable"), (TaxTypes.Hsa, "HSA"), (TaxTypes.Cash, "Cash"), ("realEstate", "Real estate"), ("business", "Business"), ("insurance", "Insurance"), ("other", "Other")], v => { x.Type = v; x.Owner = AccountOwners.Normalize(x.Owner, v, d.Married); Render(); }),
                         Row(Num("Stocks %", x.StockPct, v => x.StockPct = v), Num("Bonds %", x.BondPct, v => x.BondPct = v), Num("Cash %", x.CashPct, v => x.CashPct = v)),
                         Row(d.Married ? Owner(d, x.Type, x.Owner, v => x.Owner = v) : new Border(),
                             Num("Sale year (0 = never)", x.SaleYear, v => x.SaleYear = (int)v), Toggle("Spendable", x.Spendable, v => x.Spendable = v)),
-                        Remove("asset-" + x.Id, () => d.OutsideAssets.Remove(x)))));
+                        PropertyLoan(d, x, r => refreshLoan = r),
+                        Remove("asset-" + x.Id, () => { Loans.Remove(d, x); d.OutsideAssets.Remove(x); }))));
                 }
                 c.Children.Add(Btn("Add an account or asset", "TileCobalt", () => { d.OutsideAssets.Add(new OutsideAsset { Id = "oa_" + Guid.NewGuid().ToString("N")[..10], Name = "401(k)" }); Render(); }, ""));
                 c.Children.Add(Txt("Debts", "FontTitle", bold: true));
                 foreach (var l in d.Liabilities.ToList())
                 {
                     var x = l;
-                    c.Children.Add(Card(Stack(Row(Field("Name", x.Name, v => x.Name = v), Num("Balance", x.Balance, v => x.Balance = v), Num("Rate %", x.Rate * 100, v => x.Rate = v / 100), Num("Monthly payment", x.MonthlyPayment, v => x.MonthlyPayment = v)),
+                    var on = Loans.AssetOf(d, x);
+                    var info = Muted(Loans.Describe(x, DateOnly.FromDateTime(DateTime.Now)));
+                    void Changed() => info.Text = Loans.Describe(x, DateOnly.FromDateTime(DateTime.Now));
+                    c.Children.Add(Card(Stack(
+                        on is null ? new Border() : Muted($"On {(string.IsNullOrWhiteSpace(on.Name) ? "a property" : on.Name)} · also edited in its card above"),
+                        Row(Field("Name", x.Name, v => x.Name = v), Num("Balance", x.Balance, v => { x.Balance = v; Changed(); }), Num("Rate %", x.Rate * 100, v => { x.Rate = v / 100; Changed(); })),
+                        Row(Num("Monthly payment (principal + interest)", x.MonthlyPayment, v => { x.MonthlyPayment = v; Changed(); }), Num("Paid off in (year, 0 = not sure)", x.PayoffYear, v => { x.PayoffYear = (int)v; Changed(); })),
+                        info,
                         d.Married ? Owner(d, "debt", x.Owner, v => x.Owner = v) : new Border(),
                         Remove("debt-" + x.Id, () => d.Liabilities.Remove(x)))));
                 }
@@ -288,6 +297,39 @@ public sealed partial class RetirementView
         if (allowsJoint) opts.Add(("2", "Joint"));
         var choice = Choice("Owner", AccountOwners.Normalize(owner, type, d.Married).ToString(CultureInfo.InvariantCulture), opts.ToArray(), v => { set(int.Parse(v, CultureInfo.InvariantCulture)); Render(); });
         return allowsJoint ? choice : Stack(choice, Muted(AccountOwners.JointNotAllowed));
+    }
+
+    /// <summary>"Loan on this property" inside a real-estate / business card: balance, rate, payment and payoff year (any
+    /// two with the rate give the third), the equity, Remove; or Add a loan / No loan. It's a Liability linked to the asset,
+    /// so it also shows (and edits) in the debts list below.</summary>
+    private UIElement PropertyLoan(RetirementProfile d, OutsideAsset x, Action<Action> setRefresh)
+    {
+        if (!Loans.CanHaveLoan(x.Type)) return new Border();
+        var what = x.Type == "realEstate" ? "property" : "business";
+        var loan = Loans.For(d, x);
+        if (loan is null)
+            return Stack(
+                Txt($"Loan on this {what}", bold: true),
+                Muted($"Any {(x.Type == "realEstate" ? "mortgage" : "loan")} on it? Add the balance so the plan counts your equity, not the full value."),
+                Row(Btn("Add a loan", "TileCobalt", () => { Loans.Ensure(d, x); Render(); }, ""),
+                    x.Type == "realEstate" ? Toggle("No loan", x.NoLoan, v => x.NoLoan = v) : new Border()));
+        var l = loan;
+        var info = Muted("");
+        void Changed()
+        {
+            var today = DateOnly.FromDateTime(DateTime.Now);
+            var t = Loans.Resolve(l, today);
+            var line = Loans.Describe(l, today);
+            info.Text = $"Equity {M(Math.Max(0, x.Value) - t.Balance)} (value less the loan)." + (line.Length > 0 ? " " + line : "");
+        }
+        Changed();
+        setRefresh(Changed);
+        return Stack(
+            Txt($"Loan on this {what}", bold: true),
+            Row(Num("Balance", l.Balance, v => { l.Balance = v; Changed(); }), Num("Rate %", l.Rate * 100, v => { l.Rate = v / 100; Changed(); })),
+            Row(Num("Monthly payment (principal + interest)", l.MonthlyPayment, v => { l.MonthlyPayment = v; Changed(); }), Num("Paid off in (year, 0 = not sure)", l.PayoffYear, v => { l.PayoffYear = (int)v; Changed(); })),
+            info,
+            Remove("loan-" + l.Id, () => Loans.Remove(d, x)));
     }
 
     private static string PName(PersonProfile p, string fallback) => string.IsNullOrWhiteSpace(p.Name) ? fallback : p.Name;

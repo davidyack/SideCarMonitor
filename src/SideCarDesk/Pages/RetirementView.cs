@@ -565,7 +565,7 @@ public sealed partial class RetirementView
                 "Social Security and pensions as a share of essential spending including healthcare, once all have started.", cover),
             Kpi("Lifetime tax", K(h.LifetimeTax), $"Effective rate {P(h.EffectiveTaxRate, "0.#")}" + (h.LifetimeIrmaa > 0 ? $" · IRMAA {K(h.LifetimeIrmaa)}" : " · no IRMAA"),
                 "Federal, Colorado and payroll tax over the whole plan, today's dollars."),
-            Kpi("Net worth", Tot(h.NetWorth), $"Investable {Tot(h.Investable)} · debts {Tot(h.Liabilities)}",
+            Kpi("Net worth", Tot(h.NetWorth), $"Investable {Tot(h.Investable)}" + (Math.Abs(h.PropertyEquity) >= 1 ? $" · property equity {Tot(h.PropertyEquity)}" : "") + $" · debts {Tot(h.Liabilities)}",
                 _revealed ? null : "Hidden: click the Stocks eye to show wealth totals for 5 minutes."),
             Kpi("Median at the end", Tot(h.MedianEndWealth), $"Bad markets (10th pct) {Tot(h.P10EndWealth)} · legacy after tax {Tot(h.MedianLegacy)}",
                 "Investable assets at the end of the plan in today's dollars; legacy is after heirs' taxes.")));
@@ -1865,10 +1865,57 @@ public sealed partial class RetirementView
                 growthy ? Percent("Growth a year (%)", a.Growth, v => a.Growth = v, -10, 20, 0.5) : null,
                 Chk("Counts toward spending", a.Spendable, v => a.Spendable = v, "Home equity is usually off (it's shelter) unless you'd downsize."),
                 growthy ? Num("Sale year (0 = never)", a.SaleYear, v => a.SaleYear = (int)v, 0, 2100, 1) : null,
-                SQuiet("Remove", () => { e.OutsideAssets.Remove(a); MarkDirty(); Draw(); }, ""));
-            sp.Children.Add(new Border { Child = row, BorderBrush = Res("PanelBorder"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 8, 0, 4) });
+                SQuiet("Remove", () => { Loans.Remove(e, a); e.OutsideAssets.Remove(a); MarkDirty(); Draw(); }, ""));
+            var card = new StackPanel { Spacing = 6 };
+            card.Children.Add(row);
+            if (PropertyLoanFields(a) is { } loanPanel) card.Children.Add(loanPanel);
+            sp.Children.Add(new Border { Child = card, BorderBrush = Res("PanelBorder"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 8, 0, 4) });
         }
         sp.Children.Add(Actions(SSecondary("Add an asset", () => { e.OutsideAssets.Add(new OutsideAsset { Id = "oa_" + Guid.NewGuid().ToString("N")[..10], Name = "New asset" }); MarkDirty(); Draw(); return Task.CompletedTask; }, "")));
+        return sp;
+    }
+
+    /// <summary>The loan line under a loan's fields: the equity (when on an asset) and what was worked out (payment, balance
+    /// or payoff year). Amounts follow the Stocks eye; the payoff year always shows.</summary>
+    private string LoanLine(Liability l, OutsideAsset? on)
+    {
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        var t = Loans.Resolve(l, today);
+        var parts = new List<string>();
+        if (on is not null) parts.Add($"Equity {TotFull(Math.Max(0, on.Value) - t.Balance)} (value less the loan).");
+        if (_revealed) { var d = Loans.Describe(l, today); if (d.Length > 0) parts.Add(d); }
+        else if (t.PayoffYear is { } y) parts.Add($"Paid off in {y}.");
+        else if (t.NeverPaidOff) parts.Add("That payment doesn't cover the interest.");
+        return string.Join(" ", parts);
+    }
+
+    /// <summary>"Loan on this property" under a real-estate / business asset: a Liability linked to it (also in the
+    /// Liabilities section), with balance, rate, payment and payoff year (any two with the rate give the third).</summary>
+    private UIElement? PropertyLoanFields(OutsideAsset a)
+    {
+        var e = _edit!;
+        if (!Loans.CanHaveLoan(a.Type)) return null;
+        var what = a.Type == "realEstate" ? "property" : "business";
+        var sp = new StackPanel { Spacing = 6, Margin = new Thickness(16, 0, 0, 0) };
+        sp.Children.Add(new TextBlock { Text = $"Loan on this {what}", FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        var l = Loans.For(e, a);
+        if (l is null)
+        {
+            sp.Children.Add(Muted($"Any {(a.Type == "realEstate" ? "mortgage" : "loan")} on it? Add the balance so the plan counts your equity, not the full value.", 13));
+            sp.Children.Add(Fields(
+                SSecondary("Add a loan", () => { Loans.Ensure(e, a); MarkDirty(); Draw(); return Task.CompletedTask; }, ""),
+                a.Type == "realEstate" ? Chk("No loan", a.NoLoan, v => a.NoLoan = v, "Closes the \"Any mortgage?\" checklist item.") : null));
+            return sp;
+        }
+        var info = Muted(LoanLine(l, a), 13);
+        void Changed() => info.Text = LoanLine(l, a);
+        sp.Children.Add(Fields(
+            MaskedMoney("Balance", l.Balance, v => { l.Balance = v; Changed(); }),
+            Percent("Interest rate (%)", l.Rate, v => { l.Rate = v; Changed(); }, 0, 30, 0.125),
+            Money("Monthly payment (P+I)", l.MonthlyPayment, v => { l.MonthlyPayment = v; Changed(); }, "Principal and interest only (taxes and insurance belong in spending).", 100_000),
+            Num("Paid off in (0 = not sure)", l.PayoffYear, v => { l.PayoffYear = (int)v; Changed(); }, 0, 2100, 1, "With the balance and rate, the payoff year works out the payment (or the payment the payoff year)."),
+            SQuiet("Remove loan", () => { Loans.Remove(e, a); MarkDirty(); Draw(); }, "")));
+        sp.Children.Add(info);
         return sp;
     }
 
@@ -1878,15 +1925,23 @@ public sealed partial class RetirementView
         var sp = new StackPanel { Spacing = 8 };
         foreach (var l in e.Liabilities.ToList())
         {
+            var on = Loans.AssetOf(e, l);
+            var info = Muted(LoanLine(l, null), 13);
+            void Changed() => info.Text = LoanLine(l, null);
             var row = Fields(
                 Txt("Name", l.Name, v => l.Name = v),
-                Pick("Kind", [("mortgage", "Mortgage"), ("heloc", "HELOC"), ("auto", "Auto loan"), ("student", "Student loan"), ("card", "Credit card"), ("other", "Other")], l.Kind, v => l.Kind = v),
-                MaskedMoney("Balance", l.Balance, v => l.Balance = v),
-                Percent("Interest rate (%)", l.Rate, v => l.Rate = v, 0, 30, 0.125),
-                Money("Monthly payment", l.MonthlyPayment, v => l.MonthlyPayment = v, null, 100_000),
+                Pick("Kind", [("mortgage", "Mortgage"), ("heloc", "HELOC"), ("auto", "Auto loan"), ("student", "Student loan"), ("card", "Credit card"), ("loan", "Business loan"), ("other", "Other")], l.Kind, v => l.Kind = v),
+                MaskedMoney("Balance", l.Balance, v => { l.Balance = v; Changed(); }),
+                Percent("Interest rate (%)", l.Rate, v => { l.Rate = v; Changed(); }, 0, 30, 0.125),
+                Money("Monthly payment (P+I)", l.MonthlyPayment, v => { l.MonthlyPayment = v; Changed(); }, null, 100_000),
+                Num("Paid off in (0 = not sure)", l.PayoffYear, v => { l.PayoffYear = (int)v; Changed(); }, 0, 2100, 1),
                 e.Married ? OwnerPick("debt", l.Owner, v => l.Owner = v) : null,
                 SQuiet("Remove", () => { e.Liabilities.Remove(l); MarkDirty(); Draw(); }, ""));
-            sp.Children.Add(new Border { Child = row, BorderBrush = Res("PanelBorder"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 8, 0, 4) });
+            var card = new StackPanel { Spacing = 4 };
+            if (on is not null) card.Children.Add(Muted($"On {(string.IsNullOrWhiteSpace(on.Name) ? "a property" : on.Name)} · also edited under Outside assets", 13));
+            card.Children.Add(row);
+            card.Children.Add(info);
+            sp.Children.Add(new Border { Child = card, BorderBrush = Res("PanelBorder"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 8, 0, 4) });
         }
         if (e.Liabilities.Count == 0) sp.Children.Add(Muted("No debts entered.", 13));
         sp.Children.Add(Actions(SSecondary("Add a debt", () => { e.Liabilities.Add(new Liability { Id = "li_" + Guid.NewGuid().ToString("N")[..10], Name = "Mortgage" }); MarkDirty(); Draw(); return Task.CompletedTask; }, "")));

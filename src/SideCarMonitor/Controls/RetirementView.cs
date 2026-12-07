@@ -276,7 +276,7 @@ public sealed partial class RetirementView : UserControl
         var buckets = r.Buckets.Where(b => b.Pct > 0).Select(b => (b.Label, BucketColor(b.Type), b.Pct, T(b.Value))).ToList();
         _body.Children.Add(Columns(
             Card(Stack(Txt("Where the money is", "FontTitle", bold: true),
-                Muted($"Net worth {T(h.NetWorth)} · investable {T(h.Investable)} · debts {T(h.Liabilities)}"),
+                Muted($"Net worth {T(h.NetWorth)} · investable {T(h.Investable)}" + (Math.Abs(h.PropertyEquity) >= 1 ? $" · property equity {T(h.PropertyEquity)}" : "") + $" · debts {T(h.Liabilities)}"),
                 ShareBar(buckets, 18 * s),
                 Muted($"Lifetime taxes {M(h.LifetimeTax)} (effective {P(h.EffectiveTaxRate, 1)}) · Medicare IRMAA surcharges {M(h.LifetimeIrmaa)} · median left at the end {T(h.MedianEndWealth)}"))),
             Card(Stack(new UIElement[] { Txt("Top recommendations", "FontTitle", bold: true) }

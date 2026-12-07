@@ -586,7 +586,7 @@ private fun AssetsSection(doc: ProfileDoc) {
     doc.list("outsideAssets").forEachIndexed { i, item -> androidx.compose.runtime.key(itemKey(item, i)) {
         val b = "outsideAssets.$i"
         val type = doc.str("$b.type", "pretax")
-        RetGroup(doc.str("$b.name").ifBlank { "Asset ${i + 1}" }, onRemove = { doc.removeAt("outsideAssets", i) }) {
+        RetGroup(doc.str("$b.name").ifBlank { "Asset ${i + 1}" }, onRemove = { removeAssetLoan(doc, doc.str("$b.id")); doc.removeAt("outsideAssets", i) }) {
             TextField("Name", doc.str("$b.name")) { doc.set("$b.name", it) }
             Choice("Type", taxChoices + listOf("realEstate" to "Real estate", "business" to "Business", "insurance" to "Insurance", "other" to "Other"), type) { doc.set("$b.type", it); fixOwner(doc, "$b.owner", it) }
             OwnerChoice(doc, "$b.owner", type)
@@ -602,6 +602,7 @@ private fun AssetsSection(doc: ProfileDoc) {
                 NumField("Sale year (0 = never)", doc, "$b.saleYear", integer = true)
             }
             Toggle("Counts toward spending money", doc, "$b.spendable", def = type != "realEstate")
+            if (type == "realEstate" || type == "business") PropertyLoan(doc, b)
         }
     } }
     RetButton("+ Add an asset", SideCarColors.Panel) {
@@ -609,16 +610,121 @@ private fun AssetsSection(doc: ProfileDoc) {
     }
 }
 
+/** Removes the loan linked to the asset with [assetId] (when the asset itself is removed). */
+private fun removeAssetLoan(doc: ProfileDoc, assetId: String) {
+    if (assetId.isBlank()) return
+    val left = doc.list("liabilities").filter { (it["linkedAssetId"] as? JsonPrimitive)?.content != assetId }
+    if (left.size != doc.list("liabilities").size) doc.set("liabilities", JsonArray(left))
+}
+
+/**
+ * "Loan on this property" inside a real-estate / business asset: a liability linked to it by `linkedAssetId` (also
+ * listed, and editable, under Liabilities). Balance, rate, payment and payoff year: any two with the rate give the third
+ * (the same rules as the kiosk's Loans.cs).
+ */
+@Composable
+private fun PropertyLoan(doc: ProfileDoc, b: String) {
+    val type = doc.str("$b.type")
+    val assetId = doc.str("$b.id")
+    val what = if (type == "realEstate") "property" else "business"
+    val loans = doc.list("liabilities")
+    val li = if (assetId.isBlank()) -1 else loans.indexOfFirst { (it["linkedAssetId"] as? JsonPrimitive)?.content == assetId }
+    Text("Loan on this $what", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+    if (li < 0) {
+        Hint("Any ${if (type == "realEstate") "mortgage" else "loan"} on it? Add the balance so the plan counts your equity, not the full value.")
+        RetButton("+ Add a loan", SideCarColors.Cobalt) {
+            val id = assetId.ifBlank { newId("oa_").also { doc.set("$b.id", it) } }
+            val name = doc.str("$b.name").trim().ifBlank { if (type == "realEstate") "the property" else "the business" }
+            val owner = if (doc.married) doc.num("$b.owner").toInt().coerceIn(0, 2) else 0
+            doc.add("liabilities", buildJsonObject {
+                put("id", newId("li_")); put("name", (if (type == "realEstate") "Mortgage on " else "Loan on ") + name)
+                put("kind", if (type == "realEstate") "mortgage" else "loan"); put("balance", 0); put("rate", 0.065)
+                put("monthlyPayment", 0); put("payoffYear", 0); put("owner", owner); put("linkedAssetId", id)
+            })
+            doc.set("$b.noLoan", false)
+        }
+        if (type == "realEstate") Toggle("No loan", doc, "$b.noLoan")
+        return
+    }
+    val l = "liabilities.$li"
+    androidx.compose.runtime.key(itemKey(loans[li], li)) {
+        MoneyField("Loan balance", doc, "$l.balance")
+        PctField("Interest rate", doc, "$l.rate", digits = 2)
+        MoneyField("Monthly payment (principal + interest)", doc, "$l.monthlyPayment")
+        NumField("Paid off in (year, 0 = not sure)", doc, "$l.payoffYear", integer = true)
+        val t = LoanMath.resolve(doc.num("$l.balance"), doc.num("$l.rate"), doc.num("$l.monthlyPayment"), doc.num("$l.payoffYear").toInt())
+        Hint("Equity ${RetFormat.money(maxOf(0.0, doc.num("$b.value")) - t.balance)} (value less the loan)." + LoanMath.describe(t).let { if (it.isEmpty()) "" else " $it" })
+        RetButton("Remove the loan", SideCarColors.PanelBorder) { doc.removeAt("liabilities", li) }
+    }
+}
+
+/** Standard monthly amortization, counted from this month (the same as the kiosk's Loans.cs). */
+internal object LoanMath {
+    data class Terms(val balance: Double, val monthly: Double, val payoffYear: Int?, val months: Int?, val derived: String)
+
+    fun payment(balance: Double, rate: Double, months: Int): Double {
+        if (balance <= 0 || months <= 0) return 0.0
+        val i = rate / 12
+        return if (i <= 0) balance / months else balance * i / (1 - Math.pow(1 + i, -months.toDouble()))
+    }
+
+    fun monthsToPayoff(balance: Double, rate: Double, monthly: Double): Int? {
+        if (balance <= 0) return 0
+        if (monthly <= 0) return null
+        val i = rate / 12
+        if (i <= 0) return kotlin.math.ceil(balance / monthly - 0.01).toInt()
+        if (monthly <= balance * i + 1e-9) return null
+        return kotlin.math.ceil(-kotlin.math.ln(1 - balance * i / monthly) / kotlin.math.ln(1 + i) - 0.01).toInt()
+    }
+
+    fun balance(monthly: Double, rate: Double, months: Int): Double {
+        if (monthly <= 0 || months <= 0) return 0.0
+        val i = rate / 12
+        return if (i <= 0) monthly * months else monthly * (1 - Math.pow(1 + i, -months.toDouble())) / i
+    }
+
+    fun resolve(balance: Double, rate: Double, monthly: Double, payoffYear: Int, today: java.time.LocalDate = java.time.LocalDate.now()): Terms {
+        var bal = maxOf(0.0, balance); var pay = maxOf(0.0, monthly); val r = maxOf(0.0, rate)
+        var derived = ""
+        val until = maxOf(1, (payoffYear - today.year) * 12 + 13 - today.monthValue)
+        val given = payoffYear >= today.year
+        if (bal > 0 && pay <= 0 && given) { pay = payment(bal, r, until); derived = "payment" }
+        else if (bal <= 0 && pay > 0 && given) { bal = balance(pay, r, until); derived = "balance" }
+        val months = monthsToPayoff(bal, r, pay)
+        val year = if (months != null && bal > 0) today.year + (today.monthValue - 1 + maxOf(1, months) - 1) / 12 else null
+        if (derived.isEmpty() && bal > 0 && year != null) derived = "payoff"
+        return Terms(bal, pay, year, months, derived)
+    }
+
+    fun describe(t: Terms): String {
+        if (t.balance <= 0) return if (t.monthly > 0) "Add the balance, or the year it's paid off to work it out." else ""
+        if (t.monthly <= 0) return "Add the monthly payment (principal + interest) or the year it's paid off."
+        if (t.months == null) return "That payment doesn't cover the interest, so the balance never comes down."
+        val s = when (t.derived) {
+            "payment" -> "Payment works out to ${RetFormat.money(t.monthly)} a month (principal + interest). "
+            "balance" -> "Balance works out to ${RetFormat.money(t.balance)}. "
+            else -> ""
+        }
+        return s + "Paid off in ${t.payoffYear} (${t.months} payment${if (t.months == 1) "" else "s"} left)."
+    }
+}
+
 @Composable
 private fun DebtsSection(doc: ProfileDoc) {
+    val assets = doc.list("outsideAssets")
     doc.list("liabilities").forEachIndexed { i, item -> androidx.compose.runtime.key(itemKey(item, i)) {
         val b = "liabilities.$i"
+        val linked = doc.str("$b.linkedAssetId")
+        val on = if (linked.isBlank()) null else assets.firstOrNull { (it["id"] as? JsonPrimitive)?.content == linked }
         RetGroup(doc.str("$b.name").ifBlank { "Liability ${i + 1}" }, onRemove = { doc.removeAt("liabilities", i) }) {
+            if (on != null) Hint("On ${(on["name"] as? JsonPrimitive)?.content?.ifBlank { null } ?: "a property"} · also edited in its asset card")
             TextField("Name", doc.str("$b.name")) { doc.set("$b.name", it) }
-            Choice("Kind", listOf("mortgage" to "Mortgage", "heloc" to "HELOC", "auto" to "Auto", "student" to "Student", "other" to "Other"), doc.str("$b.kind", "mortgage")) { doc.set("$b.kind", it) }
+            Choice("Kind", listOf("mortgage" to "Mortgage", "heloc" to "HELOC", "auto" to "Auto", "student" to "Student", "loan" to "Business loan", "other" to "Other"), doc.str("$b.kind", "mortgage")) { doc.set("$b.kind", it) }
             MoneyField("Balance", doc, "$b.balance")
             PctField("Interest rate", doc, "$b.rate", digits = 2)
-            MoneyField("Monthly payment", doc, "$b.monthlyPayment")
+            MoneyField("Monthly payment (principal + interest)", doc, "$b.monthlyPayment")
+            NumField("Paid off in (year, 0 = not sure)", doc, "$b.payoffYear", integer = true)
+            LoanMath.describe(LoanMath.resolve(doc.num("$b.balance"), doc.num("$b.rate"), doc.num("$b.monthlyPayment"), doc.num("$b.payoffYear").toInt())).let { if (it.isNotEmpty()) Hint(it) }
             OwnerChoice(doc, "$b.owner", "debt", def = 2)
         }
     } }

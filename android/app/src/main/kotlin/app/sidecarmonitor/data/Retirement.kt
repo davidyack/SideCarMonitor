@@ -131,6 +131,8 @@ data class RetHeadline(
     // [Total]
     val netWorth: Double = 0.0, val investable: Double = 0.0, val liabilities: Double = 0.0, val medianEndWealth: Double = 0.0,
     val p10EndWealth: Double = 0.0, val medianLegacy: Double = 0.0, val baseLegacy: Double = 0.0,
+    /** Real estate / business net of the loans linked to them. */
+    val propertyEquity: Double = 0.0,
 )
 
 /** [value] is a [Total]; [pct] always shows. */

@@ -368,7 +368,9 @@ public static class Advisor
     private static EstateOut EstateFor(RetirementProfile p, RetirementProfile raw, Household h, PathResult baseRun, FederalYear fed, IReadOnlyList<AccountBalance> accounts, DateOnly today)
     {
         var e = new EstateOut { Exemption = fed.EstateExclusion * (h.Married ? 2 : 1) };
-        var estateNow = h.Taxable + h.Cash + h.PreTax[0] + h.PreTax[1] + h.Roth[0] + h.Roth[1] + h.Hsa + h.Illiquids.Sum(i => i.Value) + p.Estate.LifeInsurance - h.Debts.Sum(d => d.Balance);
+        // Property counts at its equity (value less the loan on it); other debts come off the total.
+        var estateNow = h.Taxable + h.Cash + h.PreTax[0] + h.PreTax[1] + h.Roth[0] + h.Roth[1] + h.Hsa + h.IlliquidEquity() + p.Estate.LifeInsurance
+            - h.Debts.Where(d => d.Asset < 0).Sum(d => d.Balance);
         e.Estate = Math.Round(Math.Max(estateNow, baseRun.EndNetWorthReal));
         e.BelowExemption = e.Estate < e.Exemption;
         var end = baseRun.Rows![^1];

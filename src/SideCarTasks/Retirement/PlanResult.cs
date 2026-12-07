@@ -159,6 +159,8 @@ public sealed class Headline
     [Total] public double NetWorth { get; set; }
     [Total] public double Investable { get; set; }
     [Total] public double Liabilities { get; set; }
+    /// <summary>Real estate, business and other illiquid assets net of the loans linked to them (equity, not full value).</summary>
+    [Total] public double PropertyEquity { get; set; }
     [Total] public double MedianEndWealth { get; set; }
     [Total] public double P10EndWealth { get; set; }
     [Total] public double MedianLegacy { get; set; }

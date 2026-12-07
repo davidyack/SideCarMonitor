@@ -49,6 +49,10 @@ public sealed class YearRow
     public double Irmaa { get; set; }
     public double Ltc { get; set; }
     public double Debt { get; set; }
+    /// <summary>A property / business sale: the loan on it paid off from the proceeds (nominal; the rest goes to taxable).</summary>
+    public double SaleLoanPayoff { get; set; }
+    /// <summary>A property / business sale: net proceeds added to the taxable account (nominal).</summary>
+    public double SaleProceeds { get; set; }
     public double FederalTax { get; set; }
     public double StateTax { get; set; }
     public double PayrollTax { get; set; }
@@ -389,15 +393,22 @@ public static class Projection
             var discretionary = h.Discretionary * I * discMult * Math.Pow(1 - h.DiscDecline, Math.Max(0, spendAge - 75)) * survF * fy;
             var goalsD = h.GoalDisc[t] * I;
             var givingF = h.Giving * I;
+            // Debts amortize month by month (12 payments a year; the first plan year pays its remaining months, e.g. 1
+            // from Dec 6). A loan's payment stops once it's paid off; a payment that doesn't cover the interest lets the
+            // balance grow.
             double debtPay = 0;
+            var payMonths = fy >= 1 ? 12 : (int)Math.Round(12 * fy);
             for (var i = 0; i < debt.Length; i++)
             {
                 if (debt[i] <= 0) continue;
                 var d = h.Debts[i];
-                var interest = debt[i] * d.Rate * fy;
-                var pay = Math.Min(d.Monthly * 12 * fy, debt[i] + interest);
-                debt[i] = Math.Max(0, debt[i] + interest - pay);
-                debtPay += pay;
+                for (var m = 0; m < payMonths && debt[i] > 0; m++)
+                {
+                    var interest = debt[i] * d.Rate / 12;
+                    var pay = Math.Min(d.Monthly, debt[i] + interest);
+                    debt[i] = Math.Max(0, debt[i] + interest - pay);
+                    debtPay += pay;
+                }
             }
 
             // ---- RMDs and QCDs (the whole year's, of which the plan year carries its share) ----
@@ -420,9 +431,18 @@ public static class Projection
             double p0 = pre0 - rmd0, p1 = pre1 - rmd1; // pre-tax left after RMD
 
             // ---- Business / property sale ----
-            double saleProceeds = 0, saleGain = 0;
+            double saleProceeds = 0, saleGain = 0, salePayoff = 0;
             for (var i = 0; i < illV.Length; i++)
-                if (h.Illiquids[i].SaleYear == Y && illV[i] > 0) { saleProceeds += illV[i]; saleGain += Math.Max(0, illV[i] - illB[i]); illV[i] = 0; }
+                if (h.Illiquids[i].SaleYear == Y && illV[i] > 0)
+                {
+                    // The gain is on the price; the loan on the property is paid off from the proceeds first (an
+                    // underwater loan keeps its remainder and its payments).
+                    var proceeds = illV[i];
+                    saleGain += Math.Max(0, illV[i] - illB[i]); illV[i] = 0;
+                    for (var j = 0; j < debt.Length; j++)
+                        if (h.Debts[j].Asset == i && debt[j] > 0) { var payoff = Math.Min(debt[j], proceeds); debt[j] -= payoff; proceeds -= payoff; salePayoff += payoff; }
+                    saleProceeds += proceeds;
+                }
 
             // ---- Investment income inside the taxable account (annual rate on today's balance) ----
             var qualYieldF = taxable * (wT[0] * h.Yield[0] + wT[1] * h.Yield[1]);
@@ -672,7 +692,7 @@ public static class Projection
                     Rmd = rmd0 + rmd1, Qcd = qcd0 + qcd1, RmdFull = rmd0F + rmd1F, QcdFull = qcd0F + qcd1F,
                     WdTaxable = wTax, WdPretax = wPre0 + wPre1, WdRoth = wRoth0 + wRoth1, WdHsa = wHsa, WdCash = wCash, Conversion = conv, ConversionTax = convTax,
                     Contributions = employeeOut + match, Essential = essential, Discretionary = discretionary, Goals = goalsE + goalsD, Giving = giving,
-                    Healthcare = health, Irmaa = irmaa, Ltc = ltc, Debt = debtPay, FederalTax = fedCash, StateTax = coCash, PayrollTax = payroll + penalty,
+                    Healthcare = health, Irmaa = irmaa, Ltc = ltc, Debt = debtPay, SaleLoanPayoff = salePayoff, SaleProceeds = saleProceeds, FederalTax = fedCash, StateTax = coCash, PayrollTax = payroll + penalty,
                     TotalTax = T, Agi = tr.Agi, Magi = tr.Magi, TaxableIncome = tr.TaxableIncome, QbiDeduction = tr.QbiDeduction,
                     Bracket = tr.TaxableIncome > 0 ? tr.MarginalRate : 0, IrmaaTier = irmaaTierYear, GainsRealized = gain + saleGain,
                     EndTaxable = taxable, EndBasis = basis, EndPretax = pre0 + pre1, EndRoth = roth0 + roth1, EndHsa = hsa, EndCash = cash,

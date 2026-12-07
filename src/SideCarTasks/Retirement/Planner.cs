@@ -89,6 +89,7 @@ public static class Planner
         hl.Investable = Math.Round(liquid);
         hl.Liabilities = Math.Round(h.Debts.Sum(d => d.Balance));
         hl.NetWorth = Math.Round(liquid + h.Illiquids.Sum(i => i.Value) - hl.Liabilities);
+        hl.PropertyEquity = Math.Round(h.IlliquidEquity());
         hl.MedianEndWealth = Math.Round(head.MedianEndReal);
         hl.P10EndWealth = Math.Round(head.P10EndReal);
         hl.MedianLegacy = Math.Round(mcPar.MedianLegacyReal);

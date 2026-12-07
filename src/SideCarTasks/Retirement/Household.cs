@@ -89,10 +89,15 @@ public sealed class Household
     public double IntlShare = 0.25;
     public double StockAtRetire, StockAt85;   // glide path (0 = off)
 
-    public sealed record Illiquid(string Name, string Type, double Value, double Basis, double Growth, bool Spendable, int SaleYear);
+    public sealed record Illiquid(string Name, string Type, double Value, double Basis, double Growth, bool Spendable, int SaleYear, string Id = "");
     public List<Illiquid> Illiquids = [];
-    public sealed record Debt(string Name, double Balance, double Rate, double Monthly);
+    /// <summary>A debt; <paramref name="Asset"/> is the index in <see cref="Illiquids"/> of the property it's on (-1 = none):
+    /// it counts against that property's equity and is paid off from its sale.</summary>
+    public sealed record Debt(string Name, double Balance, double Rate, double Monthly, int Asset = -1);
     public List<Debt> Debts = [];
+
+    /// <summary>Illiquid assets (real estate, business...) net of the loans linked to them: the equity.</summary>
+    public double IlliquidEquity() => Illiquids.Sum(i => i.Value) - Debts.Where(d => d.Asset >= 0).Sum(d => d.Balance);
 
     // Strategy
     public string Withdrawal = "conventional";
@@ -266,7 +271,7 @@ public sealed class Household
                     h.Cash += v * cash; h.Taxable += v * (1 - cash); h.TaxableBasis += (o.CostBasis ?? v) * (1 - cash); h.TaxableByOwner[towner] += v * (1 - cash);
                     AddMix("taxable", v * (1 - cash), us, intl, bonds, 0); break;
                 default:
-                    h.Illiquids.Add(new Illiquid(o.Name, o.Type, v, o.CostBasis ?? v, o.Growth, o.Spendable, o.SaleYear)); break;
+                    h.Illiquids.Add(new Illiquid(o.Name, o.Type, v, o.CostBasis ?? v, o.Growth, o.Spendable, o.SaleYear, o.Id ?? "")); break;
             }
         }
         double[] Norm(double[] m, double[] fallback) { var t = m.Sum(); return t <= 0 ? fallback : m.Select(x => x / t).ToArray(); }
@@ -277,7 +282,14 @@ public sealed class Household
         var allW = new double[4];
         foreach (var m in w.Values) for (var k = 0; k < 4; k++) allW[k] += m[k];
         h.IntlShare = allW[0] + allW[1] > 0 ? allW[1] / (allW[0] + allW[1]) : 0.25;
-        foreach (var l in p.Liabilities) if (l.Balance > 0) h.Debts.Add(new Debt(l.Name, l.Balance, l.Rate, l.MonthlyPayment));
+        foreach (var l in p.Liabilities)
+        {
+            // Balance, payment and payoff year: any two (with the rate) give the third (Loans.Resolve).
+            var terms = Loans.Resolve(l, today);
+            if (terms.Balance <= 0) continue;
+            var asset = string.IsNullOrEmpty(l.LinkedAssetId) ? -1 : h.Illiquids.FindIndex(i => i.Id == l.LinkedAssetId);
+            h.Debts.Add(new Debt(l.Name, terms.Balance, l.Rate, terms.Monthly, asset));
+        }
 
         // Strategy
         var st = p.Strategy;

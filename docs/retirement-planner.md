@@ -64,7 +64,8 @@ one-off items (a conversion, a sale). `thisYear` reports what has to happen by D
   after FRA (reduction factor refigured, 20 CFR 404.412), and survivor benefits use the refigured claim.
 - Pensions / annuities: nominal from their start age with their own COLA and survivor percentage.
 - Spending: essential + discretionary (discretionary falls `discretionaryDeclineAfter75` a year from 75: the "spending
-  smile"), goals (one-off or repeating, essential or not), giving, debts (amortized), healthcare: pre-65 coverage per
+  smile"), goals (one-off or repeating, essential or not), giving, debts (amortized month by month: 12 payments a year,
+  the first plan year pays its remaining months; the payment stops at payoff; see Loans below), healthcare: pre-65 coverage per
   person after leaving work (by month, before 65); from Medicare (65, or retirement when employer coverage continues
   past 65), Part B and the Part D IRMAA surcharge from the tables, plus Medigap/Advantage + Part D + out-of-pocket from
   the profile; all growing at healthcare inflation (5% default). **IRMAA** looks back two years at the return filed for
@@ -162,6 +163,23 @@ tax types guessed from their names and default owners; healthcare, returns and i
 with only birth dates always plans (`RetirementProfile.Default`). There's no forced wizard: the full sectioned editor
 stays for anyone who wants every field.
 
+**Loans on a property** (`Loans.cs`, unit tested in `RetirementLoanTests.cs`): a real-estate or business outside
+asset has a "Loan on this property" block in its card on the kiosk, desk and phone: balance, rate, monthly payment
+(principal + interest) and an optional "paid off in" year. It's a `Liability` with `linkedAssetId` set to the asset
+(kind `mortgage` for real estate, `loan` for a business), created by Add a loan, removed by Remove loan or with the
+asset; the Liabilities list still shows every debt, a linked one with "On <asset>", editable in either place. Any two
+of balance, payment and payoff year (with the rate) give the third by standard amortization (`Loans.Resolve`; months
+count from this month through December of the payoff year; a payment entered wins over the year; a payment below the
+interest is flagged as never paying off). The projection pays each debt monthly from cash flow (it's part of the
+year's need) until it's paid off. Net worth and the estate snapshot count property at its equity (value less the
+linked loan; `headline.propertyEquity`); in a sale year the linked loan is paid off from the price first (`YearRow.SaleLoanPayoff`
+in the projection) and only the rest (`SaleProceeds`) goes to the taxable account; the capital gain is still on the
+price less basis; an underwater loan keeps its remainder and payments. Normalize turns a link to a missing asset into a
+plain debt and keeps one loan per asset. Real estate with no loan accounted for (none linked, not matched by a debt
+named after it or a spare unlinked mortgage / HELOC, not marked `noLoan`) adds the checklist item "Any mortgage on
+<name>?" (`loan`, weight 4, opens Outside assets): "Add the balance so the plan counts your equity, not the full value";
+done once a loan is added or "No loan" is ticked.
+
 **Accuracy** (`PlanResult.accuracy`, also top-level `accuracy` on `GET /api/retirement`): a 0-100 `score` = the weight
 of the relevant inputs that are entered over all relevant inputs, `level` Basic (< 50) / Good (50-84) / Detailed (85+),
 `items` (open, most valuable first), `skipped`, `doneCount` / `totalCount`, `summary`, `assumptions` [{field, label,
@@ -170,7 +188,7 @@ Medicare extras, guessed account types, missing cost basis / MAGI, nothing outsi
 returns / inflation / plan-to age) and `warnings` (statement vs earnings-record cross-checks, which aren't checklist
 items). Items (weight): birth dates (15), Social Security statement (20), account tax types (12; open while any Stocks
 portfolio has no explicit link), essential / discretionary split (12), accounts outside Stocks (10; 14 when there are
-no accounts at all), pensions (6), healthcare (8), prior-year MAGI (5; only within a year of Medicare), cost basis for
+no accounts at all), a loan on each property (4; only with real estate entered; see Loans), pensions (6), healthcare (8), prior-year MAGI (5; only within a year of Medicare), cost basis for
 taxable accounts (6; Stocks holdings without cost → `link: "stocks"`, outside ones → the Outside assets section), pay and
 savings (6; only while someone still works). Detection comes from the data where it can, else from the profile's
 `confirmed` list (a section was saved, so its values are real even when they equal a default). The Social Security,
@@ -336,7 +354,7 @@ the outbox with an Idempotency-Key; what-ifs are live-only (never queued).
 historicalSuccess, paths, model, verdict,
 canRetireAnswer, retireAge, earliestRetireAge, currentSpending, sustainableSpending80, sustainableSpending90,
 essentialCoveredPct, guaranteedIncome, essentialNeed, guaranteedYear, lifetimeTax, lifetimeIrmaa, effectiveTaxRate,
-**netWorth, investable, liabilities, medianEndWealth, p10EndWealth, medianLegacy, baseLegacy**};
+**netWorth, investable, liabilities, propertyEquity, medianEndWealth, p10EndWealth, medianLegacy, baseLegacy**};
 `household` {people [{name, age, birthYear, retireAge, claimAge, lifeExpectancy, rmdAge, fraAge, pia, piaEstimated}],
 married, startYear, endYear, retireYear, state}; `buckets` [{type, label, **value**, pct}];
 `years` [{year, ages, alive, wages, business, ssPrimary, ssSpouse, pensions, rmd, qcd, wdTaxable, wdPretax, wdRoth,
@@ -407,7 +425,8 @@ medigapShare}, `income` [{id, name,
 kind, owner, annual, startAge, endAge, cola, survivorPct, taxable, guaranteed}], `accounts` [{portfolioId, taxType
 (roth|pretax|taxable|hsa|cash), owner (0 primary | 1 spouse | 2 joint, joint only for taxable / cash), include}], `outsideAssets` [{id, name, type (roth|pretax|taxable|hsa|cash|
 realEstate|business|insurance|other), owner, value, costBasis, stockPct, bondPct, cashPct, intlShare, growth, spendable,
-saleYear}], `liabilities` [{id, name, kind, balance, rate, monthlyPayment, owner (default 2 joint)}], `strategy` {withdrawal, rothConversion
+saleYear, noLoan}], `liabilities` [{id, name, kind, balance, rate, monthlyPayment, payoffYear (0 = not given), owner
+(default 2 joint), linkedAssetId (the outside asset it's on, or empty)}], `strategy` {withdrawal, rothConversion
 (auto|none|bracket|irmaa|fixed), conversionBracket, conversionAmount, irmaaMaxTier, guardrails, bucketYears,
 saveSurplus, conversionEnd (life|rmd)}, `assumptions` {inflation, returnAdjust, classes {id: [mean, vol]}, heirsTaxRate, stockPctAtRetirement,
 stockPctAt85, paths, fatTails, model, ssDiscountRate (0.02), ssInvestReturn (0 = plan's)}, `giving` {annual, useQcd, otherItemized}, `estate` {beneficiariesReviewed,

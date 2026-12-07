@@ -82,12 +82,35 @@ public static class Accuracy
     }
 
     public const string Birth = "birth", Ss = "ss", Accounts = "accounts", Spending = "spending", Outside = "outside", Income = "income",
-        Healthcare = "healthcare", Magi = "magi", Basis = "basis", Work = "work";
+        Healthcare = "healthcare", Magi = "magi", Basis = "basis", Work = "work", Loan = "loan";
 
     /// <summary>Sections the old full setup wizard walked through (a finished version-2 profile has them entered).</summary>
     public static readonly string[] WizardSections = [Spending, Healthcare, Outside, Income, Work];
 
-    public static readonly string[] AllItems = [Birth, Ss, Accounts, Spending, Outside, Income, Healthcare, Magi, Basis, Work];
+    public static readonly string[] AllItems = [Birth, Ss, Accounts, Spending, Outside, Loan, Income, Healthcare, Magi, Basis, Work];
+
+    /// <summary>Real-estate assets with no loan accounted for: none linked, not marked "No loan", and not matched by a
+    /// plain debt named after it or, failing that, an unlinked mortgage / HELOC in the debts list (one per property).</summary>
+    public static List<OutsideAsset> PropertiesWithoutLoan(RetirementProfile p)
+    {
+        var homes = p.OutsideAssets.Where(a => a.Type == "realEstate" && a.Value > 0 && !a.NoLoan && Loans.For(p, a) is null).ToList();
+        var loose = p.Liabilities.Where(l => Loans.AssetOf(p, l) is null).ToList();
+        static bool Names(Liability l, OutsideAsset a) => !string.IsNullOrWhiteSpace(a.Name) && (l.Name ?? "").Contains(a.Name.Trim(), StringComparison.OrdinalIgnoreCase);
+        // Debts named after a property first, then any leftover mortgage / HELOC for the rest.
+        var unmatched = new List<OutsideAsset>();
+        foreach (var a in homes)
+        {
+            var named = loose.FirstOrDefault(l => Names(l, a));
+            if (named is null) unmatched.Add(a); else loose.Remove(named);
+        }
+        var open = new List<OutsideAsset>();
+        foreach (var a in unmatched)
+        {
+            var mortgage = loose.FirstOrDefault(l => l.Kind is "mortgage" or "heloc");
+            if (mortgage is null) open.Add(a); else loose.Remove(mortgage);
+        }
+        return open;
+    }
 
     public static string LevelFor(int score) => score >= 85 ? "Detailed" : score >= 50 ? "Good" : "Basic";
 
@@ -226,6 +249,28 @@ public static class Accuracy
                 item.Detail = none ? "No accounts are linked or entered, so the plan has no savings to draw on." : "Only the Stocks portfolios are counted. A workplace 401(k), an HSA, bank savings or home equity change what you can spend.";
                 item.Impact = none ? "The plan can't be right without savings." : "Anything missing here makes the plan look worse than it is.";
                 o.Assumptions.Add(new AssumedValue { Field = "outsideAssets", Label = "Accounts outside Stocks", Value = "none", Source = "nothing entered", Section = "outside", Item = Outside });
+            }
+            items.Add(item);
+        }
+
+        // ---- A loan on each property (only with real estate entered) ----
+        if (p.OutsideAssets.Any(a => a.Type == "realEstate" && a.Value > 0))
+        {
+            var open = PropertiesWithoutLoan(p);
+            static string NameOf(OutsideAsset a) => string.IsNullOrWhiteSpace(a.Name) ? "the property" : a.Name.Trim();
+            var item = new ImproveItem
+            {
+                Id = Loan, Section = "outside", Weight = 4, Action = "Add the loan",
+                Title = open.Count > 1 ? "Any mortgage on your properties?" : $"Any mortgage on {(open.Count == 1 ? NameOf(open[0]) : "your property")}?",
+            };
+            if (open.Count == 0) item.Status = "done";
+            else
+            {
+                var names = open.Select(NameOf).ToList();
+                item.Detail = $"Any mortgage on {string.Join(", ", names.Take(3))}{(names.Count > 3 ? $" and {names.Count - 3} more" : "")}? Add the balance so the plan counts your equity, not the full value. If there's no loan, mark it \"No loan\".";
+                item.Impact = "A mortgage left out overstates net worth and leaves its payments out of spending.";
+                foreach (var a in open)
+                    o.Assumptions.Add(new AssumedValue { Field = "loan:" + a.Id, Label = $"Loan on {NameOf(a)}", Value = "none", Source = "nothing entered", Section = "outside", Item = Loan });
             }
             items.Add(item);
         }

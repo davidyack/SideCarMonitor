@@ -196,8 +196,11 @@ public sealed class OutsideAsset
     public double Growth { get; set; } = 0.03;
     /// <summary>Counted toward spending money (home equity is off by default: it's shelter, unless you'd downsize).</summary>
     public bool Spendable { get; set; } = true;
-    /// <summary>Sale year for a business / property (proceeds go to taxable after capital-gains tax); 0 = never.</summary>
+    /// <summary>Sale year for a business / property (proceeds go to taxable after capital-gains tax, after paying off the
+    /// loan linked to it); 0 = never.</summary>
     public int SaleYear { get; set; }
+    /// <summary>Real estate / business: the user said there's no loan on it (closes the "Any mortgage?" checklist item).</summary>
+    public bool NoLoan { get; set; }
 }
 
 public sealed class Liability
@@ -210,6 +213,12 @@ public sealed class Liability
     public double MonthlyPayment { get; set; }
     /// <summary>Who owes it: 0 = primary, 1 = spouse, 2 = joint (shown in the editors and the estate notes).</summary>
     public int Owner { get; set; } = 2;
+    /// <summary>The outside asset (real estate / business) this loan is on, or empty. A linked loan is edited from the
+    /// asset's card too, counts against that asset's equity and is paid off from its sale (see <see cref="Loans"/>).</summary>
+    public string LinkedAssetId { get; set; } = "";
+    /// <summary>The year it's paid off (0 = not given). With the balance and rate, it sets the payment when no payment is
+    /// entered, or the balance when only the payment and this are (see <see cref="Loans.Resolve"/>).</summary>
+    public int PayoffYear { get; set; }
 }
 
 public sealed class HealthcareProfile
@@ -441,6 +450,18 @@ public sealed class RetirementProfile
         foreach (var g in Goals) { if (string.IsNullOrEmpty(g.Id)) g.Id = "g_" + Guid.NewGuid().ToString("N")[..10]; g.Repeat = Math.Clamp(g.Repeat, 1, 60); g.Every = Math.Clamp(g.Every, 1, 30); }
         foreach (var i in Income) { if (string.IsNullOrEmpty(i.Id)) i.Id = "in_" + Guid.NewGuid().ToString("N")[..10]; i.Owner = Math.Clamp(i.Owner, 0, 1); i.SurvivorPct = Math.Clamp(i.SurvivorPct, 0, 1); }
         foreach (var l in Liabilities) { if (string.IsNullOrEmpty(l.Id)) l.Id = "li_" + Guid.NewGuid().ToString("N")[..10]; l.Owner = Married ? Math.Clamp(l.Owner, 0, 2) : 0; }
+        // Loans on a property: a link to an asset that's gone becomes a plain debt (nothing vanishes silently), one loan
+        // per asset, and an asset with a loan isn't "no loan".
+        var assetIds = OutsideAssets.Select(a => a.Id).ToHashSet();
+        var linked = new HashSet<string>();
+        foreach (var l in Liabilities)
+        {
+            l.LinkedAssetId = (l.LinkedAssetId ?? "").Trim();
+            if (l.LinkedAssetId.Length > 0 && (!assetIds.Contains(l.LinkedAssetId) || !linked.Add(l.LinkedAssetId))) l.LinkedAssetId = "";
+            l.Balance = Math.Max(0, l.Balance); l.Rate = Math.Clamp(l.Rate, 0, 0.5); l.MonthlyPayment = Math.Max(0, l.MonthlyPayment);
+            l.PayoffYear = l.PayoffYear is >= 1950 and <= 2150 ? l.PayoffYear : 0;
+        }
+        foreach (var a in OutsideAssets) if (linked.Contains(a.Id)) a.NoLoan = false;
         foreach (var p in new[] { Primary, Spouse }.OfType<PersonProfile>()) p.BusinessW2Wages = Math.Max(0, p.BusinessW2Wages);
         Healthcare.Pre65PremiumShare = Math.Clamp(Healthcare.Pre65PremiumShare, 0, 1);
         Healthcare.MedigapShare = Math.Clamp(Healthcare.MedigapShare, 0, 1);

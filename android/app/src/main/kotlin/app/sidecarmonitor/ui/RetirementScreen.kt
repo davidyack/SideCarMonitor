@@ -511,6 +511,7 @@ private fun Overview(plan: RetPlan, info: RetirementInfo, onSection: (String) ->
     Card("Net worth", if (LocalRetReveal.current) null else "tap the eye to show") {
         StatRow({ m -> Stat("Net worth", total(h.netWorth), m) }, { m -> Stat("Investable", total(h.investable), m) })
         StatRow({ m -> Stat("Liabilities", total(h.liabilities), m) }, { m -> Stat("Median at the end", total(h.medianEndWealth), m, "10th pct ${totalShort(h.p10EndWealth)}") })
+        if (kotlin.math.abs(h.propertyEquity) >= 1) KV("Property equity (value less loans)", total(h.propertyEquity))
         KV("Median after-tax legacy", total(h.medianLegacy))
     }
 
