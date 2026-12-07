@@ -42,6 +42,13 @@ public sealed record YearEndFacts
     public double HsaContributing { get; init; }
     public IReadOnlyList<(string Name, double Max)> BusinessPlans { get; init; } = [];
     public bool SelfEmployed { get; init; }
+    /// <summary>The plan's conversion strategy in words ("Filling the 22% bracket"), for the Workstream card.</summary>
+    public string? RothStrategy { get; init; }
+    /// <summary>MAGI that still fits under the next IRMAA tier this year (null when no one will be on Medicare then).</summary>
+    public double? IrmaaHeadroom { get; init; }
+    /// <summary>Accounts tagged pre-tax (traditional IRA / 401(k)) and Roth, by name: where a conversion or RMD comes from and goes.</summary>
+    public IReadOnlyList<string> PretaxAccounts { get; init; } = [];
+    public IReadOnlyList<string> RothAccounts { get; init; } = [];
 }
 
 public sealed record HarvestInput
@@ -73,7 +80,11 @@ public sealed record YearEndItem(string Title, string Detail, string Deadline, s
 public sealed record TaxEffect(decimal Tax, decimal Deduction, decimal Carryforward, decimal NetShort, decimal NetLong);
 public sealed record HarvestResult(bool NeedsTagging, IReadOnlyList<string> TaxableAccounts, IReadOnlyList<HarvestCandidate> Candidates, IReadOnlyList<GainCandidate> Gains,
     decimal? GainRoom, IReadOnlyList<HarvestPlan> Plans, string Recommended, string Headline, string Why, string Confidence, IReadOnlyList<YearEndItem> Checklist,
-    int DaysLeft, string RatesNote, IReadOnlyList<string> Notes);
+    int DaysLeft, string RatesNote, IReadOnlyList<string> Notes)
+{
+    /// <summary>The plan's year-end facts the checklist came from (for the Workstream card's "also before Dec 31").</summary>
+    public YearEndFacts Facts { get; init; } = new();
+}
 
 /// <summary>
 /// Year-end tax harvesting (pure, unit tested). Only accounts tagged taxable in the retirement profile count (Roth /
@@ -264,7 +275,8 @@ public static class TaxHarvest
         var plans = Plans(input, candidates);
         var (rec, headline, why, conf) = Recommend(input, candidates, plans, needsTagging, taxableNames.Count, gains);
         var ratesNote = input.Rates.FromPlan ? input.Rates.Note : input.Rates.Note + " (no retirement plan: set it up for your real bracket)";
-        return new HarvestResult(needsTagging, taxableNames, candidates, gains, input.GainRoom, plans, rec, headline, why, conf, Checklist(input, daysLeft, gains), daysLeft, ratesNote, notes);
+        return new HarvestResult(needsTagging, taxableNames, candidates, gains, input.GainRoom, plans, rec, headline, why, conf, Checklist(input, daysLeft, gains), daysLeft, ratesNote, notes)
+            { Facts = input.Facts };
     }
 
     /// <summary>Wash-sale flags for selling <paramref name="p"/> today: a buy of the same or a same-index security in
