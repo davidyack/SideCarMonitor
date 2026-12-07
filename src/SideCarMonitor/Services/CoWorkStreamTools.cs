@@ -227,7 +227,7 @@ public static class CoWorkStreamTools
     private static readonly Lock LogLock = new();
 
     /// <summary>Tool, time, card id, action (or publish kind) and ok/error only: never card text.</summary>
-    private static void Log(string tool, string? id, string? action, bool ok, string? error = null)
+    internal static void Log(string tool, string? id, string? action, bool ok, string? error = null)
     {
         var entry = new JsonObject { ["at"] = DateTime.Now.ToString("o"), ["tool"] = tool, ["result"] = ok ? "ok" : "error" };
         if (CoWorkStream.IsValidId(id)) entry["id"] = id;

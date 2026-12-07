@@ -16,7 +16,8 @@
     "popup": true,
     "speak": true,
     "quietFrom": 22,
-    "quietUntil": 7
+    "quietUntil": 7,
+    "publish": true                // SideCar's own cards: incidents from System alerts, decisions for to-do review questions
   },
   "stocks": {
     // Stocks tile: read-only Tradier market data. Token: %APPDATA%\\SideCarMonitor\\tradier-token.txt
