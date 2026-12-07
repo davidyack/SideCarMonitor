@@ -89,7 +89,7 @@ public sealed class Household
     public double IntlShare = 0.25;
     public double StockAtRetire, StockAt85;   // glide path (0 = off)
 
-    public sealed record Illiquid(string Name, string Type, double Value, double Basis, double Growth, bool Spendable, int SaleYear, string Id = "");
+    public sealed record Illiquid(string Name, string Type, double Value, double Basis, double Growth, bool Spendable, int SaleYear, string Id = "", bool PrimaryHome = false);
     public List<Illiquid> Illiquids = [];
     /// <summary>A debt; <paramref name="Asset"/> is the index in <see cref="Illiquids"/> of the property it's on (-1 = none):
     /// it counts against that property's equity and is paid off from its sale.</summary>
@@ -276,7 +276,7 @@ public sealed class Household
                     h.Cash += v * cash; h.Taxable += v * (1 - cash); h.TaxableBasis += (o.CostBasis ?? v) * (1 - cash); h.TaxableByOwner[towner] += v * (1 - cash);
                     AddMix("taxable", v * (1 - cash), us, intl, bonds, 0); break;
                 default:
-                    h.Illiquids.Add(new Illiquid(o.Name, o.Type, v, o.CostBasis ?? v, o.Growth, o.Spendable, o.SaleYear, o.Id ?? "")); break;
+                    h.Illiquids.Add(new Illiquid(o.Name, o.Type, v, o.CostBasis ?? v, o.Growth, o.Spendable, o.SaleYear, o.Id ?? "", Section121.IsPrimary(o, profile.OutsideAssets))); break;
             }
         }
         double[] Norm(double[] m, double[] fallback) { var t = m.Sum(); return t <= 0 ? fallback : m.Select(x => x / t).ToArray(); }
@@ -302,7 +302,7 @@ public sealed class Household
             var sold = h.Illiquids.FindIndex(i => i.Id == (o.Id ?? "") && i.SaleYear == o.SaleYear);
             if (sold < 0 || string.IsNullOrEmpty(o.Id)) continue;
             var name = "Next home" + (string.IsNullOrWhiteSpace(o.Name) ? "" : " (after " + o.Name.Trim() + ")");
-            h.Illiquids.Add(new Illiquid(name, "realEstate", 0, 0, r.Growth ?? o.Growth, false, 0, o.Id + "_next"));
+            h.Illiquids.Add(new Illiquid(name, "realEstate", 0, 0, r.Growth ?? o.Growth, false, 0, o.Id + "_next", Section121.IsPrimary(o, profile.OutsideAssets)));
             var home = h.Illiquids.Count - 1;
             var loan = Math.Clamp(r.LoanAmount, 0, r.Price);
             var debt = -1;
@@ -374,4 +374,22 @@ public sealed class Household
         }
         return h;
     }
+}
+
+/// <summary>IRC §121: up to $250,000 of gain on selling your main home ($500,000 married filing jointly) is excluded,
+/// if owned and lived in 2 of the last 5 years (assumed). The amounts are fixed in the statute, not indexed.</summary>
+public static class Section121
+{
+    public const double Single = 250_000, Joint = 500_000;
+
+    public static bool IsPrimary(OutsideAsset o, IEnumerable<OutsideAsset> all)
+    {
+        if (o.Type != "realEstate") return false;
+        if (o.PrimaryHome is { } explicitFlag) return explicitFlag;
+        var re = all.Where(a => a.Type == "realEstate").ToList();
+        if (re.Any(a => a.PrimaryHome == true)) return false;
+        return re.Where(a => a.PrimaryHome != false).OrderByDescending(a => a.Value).FirstOrDefault() == o;
+    }
+
+    public static double Exclusion(bool jointReturn) => jointReturn ? Joint : Single;
 }

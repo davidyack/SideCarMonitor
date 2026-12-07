@@ -192,8 +192,10 @@ included in `goals`). From then on it's a property of its own (value = price, ba
 end-of-plan net worth and legacy, and the half step-up at the first death), and the new mortgage is a debt linked to
 it that amortizes monthly from the next year (its payments are part of the year's need, so success, the "Loan payments
 in retirement" diagnosis and the year table see them). The year table adds `homePurchase`, `endProperty` and `endDebt`
-([Total] for the last two). The "Any mortgage on <name>?" checklist item is about today's loans only. No home-sale
-exclusion and no property taxes / insurance are modeled (those belong in spending). The editors on all three apps show,
+([Total] for the last two). The "Any mortgage on <name>?" checklist item is about today's loans only. Selling the main
+home gets the IRC §121 exclusion (`Section121`: $500k of gain on a joint return while both are alive, else $250k; the
+2-of-5-years use test is assumed; `OutsideAsset.primaryHome`, null = the largest real-estate asset); other property's
+gain is taxed in full. No property taxes / insurance are modeled (those belong in spending). The editors on all three apps show,
 under Sale year (only when one is set), "Then buy a home": price (today's $), new mortgage, rate, years, the monthly
 P+I, "Leave blank to sell and rent", and a summary line ("Sell in 2034, buy for $450,000 (today's $) with a $200,000
 mortgage"); amounts follow the same masking as the asset's value (the desk's follow the Stocks eye).

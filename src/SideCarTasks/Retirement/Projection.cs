@@ -444,7 +444,10 @@ public static class Projection
                     // The gain is on the price; the loan on the property is paid off from the proceeds first (an
                     // underwater loan keeps its remainder and its payments).
                     var proceeds = illV[i];
-                    saleGain += Math.Max(0, illV[i] - illB[i]); illV[i] = 0;
+                    var gainHere = Math.Max(0, illV[i] - illB[i]);
+                    // Main home: the §121 exclusion ($500k on a joint return while both are alive, else $250k).
+                    if (h.Illiquids[i].PrimaryHome) gainHere = Math.Max(0, gainHere - Section121.Exclusion(h.Married && alive0 && alive1));
+                    saleGain += gainHere; illV[i] = 0;
                     for (var j = 0; j < debt.Length; j++)
                         if (h.Debts[j].Asset == i && debt[j] > 0) { var payoff = Math.Min(debt[j], proceeds); debt[j] -= payoff; proceeds -= payoff; salePayoff += payoff; }
                     // The next home: priced in today's dollars grown by this path's inflation (like a goal), bought with the

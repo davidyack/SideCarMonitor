@@ -201,6 +201,9 @@ public sealed class OutsideAsset
     public int SaleYear { get; set; }
     /// <summary>Real estate / business: the user said there's no loan on it (closes the "Any mortgage?" checklist item).</summary>
     public bool NoLoan { get; set; }
+    /// <summary>Real estate: your main home, so a sale gets the IRC §121 exclusion ($250k single / $500k married filing
+    /// jointly of gain). Null = the largest real-estate asset is taken as the main home.</summary>
+    public bool? PrimaryHome { get; set; }
     /// <summary>Real estate sold in <see cref="SaleYear"/>: the next home bought that year (null = sell and rent). It becomes
     /// a property of its own from then on (counts in net worth and the estate), with its own mortgage when one is given.</summary>
     public HomePurchase? ReplaceWith { get; set; }

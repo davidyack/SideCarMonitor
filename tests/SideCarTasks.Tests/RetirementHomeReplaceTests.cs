@@ -205,4 +205,29 @@ public class RetirementHomeReplaceTests
         Assert.True(y.EndDebt > 0);
         Assert.True(res.Years.First(r => r.Year == 2030).Debt > 0);
     }
+
+    [Fact]
+    public void MainHomeSale_GetsTheSection121Exclusion_ARentalDoesNot()
+    {
+        var home = Retiree();
+        home.OutsideAssets.Single(a => a.Id == "oa_home").CostBasis = 100_000; // $400k gain
+        var (rows, _) = Run(home);
+        Assert.Equal(150_000, rows.First(y => y.Year == 2028).GainsRealized, 0); // single: $250k excluded
+
+        var rental = Retiree();
+        var r = rental.OutsideAssets.Single(a => a.Id == "oa_home");
+        r.CostBasis = 100_000; r.PrimaryHome = false;
+        var (rrows, _) = Run(rental);
+        Assert.Equal(400_000, rrows.First(y => y.Year == 2028).GainsRealized, 0);
+
+        // Unflagged: the largest property is the main home; a flagged one wins.
+        var a = new OutsideAsset { Type = "realEstate", Value = 900_000 };
+        var b = new OutsideAsset { Type = "realEstate", Value = 400_000 };
+        Assert.True(Section121.IsPrimary(a, [a, b]));
+        Assert.False(Section121.IsPrimary(b, [a, b]));
+        b.PrimaryHome = true;
+        Assert.False(Section121.IsPrimary(a, [a, b]));
+        Assert.True(Section121.IsPrimary(b, [a, b]));
+        Assert.Equal(500_000, Section121.Exclusion(true));
+    }
 }
