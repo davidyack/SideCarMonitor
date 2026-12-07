@@ -79,6 +79,7 @@ public sealed partial class RetirementView
         Grid.SetColumn(_status, 1);
         top.Children.Add(_status);
         var buttons = Row(
+            ExportButton(),
             Btn("Recompute", Safe(RecomputeAsync, "Recompute"), ""),
             Btn("Refresh", Safe(RefreshAsync, "Refresh"), ""));
         Grid.SetColumn(buttons, 2);
@@ -445,6 +446,7 @@ public sealed partial class RetirementView
 
     private void DrawStatus()
     {
+        UpdateExport();
         var at = When(_data, "computedAt") ?? _r?.ComputedAt;
         string text;
         var warn = false;

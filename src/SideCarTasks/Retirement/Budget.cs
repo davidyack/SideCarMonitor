@@ -289,7 +289,19 @@ public static class Budget
                 OverrideYears = it.Overrides.Keys.Where(y => y >= startYear && y < startYear + years).OrderBy(y => y).ToArray(),
             };
             row.Timeline = Segments(a, startYear, o.Ages);
-            row.Summary = Describe(row.Timeline, startYear + years - 1);
+            // The words describe the yearly amount; a repeat and hand-set years are added at the end.
+            var baseItem = new BudgetItem { Amount = it.Amount, Inflation = it.Inflation, RealGrowth = it.RealGrowth, Start = it.Start, End = it.End, Steps = it.Steps };
+            var baseAmounts = ExpandItem(baseItem, startYear, years, born).Select(v => Math.Round(v)).ToArray();
+            var words = baseAmounts.Any(v => v > 0.5) ? Describe(Segments(baseAmounts, startYear, o.Ages), startYear + years - 1) : "";
+            if (it.Repeat is { EveryYears: > 0, Amount: > 0 } rp)
+            {
+                var firstHit = Enumerable.Range(0, years).FirstOrDefault(t => a[t] > baseAmounts[t] + 0.5, -1);
+                var rep = $"{M(rp.Amount)} every {rp.EveryYears} years" + (firstHit >= 0 ? $" from {startYear + firstHit}" : "");
+                if (YearOf(it.End, born) is { } endY && endY < startYear + years) rep += $" until {o.Ages[Math.Clamp(endY - startYear, 0, years - 1)]}";
+                words = words.Length == 0 ? rep : words + " + " + rep;
+            }
+            if (row.OverrideYears.Length > 0) words += (words.Length > 0 ? " · " : "") + $"{row.OverrideYears.Length} year{(row.OverrideYears.Length == 1 ? "" : "s")} set by hand";
+            row.Summary = words.Length > 0 ? words : "none";
             o.Items.Add(row);
         }
         return o;
@@ -485,12 +497,14 @@ public static class Budget
         var (e0, d0) = FirstYear(tmp, year);
         var fe = e0 > 0 ? p.EssentialSpending / e0 : 0;
         var fd = d0 > 0 ? p.DiscretionarySpending / d0 : 0;
+        // The car's price follows the overall spending level (not the discretionary share), within a sane range.
+        var fCar = e0 + d0 > 0 ? Math.Clamp((p.EssentialSpending + p.DiscretionarySpending) / (e0 + d0), D(cr["scaleMin"]), D(cr["scaleMax"])) : 1;
         foreach (var it in items)
         {
             var f = it.Essential ? fe : fd;
             it.Amount *= f;
             foreach (var s in it.Steps) s.Amount *= f;
-            if (it.Repeat is { } r) r.Amount = Money.Round(r.Amount * f, -2);
+            if (it.Repeat is { } r) r.Amount = Money.Round(r.Amount * fCar, -2);
         }
         // Round to dollars, putting the rounding difference on the biggest line so day one matches to the dollar.
         foreach (var side in new[] { true, false })

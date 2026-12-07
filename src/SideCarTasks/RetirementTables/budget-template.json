@@ -1,7 +1,7 @@
 {
   "title": "Typical retiree budget (the starting template for the year-by-year budget)",
   "year": 2022,
-  "note": "Weights are the BLS Consumer Expenditure Survey 2022 calendar-year means for consumer units whose reference person is 65 or older (total average annual expenditures $57,818). Only the proportions are used: the template is scaled so its first year equals the plan's current essential and discretionary totals. Left out because the plan models them elsewhere: health insurance and Medicare premiums ($5,277, the Healthcare section), mortgage interest (~$2,800 of shelter, the Liabilities section), personal insurance and pensions ($3,289, mostly payroll and pension contributions), and half of cash contributions (charity, the Giving section). Shelter ($11,692) is split approximately into property tax, upkeep, home insurance, rent / HOA and travel lodging; travel adds public and other transportation ($579) to lodging; dining adds alcoholic beverages ($469). Update the weights when BLS publishes a new year (the XLSX is on the same page).",
+  "note": "Weights are the BLS Consumer Expenditure Survey 2022 calendar-year means for consumer units whose reference person is 65 or older (total average annual expenditures $57,818). Only the proportions are used: the template is scaled so its first year equals the plan's current essential and discretionary totals. Left out because the plan models them elsewhere: health insurance and Medicare premiums ($5,277) and most out-of-pocket care (the Healthcare section's per-person costs include typical out-of-pocket; only dental, vision and hearing stay in the budget), mortgage interest (~$2,800 of shelter, the Liabilities section), personal insurance and pensions ($3,289, mostly payroll and pension contributions), and half of cash contributions (charity, the Giving section). Shelter ($11,692) is split approximately into property tax, upkeep, home insurance, rent / HOA and travel lodging; travel adds public and other transportation ($579) to lodging; dining adds alcoholic beverages ($469). Update the weights when BLS publishes a new year (the XLSX is on the same page).",
   "source": "https://www.bls.gov/cex/tables/calendar-year/mean-item-share-average-standard-error/reference-person-age-ranges-2022.pdf",
   "sourcePage": "https://www.bls.gov/cex/tables/calendar-year/mean-item-share-average-standard-error.htm#rf-age",
   "lines": [
@@ -17,7 +17,7 @@
     { "id": "clothing",     "name": "Clothing",                               "category": "personal",      "weight": 1130, "essential": true,  "survivor": 0.5,  "bls": "apparel and services" },
     { "id": "carRunning",   "name": "Cars: fuel, maintenance & registration", "category": "transport",     "weight": 3711, "essential": true,  "survivor": 0.6,  "bls": "gasoline + other vehicle expenses less insurance" },
     { "id": "autoIns",      "name": "Auto insurance",                         "category": "insurance",     "weight": 1232, "essential": true,  "survivor": 0.6,  "bls": "vehicle insurance" },
-    { "id": "healthOop",    "name": "Health out-of-pocket (excludes insurance and Medicare)", "category": "health", "weight": 2263, "essential": true, "survivor": 0.5, "bls": "medical services + drugs + medical supplies" },
+    { "id": "healthOop",    "name": "Dental, vision & hearing (not in Medicare)", "category": "health", "weight": 900, "essential": true, "survivor": 0.5, "bls": "about 40% of medical services + drugs + supplies ($2,263); the rest of out-of-pocket care is in the Healthcare section's per-person costs" },
     { "id": "personalCare", "name": "Personal care",                          "category": "personal",      "weight": 706,  "essential": true,  "survivor": 0.5,  "bls": "personal care products and services" },
     { "id": "otherIns",     "name": "Umbrella & other insurance",             "category": "insurance",     "weight": 400,  "essential": true,  "survivor": 0.8,  "bls": "life and other personal insurance (approx.)" },
     { "id": "misc",         "name": "Fees & miscellaneous",                   "category": "other",         "weight": 943,  "essential": true,  "survivor": 0.8,  "bls": "miscellaneous" },
@@ -29,7 +29,7 @@
     { "id": "learning",     "name": "Books, subscriptions & learning",        "category": "entertainment", "weight": 525,  "essential": false, "survivor": 0.6,  "bls": "reading + education" }
   ],
   "lifeStages": {
-    "note": "Ages are the older person's (a couple's travel and driving usually change with the older partner). Rules of thumb, not survey figures: the go-go / slow-go / no-go travel pattern, giving up the second car around 80 and driving around 87, out-of-pocket medical costs rising with age (they grow with healthcare inflation too).",
+    "note": "Ages are the older person's (a couple's travel and driving usually change with the older partner). Rules of thumb, not survey figures: the go-go / slow-go / no-go travel pattern, giving up the second car around 80 and driving around 87, dental / vision / hearing costs rising with age (they grow with healthcare inflation too); the car's price follows the household's overall spending level, kept within 60%-160% of $25,000.",
     "travel": [ { "fromAge": 75, "factor": 0.5, "label": "Slow-go years" }, { "fromAge": 85, "factor": 0.15, "label": "No-go years" } ],
     "dining": [ { "fromAge": 85, "factor": 0.8, "label": "Eating out less" } ],
     "fun": [ { "fromAge": 80, "factor": 0.7, "label": "Fewer outings" } ],
@@ -39,6 +39,6 @@
     "carsNoneAge": 87,
     "oneCarShare": 0.55,
     "rideshare": { "name": "Rideshare, taxis & transit", "weight": 3000, "survivor": 0.7 },
-    "carReplacement": { "name": "Car replacement (net of trade-in)", "amount": 25000, "everyYearsCouple": 7, "everyYearsSingle": 10, "firstInYears": 3, "lastAge": 85 }
+    "carReplacement": { "name": "Car replacement (net of trade-in)", "amount": 25000, "scaleMin": 0.6, "scaleMax": 1.6, "everyYearsCouple": 7, "everyYearsSingle": 10, "firstInYears": 3, "lastAge": 85 }
   }
 }
