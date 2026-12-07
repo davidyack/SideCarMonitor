@@ -92,7 +92,9 @@ User: "Once a week pitch a stock with details via Workstream that would improve 
 ## Weekly options ideas (built; see CLAUDE.md "Weekly stock pitch and options ideas")
 User: "Tag accounts as option enabled and each week prepare pitches on 3 options deals."
 - Per-account flags (Stocks account settings, all 3 apps; stored with the portfolio): `optionsEnabled` and an approval level
-  (1 covered calls / cash-secured puts, 2 + long calls/puts, 3 + spreads, 4 naked - default 1 if unset). IRAs/Roths: no naked,
+  (1 covered calls / cash-secured puts, 2 + long calls/puts, 3 + spreads, 4 naked - default 1 if unset). Cash-secured puts and
+  spreads (and the weekly pitch's cash funding) never use the cash the retirement plan keeps for its cash bucket
+  (`AllocationTargets.SpendableCash`); when only bucket cash is left they're skipped with a note. IRAs/Roths: no naked,
   no margin; respect the level. Only option-enabled accounts get ideas.
 - Each week: 3 options ideas across those accounts (background read-only turn + quant from Tradier option chains, which are market
   data under TradierPolicy), e.g. covered calls on held shares (≥ 100 shares), cash-secured puts on names the user would like to own

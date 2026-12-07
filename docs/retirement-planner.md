@@ -1,11 +1,11 @@
 # Retirement planner
 
-A fiduciary-style retirement plan for the household, built from the Stocks portfolios plus what you enter, on the
+A retirement plan for the household (the user is the advisor and makes every decision), built from the Stocks portfolios plus what you enter, on the
 kiosk, desk and phone/tablet. It lives in the Stocks page's **Retirement** tab.
 
-> Planning analysis from your inputs and stated assumptions — not tax, legal or investment advice. Confirm tax moves
-> with a CPA and estate documents with an attorney; consider a fee-only fiduciary for a second opinion.
-> (`Planner.Disclaimer`; every screen and the report show it.)
+> Planning analysis from your inputs and stated assumptions: estimates, with tax rules simplified. Nothing is executed.
+> (`Planner.Disclaimer`; every screen and the report show it. Nothing in the plan, the report, the cards or the agent's
+> answers tells the user to consult a CPA, attorney or financial advisor: the user is the advisor.)
 
 ## Pieces
 
@@ -387,10 +387,17 @@ one, 7% inflation for five years, healthcare 50% higher and +2 points/year, thre
 at 85, care at home (a 44 h/week aide for four years from 82 at the Colorado median, less any policy; `homecare`), both
 live to 100, each spouse dying at 75, returns 2 points lower.
 
-**Advisor analyses** (`Advisor`): cash bucket / CD ladder timeline, allocation and glide path (the profile's, else
-110 − age within 30-80%), asset location (bonds in pre-tax, growth in Roth, tax-efficient equity and international in
-taxable; estimated tax saved), tax-loss harvesting candidates in taxable accounts (losses ≥ $500 and 5%; wash-sale
-warning when the same ticker is held in an IRA), 0% capital-gains harvesting room by year, QCDs, bunching / donor-
+**Advisor analyses** (`Advisor`): cash bucket / CD ladder timeline (the bucket holds cash, cash accounts, the taxable
+accounts' cash, and T-bill funds and CDs / bonds maturing within 5 years in taxable accounts: `AllocationTargets.Counts`;
+it applies from 3 years before the last retirement), allocation and glide path (the profile's, else 110 − age within
+30-80%) with **one three-way target** shared with Stocks Concerns (`AllocationTargets.TargetFor`: stocks = the glide
+path for this year, cash = the bucket's target as a share of investable money while it applies (else a 5% reserve),
+bonds = the rest; the current mix on the same household base, with short-term holdings in taxable counted as cash;
+`allocation.targetLine` / `currentLine` are shown word for word on Retirement and on Stocks > Concerns), asset location
+(bonds in pre-tax, growth in Roth, tax-efficient equity and international in taxable; estimated tax saved), tax-loss
+harvesting candidates in taxable accounts (the same rule as the Stocks year-end view and its concern:
+`TaxHarvest.Candidates` with lots and wash-sale flags across every account, at the plan's rates, raised when the loss
+is ≥ $1,000 and 10% of cost: `TaxHarvest.WorthRaising`), 0% capital-gains harvesting room by year, QCDs, bunching / donor-
 advised fund, business retirement plans for self-employment income (Solo 401(k): deferral + catch-up + 20% of net SE
 earnings within the 415(c) limit; SEP; a cash-balance estimate — illustrative, needs an actuary), HSA, Medicare
 enrollment dates (IEP 3 months before the 65th-birthday month to 3 after; HSA contributions end the month before 65,
@@ -400,7 +407,7 @@ check, inherited-IRA 10-year rule tax for heirs, Roth share, step-up, document c
 on the full calculation (the gains that add no federal tax, after the Social Security torpedo and the senior-deduction
 phase-out); QCD savings and DAF bunching are compared on the full 2026 rules (standard + senior deduction, non-itemizer
 deduction, 0.5% floor, 35% cap); marginal rates are true marginal rates (tax on the next $1,000). Then prioritized
-recommendations (with a line-item dollar impact and who to consult) and a 12-month action calendar.
+recommendations (with a line-item dollar impact) and a 12-month action calendar.
 
 ## Assumptions and data sources
 
@@ -553,15 +560,16 @@ null, paths, precision, evaluations, note, spendingRoom}; `onTrackSeconds`; `bud
 ages (the older person's), items [{id, name, category, essential, inflation, survivorShare, amounts (by year, today's
 prices), overrideYears, timeline [{fromYear, toYear, fromAge, toAge, amount}], summary}], essential, discretionary,
 total, seeded, edited, note, source} (spending: never masked);
-`rmds` [{year, age, amount, qcd}]; `allocation` {us, intl, bonds, cash, byType [{type, us, intl, bonds, cash}], glide
-[{age, stockPct}], note}; `location` {moves, suggested, annualSavings}; `taxLoss` [{symbol, account, loss, value,
+`rmds` [{year, age, amount, qcd}]; `allocation` {us, intl, bonds, cash (cash as the bucket counts it), byType [{type, us,
+intl, bonds, cash}], glide [{age, stockPct}], note, stocks, targetStocks, targetBonds, targetCash, cashBasis
+(bucket | reserve), reservedShare, targetLine, currentLine}; `bucket` also has `active` and `startYear`; `location` {moves, suggested, annualSavings}; `taxLoss` [{symbol, account, loss, value,
 taxValue, washSaleRisk, note}]; `gainHarvest` [{year, room}]; `giving` {annual, qcdFromYear, qcdTaxSaved,
 standardDeduction, itemized, bunchingTaxSaved, bunchYears, note}; `businessPlans` [{id, name, maxContribution,
 taxSaved, notes}]; `hsa` {eligible, limit, contributing, note}; `medicare` [{person, turns65, iepStart, iepEnd,
 hsaStop, note}]; `insurance` {lifeNeed, lifeHave, survivor [stress], ltcAnnualCost, ltcThreeYearCost, ltcSuccess,
 selfInsureLtc, ltcSource, notes}; `estate` {exemption, belowExemption, **estate**, inheritedIraTax, rothShare,
 stepUpGains, checklist [{item, done, note}], notes}; `recommendations` [{id, priority, category, title, detail,
-impact, impactLabel, consult, deadline}]; `actions` [{date, title, detail, category, consult}]; `assumptions`
+impact, impactLabel, deadline}]; `actions` [{date, title, detail, category}] (`consult` is no longer set); `assumptions`
 {inflation, healthcareInflation, classes [{id, name, mean, vol}], returnAdjust, heirsTaxRate, tablesYear, sources
 [{name, url}], notes}; `problems`, `ready`, `disclaimer`, `computedAt`, `seconds`.
 
@@ -609,7 +617,9 @@ the name (`TaxTypes.Guess`: "Roth Contributory IRA" → roth) or taxable.
   change once the plan is recomputed, and on demand. The reply is redacted with `MonitorPrivacy.Redact` against the real
   totals before it's saved.
 - Workstream cards (`RetirementCards.Due`, unit tested): checked after every recompute and hourly by the advisor's own
-  timer. We chose that over ScheduledJobs entries: scheduled jobs are user-created agent tasks (20 active at most),
+  timer. The tax-loss, drift and cash-bucket cards are skipped while Stocks Concerns sent the same kind of advice in the
+  last 30 days, and the other way round (`AdviceOverlap`, unit tested; the concern then shows "Already in Workstream from
+  the retirement planner"). The drift card quotes the shared target line. We chose that over ScheduledJobs entries: scheduled jobs are user-created agent tasks (20 active at most),
   whereas these checks are deterministic and cost no agent turns. Each card key is sent once (e.g. `roth-2026`), at most
   6 a month: retirement's own budget, separate from the position monitor's daily turns. The Social Security decision
   card (`ss-decision-<name>-<yyyyMM>`) goes out within 90 days of a person's 62nd birthday month, full retirement age
