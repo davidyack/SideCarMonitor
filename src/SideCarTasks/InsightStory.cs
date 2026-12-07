@@ -12,8 +12,12 @@ namespace SideCarTasks;
 /// opinionated recommendations (<see cref="InsightChange"/>), shown under Concerns &amp; recommended actions.
 /// </summary>
 public sealed record InsightStory(string Story, IReadOnlyList<string> Watch, IReadOnlyList<(string Title, string Url)> Sources,
-    string? Verdict = null, IReadOnlyList<InsightChange>? Changes = null)
+    string? Verdict = null, IReadOnlyList<InsightChange>? Changes = null, IReadOnlyList<InsightMove>? Moves = null)
 {
+    /// <summary>The story's length cap: generous (short paragraphs and bullets, plus room on a big day); a longer reply is
+    /// cut at a sentence or word boundary with "…", never mid-word (the old 1,200 cut left "Frontline qua").</summary>
+    public const int MaxStory = 4000;
+
     private static readonly Regex MdLink = new(@"\[([^\]\n]{1,200})\]\((https?://[^\s)]{1,2000})\)", RegexOptions.CultureInvariant);
 
     /// <summary>Reads the reply; a reply that isn't JSON is taken as the story itself (trimmed). Null when empty.
@@ -33,10 +37,12 @@ public sealed record InsightStory(string Story, IReadOnlyList<string> Watch, IRe
             try { o = JsonNode.Parse(reply[start..(end + 1)]) as JsonObject; }
             catch (JsonException) { }
         }
+        // A reply cut off before its closing brace (the model ran out of room) still has a readable story string.
+        if (o is null && Lenient(reply) is { } partial) o = partial;
         if (o is null)
         {
             var text = Clean(reply.Trim('`').Trim());
-            return text.Length == 0 ? null : new InsightStory(ScheduledJobRules.Short(text, 1200), [], []);
+            return text.Length == 0 ? null : new InsightStory(Clip(text, MaxStory), [], []);
         }
         var story = Clean(S(o, "story") ?? S(o, "text") ?? "");
         if (story.Length == 0) return null;
@@ -59,7 +65,65 @@ public sealed record InsightStory(string Story, IReadOnlyList<string> Watch, IRe
                 conf is "high" or "medium" or "low" ? conf : "medium", F("changeMyMind", 300)));
             if (changes.Count == 6) break;
         }
-        return new InsightStory(ScheduledJobRules.Short(story, 1200), watch, sources.DistinctBy(s => s.Item2).Take(6).ToList(), verdict, changes);
+        var moves = new List<InsightMove>();
+        foreach (var n in o["moves"] as JsonArray ?? [])
+        {
+            if (n is not JsonObject mv || S(mv, "action") is not { } a0 || Clean(a0) is not { Length: > 0 } action) continue;
+            string M(string key, int max) => S(mv, key) is { } v ? Clip(Clean(v), max) : "";
+            var sym = (S(mv, "symbol") ?? "").Trim().TrimStart('$').ToUpperInvariant();
+            var okSym = sym.Length is > 0 and <= 15 && sym.All(ch => char.IsLetterOrDigit(ch) || ch is '.' or '-' or '/');
+            moves.Add(new InsightMove(Clip(action, 200), okSym ? sym : null, M("size", 160), M("why", 500), M("risk", 300)));
+            if (moves.Count == 5) break;
+        }
+        return new InsightStory(Clip(story, MaxStory), watch, sources.DistinctBy(s => s.Item2).Take(6).ToList(), verdict, changes, moves);
+    }
+
+    private static readonly Regex StoryField = new("\"(?:story|text)\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)", RegexOptions.CultureInvariant);
+
+    /// <summary>A reply whose JSON was cut off: the story string as far as it got (an unfinished escape dropped).</summary>
+    private static JsonObject? Lenient(string reply)
+    {
+        if (StoryField.Match(reply) is not { Success: true } m) return null;
+        var raw = m.Groups[1].Value;
+        // Drop a trailing lone backslash or a cut-off \uXXXX escape.
+        var esc = raw.LastIndexOf('\\');
+        if (esc >= 0 && esc >= raw.Length - 6 && (esc == raw.Length - 1 || (raw[esc + 1] == 'u' && raw.Length - esc < 6))) raw = raw[..esc];
+        try { return new JsonObject { ["story"] = JsonSerializer.Deserialize<string>("\"" + raw + "\"") }; }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>
+    /// Cuts <paramref name="text"/> to at most <paramref name="max"/> characters without breaking a word: at the last
+    /// sentence end (or line break) in the final third if there is one, else the last space, with "…" when anything was
+    /// dropped.
+    /// </summary>
+    public static string Clip(string? text, int max)
+    {
+        text ??= "";
+        if (text.Length <= max) return text;
+        var cut = text[..(max - 1)];
+        var floor = max * 2 / 3;
+        var sentence = Math.Max(cut.LastIndexOf(". ", StringComparison.Ordinal), cut.LastIndexOf('\n'));
+        if (sentence >= floor) return cut[..(cut[sentence] == '.' ? sentence + 1 : sentence)].TrimEnd() + " …";
+        var space = cut.LastIndexOfAny([' ', '\n']);
+        return (space > 0 ? cut[..space] : cut).TrimEnd(' ', ',', ';', ':', '-') + "…";
+    }
+
+    /// <summary>
+    /// The story as display blocks: paragraphs (one per line; blank lines are spacing) and bullets (lines starting
+    /// "- ", "* " or "• "; the marker dropped). The apps draw bullets with a hanging "•".
+    /// </summary>
+    public static IReadOnlyList<StoryBlock> Blocks(string? text)
+    {
+        var list = new List<StoryBlock>();
+        foreach (var raw in (text ?? "").Replace("\r\n", "\n").Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.Length == 0) continue;
+            if (line.Length > 2 && line[0] is '-' or '*' or '•' && line[1] == ' ') list.Add(new StoryBlock(true, line[2..].Trim()));
+            else list.Add(new StoryBlock(false, line));
+        }
+        return list;
     }
 
     /// <summary>Markdown links become their text; stray emphasis marks go.</summary>
@@ -107,6 +171,14 @@ public sealed record InsightStory(string Story, IReadOnlyList<string> Watch, IRe
         return null;
     }
 }
+
+/// <summary>One "Moves to consider" item on a big day (2-5, most important first): the action (trim / add / rebalance /
+/// harvest a loss / buy on weakness, with the name), the symbol when there's one, the size (share of the position or %
+/// of an account, never a $ amount of the whole portfolio), why, and the risk.</summary>
+public sealed record InsightMove(string Action, string? Symbol, string Size, string Why, string Risk);
+
+/// <summary>One display block of the story: a paragraph or a bullet.</summary>
+public sealed record StoryBlock(bool Bullet, string Text);
 
 /// <summary>One "What I'd change" recommendation (in priority order): the action, why (with the numbers), the trade-off,
 /// confidence (high, medium, low) and what would change the view. (An older "ask" field in cached replies is ignored.)</summary>

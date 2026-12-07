@@ -15,7 +15,7 @@ public static class ActivityRules
     /// <summary>The camera-event reason the decision model gives for animals (see EventVerdict.Reasons).</summary>
     public const string AnimalReason = "Animal in the yard";
 
-    /// <param name="Source">"camera", "door", "house", "sidecar", "system", "weather" or "workstream".</param>
+    /// <param name="Source">"camera", "door", "house", "sidecar", "system", "weather", "stocks" or "workstream".</param>
     /// <param name="Label">The event's label, e.g. "Person", "Door opened", "Camera offline: Driveway".</param>
     /// <param name="Alert">Already flagged worth a look: the decision model's verdict or odd-house score, a risky
     /// house event, a blocked SideCar action, a System event reported as an alert.</param>
@@ -47,6 +47,8 @@ public static class ActivityRules
         {
             case "weather":
                 return true;                                   // weather alerts are the only weather events
+            case "stocks":
+                return true;                                   // big market moves (MarketAlertRules) are the only stocks events
             case "camera":
                 var petsOk = AnimalsExpected(f.Watches);
                 if (f.Reasons is { } reasons)                 // judged: the decision model decides
