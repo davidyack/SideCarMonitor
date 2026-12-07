@@ -101,42 +101,26 @@ public sealed partial class TasksPage : UserControl
 
     // ---- @SideCar: typing "@" offers the mention; the button adds it to the note ----
 
-    /// <summary>The "@word" being typed at the caret, when it could still become "@SideCar".</summary>
-    private (int Start, int Length)? PartialMention()
-    {
-        var text = VoiceNoteText.Text;
-        var caret = Math.Clamp(VoiceNoteText.SelectionStart, 0, text.Length);
-        var start = caret;
-        while (start > 0 && !char.IsWhiteSpace(text[start - 1]) && text[start - 1] != '@') start--;
-        if (start == 0 || text[start - 1] != '@') return null;
-        start--;
-        if (start > 0 && !char.IsWhiteSpace(text[start - 1]) && text[start - 1] is not ('(' or ',')) return null; // e.g. an email address
-        var word = text[start..caret];
-        return TodoMentions.Tag.StartsWith(word, StringComparison.OrdinalIgnoreCase) && word.Length < TodoMentions.Tag.Length
-            ? (start, word.Length) : null;
-    }
-
     private void VoiceNoteText_TextChanged(object sender, TextChangedEventArgs e) =>
-        MentionChip.Visibility = PartialMention() is null ? Visibility.Collapsed : Visibility.Visible;
+        MentionChip.Visibility = TodoMentions.PartialAt(VoiceNoteText.Text, VoiceNoteText.SelectionStart) is null ? Visibility.Collapsed : Visibility.Visible;
 
-    private void MentionChip_Click(object sender, RoutedEventArgs e)
-    {
-        if (PartialMention() is not { } p) { AskSideCar_Click(sender, e); return; }
-        var text = VoiceNoteText.Text;
-        VoiceNoteText.Text = text[..p.Start] + TodoMentions.Tag + " " + text[(p.Start + p.Length)..];
-        VoiceNoteText.SelectionStart = p.Start + TodoMentions.Tag.Length + 1;
-        MentionChip.Visibility = Visibility.Collapsed;
-        VoiceNoteText.Focus(FocusState.Programmatic);
-    }
+    private void MentionChip_Click(object sender, RoutedEventArgs e) => InsertMention(VoiceNoteText.SelectionStart);
 
-    /// <summary>Starts the note with "@SideCar " (once), so SideCar works on what you say next.</summary>
+    /// <summary>The @SideCar button: puts the mention at the start of the note (once), so SideCar works on what you say next.</summary>
     private void AskSideCar_Click(object sender, RoutedEventArgs e)
     {
-        if (!TodoMentions.HasMention(VoiceNoteText.Text))
-            VoiceNoteText.Text = TodoMentions.Tag + " " + VoiceNoteText.Text.TrimStart();
+        InsertMention(0);
         VoiceNoteText.SelectionStart = VoiceNoteText.Text.Length;
         VoiceNoteStatus.Text = "SideCar will work on this to-do when you save. Say or type what you'd like.";
+    }
+
+    private void InsertMention(int caret)
+    {
+        var (text, at) = TodoMentions.Insert(VoiceNoteText.Text, caret);
+        VoiceNoteText.Text = text;
+        VoiceNoteText.SelectionStart = at;
         MentionChip.Visibility = Visibility.Collapsed;
+        VoiceNoteText.Focus(FocusState.Programmatic);
     }
 
     /// <summary>Note text with every "@SideCar" in the accent colour.</summary>

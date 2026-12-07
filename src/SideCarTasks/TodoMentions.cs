@@ -41,6 +41,39 @@ public static partial class TodoMentions
 
     public static bool HasMention(string? text) => !string.IsNullOrEmpty(text) && MentionRx().IsMatch(text);
 
+    /// <summary>
+    /// The "@…" word being typed just before <paramref name="caret"/> when it could still become "@SideCar" (so the
+    /// apps offer the suggestion chip), else null. Not inside an email address.
+    /// </summary>
+    public static (int Start, int Length)? PartialAt(string? text, int caret)
+    {
+        if (string.IsNullOrEmpty(text)) return null;
+        caret = Math.Clamp(caret, 0, text.Length);
+        var start = caret;
+        while (start > 0 && !char.IsWhiteSpace(text[start - 1]) && text[start - 1] != '@') start--;
+        if (start == 0 || text[start - 1] != '@') return null;
+        start--;
+        if (start > 0 && (char.IsLetterOrDigit(text[start - 1]) || text[start - 1] is '.' or '@' or '_')) return null;
+        var end = caret;
+        while (end < text.Length && char.IsLetterOrDigit(text[end])) end++; // the whole word, if the caret is inside it
+        var word = text[start..end];
+        return word.Length < Tag.Length && Tag.StartsWith(word, StringComparison.OrdinalIgnoreCase) ? (start, word.Length) : null;
+    }
+
+    /// <summary>
+    /// Inserts "@SideCar " for the chip: replacing the partial word at the caret, or at the start of the note when
+    /// nothing is being typed (and it isn't there yet). Returns the new text and caret.
+    /// </summary>
+    public static (string Text, int Caret) Insert(string? text, int caret)
+    {
+        text ??= "";
+        if (PartialAt(text, caret) is { } p)
+            return (text[..p.Start] + Tag + " " + text[(p.Start + p.Length)..].TrimStart(), p.Start + Tag.Length + 1);
+        if (HasMention(text)) return (text, Math.Clamp(caret, 0, text.Length));
+        var rest = text.TrimStart();
+        return (Tag + " " + rest, rest.Length == 0 ? Tag.Length + 1 : Tag.Length + 1 + rest.Length);
+    }
+
     /// <summary>Where each mention is in <paramref name="text"/>, for highlighting it.</summary>
     public static IReadOnlyList<(int Index, int Length)> Spans(string? text) =>
         string.IsNullOrEmpty(text) ? [] : MentionRx().Matches(text).Select(m => (m.Index, m.Length)).ToList();

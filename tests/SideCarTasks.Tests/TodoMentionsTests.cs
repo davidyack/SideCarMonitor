@@ -154,6 +154,31 @@ public sealed class TodoMentionsTests : IDisposable
         Assert.Equal("T5:e1a2b3c4", TodoMentions.DedupeKey("T5", "e1a2b3c4"));
     }
 
+    [Theory]
+    [InlineData("find @", 6, 5)]
+    [InlineData("@si", 3, 0)]
+    [InlineData("hi (@Side", 9, 4)]
+    [InlineData("me@si", 5, -1)]        // an email address
+    [InlineData("@SideCar", 8, -1)]     // already complete
+    [InlineData("@bob", 4, -1)]         // someone else
+    [InlineData("no mention", 10, -1)]
+    public void The_chip_shows_while_typing_an_at_word_that_could_become_SideCar(string text, int caret, int start)
+    {
+        var p = TodoMentions.PartialAt(text, caret);
+        if (start < 0) Assert.Null(p); else Assert.Equal(start, p!.Value.Start);
+    }
+
+    [Fact]
+    public void The_chip_inserts_the_mention()
+    {
+        Assert.Equal(("find flights @SideCar ", 22), TodoMentions.Insert("find flights @si", 16));
+        Assert.Equal(("@SideCar draft a reply", 22), TodoMentions.Insert("draft a reply", 0));
+        Assert.Equal(("@SideCar ", 9), TodoMentions.Insert("", 0));
+        Assert.Equal(("@SideCar go", 3), TodoMentions.Insert("@SideCar go", 3)); // already there
+        Assert.True(TodoMentions.HasMention(TodoMentions.Insert("x @s", 4).Text));
+        Assert.Equal((4, 8), Assert.Single(TodoMentions.Spans("Hey @sidecar, go")));
+    }
+
     [Fact]
     public void Reply_notes_are_capped_and_never_empty()
     {
