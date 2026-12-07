@@ -174,6 +174,13 @@ public sealed class RetirementTools(RetirementService svc)
                 ["lifetimeTax"] = h.LifetimeTax, ["lifetimeIrmaa"] = h.LifetimeIrmaa, ["effectiveTaxRate"] = h.EffectiveTaxRate,
             },
             ["dataWarnings"] = new JsonArray(h.Warnings.Select(x => (JsonNode)x).ToArray()),
+            // How much is real vs assumed, and the next inputs worth adding (no amounts that are wealth totals).
+            ["accuracy"] = new JsonObject
+            {
+                ["score"] = r.Accuracy.Score, ["level"] = r.Accuracy.Level, ["summary"] = r.Accuracy.Summary,
+                ["nextInputs"] = new JsonArray(r.Accuracy.Items.Take(5).Select(i => (JsonNode)new JsonObject { ["title"] = i.Title, ["impact"] = i.Impact }).ToArray()),
+                ["assumed"] = new JsonArray(r.Accuracy.Assumptions.Take(12).Select(a => (JsonNode)$"{a.Label}: {a.Value} ({a.Source})").ToArray()),
+            },
             ["thisYearByDec31"] = new JsonObject
             {
                 ["year"] = r.ThisYear.Year, ["daysLeft"] = r.ThisYear.DaysLeft, ["rothConversion"] = r.ThisYear.RothConversion, ["conversionTax"] = r.ThisYear.ConversionTax,

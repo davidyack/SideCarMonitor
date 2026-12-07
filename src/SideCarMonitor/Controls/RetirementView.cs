@@ -22,7 +22,8 @@ namespace SideCarMonitor.Controls;
 /// heat map and break-even curves), Taxes (Roth conversion plan and strategies, RMDs, harvesting, giving, business
 /// plans, HSA), Risks (stress tests, guardrails, cash bucket ladder, insurance, estate), Investing (allocation vs glide
 /// path, asset location), Actions (recommendations and the 12-month calendar), Report (the advisor's report), What if
-/// (sliders; about a second per answer) and Profile (a first-run wizard, then sections).
+/// (sliders; about a second per answer) and Profile (sections). A new plan starts with Quick start (four answers); the
+/// Plan section then shows the accuracy meter and the "Improve your plan" checklist (RetirementView.Start.cs).
 /// Privacy: totals of wealth (net worth, investable, account-type totals, projected wealth, legacy) show "$•••••"
 /// until the host's Stocks eye sets <see cref="Revealed"/>; the fan chart keeps its shape with masked axis labels.
 /// Everything else (income, taxes, spending, conversions, deltas, percentages) always shows.
@@ -39,7 +40,6 @@ public sealed partial class RetirementView : UserControl
     private bool _revealed;
     private string _section = "plan";
     private string _profileSection = "household";
-    private int _wizardStep;
     private RetirementProfile? _draft;
     private string? _draftNote;
     private string? _armed;
@@ -84,7 +84,7 @@ public sealed partial class RetirementView : UserControl
         // Re-render on a real width change, after the layout pass (re-rendering inside SizeChanged can cycle layout).
         SizeChanged += (_, e) =>
         {
-            if (Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 40 && _section != "profile")
+            if (Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 40 && _section is not ("profile" or "start"))
                 DispatcherQueue?.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Render);
         };
         Failed = (what, ex) => { try { _status.Text = $"⚠ {what}: {ex.Message}"; } catch { } };
@@ -101,18 +101,18 @@ public sealed partial class RetirementView : UserControl
     public bool Revealed
     {
         get => _revealed;
-        set { if (_revealed == value) return; _revealed = value; if (_section != "profile") Render(); }
+        set { if (_revealed == value) return; _revealed = value; if (_section is not ("profile" or "start")) Render(); }
     }
 
-    /// <summary>Call when the tab opens.</summary>
+    /// <summary>Call when the tab opens. A new plan opens on Quick start (never a half-done wizard step).</summary>
     public void Show()
     {
-        if (_svc is { } s && s.State == "needsSetup" && _section == "plan") _section = "profile";
+        if (_svc is { } s && s.State == "needsSetup" && _section is "plan" or "profile" && _focusItem is null && _draft is null) _section = "start";
         Render();
     }
 
-    /// <summary>Redraws after a recompute or a new report (not while someone types into the profile).</summary>
-    public void Refresh() { if (_section != "profile" && _section != "whatif") Render(); else RenderStatus(); }
+    /// <summary>Redraws after a recompute or a new report (not while someone types into the profile or Quick start).</summary>
+    public void Refresh() { if (_section is not ("profile" or "whatif" or "start")) Render(); else RenderStatus(); }
 
     // ---- Formatting ----
 
@@ -223,12 +223,14 @@ public sealed partial class RetirementView : UserControl
     {
         var r = _svc!.Results;
         if (_section == "profile") { RenderProfile(); return; }
+        if (_section == "start") { RenderQuickStart(); return; }
         if (r is null || !r.Ready)
         {
+            if (_svc.State == "needsSetup") { RenderQuickStart(); return; }
             _body.Children.Add(Card(Stack(
-                Txt(_svc.Computing ? "Working out your plan…" : "Let's set up your retirement plan", "FontTitle", bold: true),
-                Muted("It takes a few minutes: birth dates, when you'd like to retire, income, Social Security, spending and which accounts are which. Everything stays on the kiosk.", "FontBody"),
-                Btn("Set up the plan", "TileCobalt", () => { _section = "profile"; Render(); }, ""))));
+                Txt(_svc.State == "error" ? "The plan couldn't be computed" : "Working out your plan…", "FontTitle", bold: true),
+                Muted(_svc.Problem ?? "5,000 simulated lifetimes with your answers and labelled estimates for the rest. A few seconds.", "FontBody"),
+                Btn("Edit the profile", "PanelBorder", () => { _section = "profile"; _focusItem = null; Render(); }, ""))));
             return;
         }
         switch (_section)
@@ -267,10 +269,8 @@ public sealed partial class RetirementView : UserControl
             Muted($"Guaranteed income (Social Security + pensions) covers {P(Math.Min(h.EssentialCoveredPct, 9.99))} of essential spending incl. healthcare from {h.GuaranteedYear}: {M(h.GuaranteedIncome)} of {M(h.EssentialNeed)} a year."),
             CoverBar(h.EssentialCoveredPct)));
         _body.Children.Add(Columns(gaugeCard, answer));
-        var warnings = h.Warnings.Where(w => !string.IsNullOrWhiteSpace(w)).Distinct().ToList();
-        if (warnings.Count > 0)
-            _body.Children.Add(Card(Stack(new UIElement[] { Txt("Filled in with assumptions", bold: true, color: B(Mid)) }
-                .Concat(warnings.Select(w => Txt("⚠ " + w, color: B(Mid)))).ToArray()), Mid));
+        // The data-quality warnings are the checklist now (no duplicates); only cross-check warnings stay as warnings.
+        _body.Children.Add(AccuracyCard(r));
         if (ThisYearCard(r) is { } thisYear) _body.Children.Add(thisYear);
 
         var buckets = r.Buckets.Where(b => b.Pct > 0).Select(b => (b.Label, BucketColor(b.Type), b.Pct, T(b.Value))).ToList();
@@ -282,6 +282,7 @@ public sealed partial class RetirementView : UserControl
             Card(Stack(new UIElement[] { Txt("Top recommendations", "FontTitle", bold: true) }
                 .Concat(r.Recommendations.Take(4).Select(RecRow))
                 .Append(Btn("All actions", "PanelBorder", () => { _section = "actions"; Render(); })).ToArray()))));
+        if (AssumptionsCard(r) is { } assumed) _body.Children.Add(assumed);
         if (r.Problems.Count > 0) _body.Children.Add(Card(Stack(new UIElement[] { Txt("To make the plan sharper", bold: true) }.Concat(r.Problems.Select(p => Muted("• " + p, "FontBody"))).ToArray())));
     }
 

@@ -9,9 +9,9 @@ using static SideCarMonitor.Controls.RetirementCharts;
 namespace SideCarMonitor.Controls;
 
 /// <summary>
-/// The retirement profile editor on the kiosk: a guided first-run wizard (household → work → Social Security → spending
-/// → accounts → other assets → review) and afterwards the same fields in sections, plus goals, pensions, strategy,
-/// assumptions, giving and estate. Edits go into a draft; Save stores it on the kiosk and recomputes the plan. Text boxes
+/// The retirement profile editor on the kiosk: every field in sections (household, work, Social Security, spending and
+/// health, accounts, other assets, goals and pensions, strategy and assumptions, giving and estate), or one section on its
+/// own when opened from the "Improve your plan" checklist (RetirementView.Start.cs). Edits go into a draft; Save stores it on the kiosk and recomputes the plan. Text boxes
 /// open the touch keyboard; nothing here is keyboard-only.
 /// </summary>
 public sealed partial class RetirementView
@@ -21,47 +21,31 @@ public sealed partial class RetirementView
         ("household", "Household"), ("work", "Work & income"), ("ss", "Social Security"), ("spending", "Spending & health"),
         ("accounts", "Accounts"), ("assets", "Other assets & debts"), ("goals", "Goals & pensions"), ("strategy", "Strategy"), ("estate", "Giving & estate"),
     ];
-    private static readonly string[] WizardSteps = ["household", "work", "ss", "spending", "accounts", "assets", "review"];
-
-    private bool Wizard => _draft is { SetupDone: false };
-    private string? _wizardError;
     // Birth month / year as typed, until both are there (the profile stores the 1st of the month).
     private readonly Dictionary<PersonProfile, (int Month, string Year)> _birthEntry = [];
+    private bool _birthMissingShown;
 
+    /// <summary>The profile editor: one section opened from the checklist (focus mode), or every section behind chips.
+    /// There's no forced wizard any more: Quick start gets the plan going and the checklist says what to add next.</summary>
     private void RenderProfile()
     {
         if (_draft is null) { _draft = _svc!.Profile; _draft.Normalize(); } // a partial file (nulls, NaN) becomes a complete draft
-        var d = _draft;
         var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        if (Wizard)
+        if (_focusItem is not null)
         {
-            var step = WizardSteps[_wizardStep];
-            _body.Children.Add(Txt($"Set up your plan — step {_wizardStep + 1} of {WizardSteps.Length}", "FontTitle", bold: true));
-            _body.Children.Add(Muted("Rough numbers are fine; you can refine everything later. Amounts are today's dollars a year unless noted.", "FontBody"));
-            if (step == "review") RenderReview(); else RenderProfileSection(step);
-            void GoStep(int i) { _wizardStep = Math.Clamp(i, 0, WizardSteps.Length - 1); _wizardError = null; Render(); _scroll.ChangeView(null, 0, null, true); }
-            if (_wizardStep > 0) top.Children.Add(Btn("Back", "PanelBorder", () => GoStep(_wizardStep - 1), ""));
-            if (step != "review")
-            {
-                top.Children.Add(Btn("Next", "TileCobalt", () =>
-                {
-                    // Only your birth month and year are required; everything else has a default.
-                    if (step == "household" && d.Primary.BirthDate is null)
-                    {
-                        _wizardError = "Enter your birth month and year to continue (everything else has a default and can be filled in later).";
-                        Render();
-                        return;
-                    }
-                    GoStep(_wizardStep + 1);
-                }, ""));
-                if (_wizardStep > 0) top.Children.Add(Btn("Skip to review", "PanelBorder", () => GoStep(WizardSteps.Length - 1), ""));
-            }
-            else top.Children.Add(Btn("Save and build my plan", "TileEmerald", () => SaveDraft(setupDone: true), ""));
+            _body.Children.Add(Txt("Improve your plan: " + (_focusTitle ?? ""), "FontTitle", bold: true));
+            _body.Children.Add(Muted("Just this part of the profile. Save, and the plan recomputes with your real numbers; anything you leave keeps its estimate.", "FontBody"));
+            _visited.Add(_profileSection);
+            RenderProfileSection(_profileSection);
+            top.Children.Add(Btn("Save and see my plan", "TileEmerald", () => SaveDraft(backToPlan: true), ""));
+            top.Children.Add(Btn("Cancel", "PanelBorder", () => { _draft = null; _draftNote = null; _focusItem = null; _section = "plan"; Render(); }, ""));
+            top.Children.Add(Btn("Show every section", "PanelBorder", () => { _focusItem = null; Render(); }, ""));
             _body.Children.Add(top);
-            if (_wizardError is { } we) _body.Children.Add(Txt("⚠ " + we, color: B(Bad)));
         }
         else
         {
+            if (_svc!.State == "needsSetup")
+                _body.Children.Add(Btn("Quick start instead (four answers)", "TileCobalt", () => { _section = "start"; Render(); }, ""));
             var chips = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, ItemWidth = 190 * RetirementCharts.Scale };
             foreach (var (id, label) in ProfileSections)
             {
@@ -71,33 +55,41 @@ public sealed partial class RetirementView
                 chips.Children.Add(b);
             }
             _body.Children.Add(chips);
+            _visited.Add(_profileSection);
             RenderProfileSection(_profileSection);
-            top.Children.Add(Btn("Save", "TileEmerald", () => SaveDraft(setupDone: true), ""));
-            top.Children.Add(Btn("Discard changes", "PanelBorder", () => { _draft = null; _draftNote = null; Render(); }, ""));
+            top.Children.Add(Btn("Save", "TileEmerald", () => SaveDraft(backToPlan: false), ""));
+            top.Children.Add(Btn("Discard changes", "PanelBorder", () => { _draft = null; _draftNote = null; _visited.Clear(); Render(); }, ""));
             _body.Children.Add(top);
         }
         if (_draftNote is { } note) _body.Children.Add(Txt(note, color: B(note.StartsWith("Saved", StringComparison.Ordinal) ? Good : Mid)));
         _body.Children.Add(Muted(Planner.Disclaimer));
     }
 
-    private void SaveDraft(bool setupDone)
+    /// <summary>Saves the draft; the sections looked at (and the focused item) count as entered on the checklist.</summary>
+    private void SaveDraft(bool backToPlan)
     {
         if (_draft is null || _svc is null) return;
         if (_draft.Primary.BirthDate is null)
         {
             _draftNote = "Enter your birth month and year before saving.";
-            _wizardError = Wizard ? _draftNote : null;
-            if (Wizard) _wizardStep = 0; else _profileSection = "household";
+            _birthMissingShown = true;
+            _focusItem = null;
+            _profileSection = "household";
             Render();
             return;
         }
-        _draft.SetupDone = setupDone || _draft.SetupDone;
+        var firstSetup = !_draft.SetupDone;
+        _draft.SetupDone = true;
+        if (_draft.SetupMode.Length == 0) _draft.SetupMode = "full";
+        foreach (var s in _visited) foreach (var id in ItemsFor(s)) QuickStart.Mark(_draft, id, "done");
+        if (!string.IsNullOrEmpty(_focusItem)) QuickStart.Mark(_draft, _focusItem, "done");
         try
         {
             var problems = _svc.SaveProfile(_draft, "kiosk");
             _draftNote = problems.Count == 0 ? "Saved. Updating the plan…" : "Saved. " + string.Join(" ", problems);
             _draft = null;
-            if (setupDone && _section == "profile" && _wizardStep > 0) { _wizardStep = 0; _section = "plan"; }
+            _visited.Clear();
+            if (backToPlan || firstSetup) { _focusItem = null; _section = "plan"; }
         }
         catch (Exception ex) { _draftNote = "Couldn't save: " + ex.Message; }
         Render();
@@ -276,23 +268,6 @@ public sealed partial class RetirementView
         }
     }
 
-    private void RenderReview()
-    {
-        var d = _draft!;
-        var lines = new List<string>
-        {
-            $"{(d.Married ? "Married" : "Single")}, {d.State}. " + string.Join("; ", People(d).Select(x => $"{x.Who}: born {(x.P.BirthDate is { } bd ? bd.ToString("MMM yyyy", Us) : "(not entered)")}, retire at {x.P.RetireAge:0.#}, claim Social Security at {x.P.SsClaimAge:0.#}" + SsSummary(x.P))),
-            $"Spending {M(d.EssentialSpending)} essential + {M(d.DiscretionarySpending)} discretionary a year; healthcare {M(d.Healthcare.Pre65PerPerson)} per person before 65.",
-            $"{d.Accounts.Count(a => a.Include)} Stocks portfolios linked; {d.OutsideAssets.Count} other assets; {d.Liabilities.Count} debts.",
-        };
-        var problems = d.Clone().Normalize();
-        var c = Stack(Txt("Review", "FontTitle", bold: true));
-        foreach (var l in lines) c.Children.Add(Txt("• " + l));
-        foreach (var p in problems) c.Children.Add(Txt("⚠ " + p, color: B(Mid)));
-        c.Children.Add(Muted("Save, and the plan runs in a few seconds. The advisor's written report follows within a couple of minutes."));
-        _body.Children.Add(Card(c));
-    }
-
     private static IEnumerable<(PersonProfile P, string Who)> People(RetirementProfile d)
     {
         yield return (d.Primary, PName(d.Primary, "You"));
@@ -333,14 +308,14 @@ public sealed partial class RetirementView
             var (m, ys) = _birthEntry[p];
             var ok = int.TryParse(ys.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var y) && y >= thisYear - 110 && y <= thisYear - 15;
             string? text = null;
-            if (m >= 1 && ok) { p.BirthDate = new DateOnly(y, m, 1); if (required) _wizardError = null; }
+            if (m >= 1 && ok) { p.BirthDate = new DateOnly(y, m, 1); if (required) _birthMissingShown = false; }
             else
             {
                 p.BirthDate = null;
                 var typed = ys.Trim();
                 text = typed.Length == 4 && !ok ? $"Enter a year between {thisYear - 110} and {thisYear - 15}."
                     : m < 1 && typed.Length == 4 ? "Tap the birth month."
-                    : required && (show || _wizardError is not null) ? "Your birth month and year are needed to continue." : null;
+                    : required && (show || _birthMissingShown) ? "Your birth month and year are needed to save." : null;
             }
             message.Text = text ?? "";
             message.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;

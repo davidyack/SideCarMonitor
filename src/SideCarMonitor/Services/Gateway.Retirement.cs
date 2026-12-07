@@ -95,6 +95,8 @@ public sealed partial class Gateway
                 ["setupDone"] = s.HasProfile && s.Profile.SetupDone,
                 ["disclaimer"] = Planner.Disclaimer,
                 ["results"] = s.ResultsJson(),
+                // The accuracy score, checklist and assumed values (also inside results; here for a light read).
+                ["accuracy"] = s.Results?.Accuracy is { } acc ? JsonSerializer.SerializeToNode(acc, RetJson) : null,
                 ["report"] = RetirementReportJson() is { } rep ? JsonSerializer.SerializeToNode(rep) : null,
                 ["accounts"] = PortfolioOwners(s),
             };
@@ -140,6 +142,43 @@ public sealed partial class Gateway
             {
                 var problems = s.SaveProfile(profile, device);
                 return Results.Json(new { ok = true, problems, updated = s.Profile.Updated });
+            }
+            catch (IOException ex) { return Results.Json(new { ok = false, error = "The kiosk couldn't save it: " + ex.Message }, statusCode: 503); }
+        });
+
+        // Quick start: {married, birthYear, birthMonth, spouseBirthYear, spouseBirthMonth, retireAge, spouseRetireAge,
+        // spending (null = typical), income, spouseIncome, device}. Through the outbox; input errors are 400 (not retried).
+        app.MapPost("/api/retirement/quickstart", async (HttpRequest req) =>
+        {
+            if (Retirement is not { } s) return Results.Json(new { ok = false, error = "The retirement planner isn't available on the kiosk" }, statusCode: 404);
+            JsonObject body;
+            try { body = await JsonNode.ParseAsync(req.Body) as JsonObject ?? []; }
+            catch (JsonException) { return Results.Json(new { ok = false, error = "That isn't JSON" }, statusCode: 400); }
+            var device = ((body["device"] as JsonValue)?.TryGetValue<string>(out var d) == true ? d : req.Headers["X-SideCar-Device"].ToString()).ToLowerInvariant() == "desk" ? "desk" : "phone";
+            try
+            {
+                var (ok, problems) = s.QuickStart(QuickStartInput.FromJson(body), device);
+                return ok ? Results.Json(new { ok = true, problems, updated = s.Profile.Updated })
+                    : Results.Json(new { ok = false, error = string.Join(" ", problems), problems }, statusCode: 400);
+            }
+            catch (IOException ex) { return Results.Json(new { ok = false, error = "The kiosk couldn't save it: " + ex.Message }, statusCode: 503); }
+        });
+
+        // An "Improve your plan" item: {item, action: skip|unskip|done|undone}. Through the outbox.
+        app.MapPost("/api/retirement/improve", async (HttpRequest req) =>
+        {
+            if (Retirement is not { } s) return Results.Json(new { ok = false, error = "The retirement planner isn't available on the kiosk" }, statusCode: 404);
+            if (!s.HasProfile) return Results.Json(new { ok = false, error = "Set up the retirement profile first" }, statusCode: 409);
+            JsonObject body;
+            try { body = await JsonNode.ParseAsync(req.Body) as JsonObject ?? []; }
+            catch (JsonException) { return Results.Json(new { ok = false, error = "That isn't JSON" }, statusCode: 400); }
+            var item = (body["item"] as JsonValue)?.TryGetValue<string>(out var it) == true ? it : "";
+            var action = (body["action"] as JsonValue)?.TryGetValue<string>(out var ac) == true ? ac : "";
+            var device = ((body["device"] as JsonValue)?.TryGetValue<string>(out var d) == true ? d : "").ToLowerInvariant() == "desk" ? "desk" : "phone";
+            try
+            {
+                return s.MarkImprovement(item, action, device) ? Results.Json(new { ok = true })
+                    : Results.Json(new { ok = false, error = "Unknown item or action" }, statusCode: 400);
             }
             catch (IOException ex) { return Results.Json(new { ok = false, error = "The kiosk couldn't save it: " + ex.Message }, statusCode: 503); }
         });
