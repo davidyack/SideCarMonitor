@@ -60,7 +60,7 @@ import kotlinx.coroutines.launch
  * Tablets (two panes): the list on the left, the card on the right.
  */
 @Composable
-fun WorkStreamScreen(vm: AppViewModel, focusId: String? = null, onFocused: () -> Unit = {}, onBack: () -> Unit) {
+fun WorkStreamScreen(vm: AppViewModel, focusId: String? = null, onFocused: () -> Unit = {}, onOpenTarget: (app.sidecarmonitor.data.WsTarget) -> Unit = {}, onBack: () -> Unit) {
     var info by remember { mutableStateOf<WorkStreamInfo?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var filter by rememberSaveable { mutableStateOf("all") }
@@ -120,7 +120,7 @@ fun WorkStreamScreen(vm: AppViewModel, focusId: String? = null, onFocused: () ->
             onRefresh = { reload++ }, onBack = onBack) { selectedId = it.id; message = null }
     }
     val detail: @Composable (WsCard) -> Unit = { c ->
-        WorkStreamDetail(c, enabled = canAct && !busy, busy = busy) { action, label, option -> act(c, action, label, option) }
+        WorkStreamDetail(c, enabled = canAct && !busy, busy = busy, onOpenTarget = onOpenTarget) { action, label, option -> act(c, action, label, option) }
     }
 
     if (isTwoPane()) Row(Modifier.fillMaxSize()) {
@@ -193,7 +193,7 @@ private fun WorkStreamList(
 private val confirmActions = setOf("approve", "reject", "resolve", "escalate", "approve-bundle")
 
 @Composable
-private fun WorkStreamDetail(c: WsCard, enabled: Boolean, busy: Boolean, onAct: (action: String, label: String, option: String?) -> Unit) {
+private fun WorkStreamDetail(c: WsCard, enabled: Boolean, busy: Boolean, onOpenTarget: (app.sidecarmonitor.data.WsTarget) -> Unit = {}, onAct: (action: String, label: String, option: String?) -> Unit) {
     // The verb waiting for its confirm: (action, label, option).
     var confirm by remember(c.id) { mutableStateOf<Triple<String, String, String?>?>(null) }
     val uri = LocalUriHandler.current
@@ -220,6 +220,11 @@ private fun WorkStreamDetail(c: WsCard, enabled: Boolean, busy: Boolean, onAct: 
                     if (rec) SideCarColors.Emerald else SideCarColors.Steel, option = o.id, needsConfirm = true)
                 if (o.description.isNotBlank()) Text(o.description, fontSize = 13.sp, color = SideCarColors.Muted)
             }
+        }
+        // A card SideCar published: open its source (the year-end tax plan, a concern, the retirement plan, a holding).
+        c.sidecarTarget?.takeIf { it.kind.isNotBlank() }?.let { t ->
+            Text("↗ " + t.label.ifBlank { "Open in SideCar" }, Modifier.fillMaxWidth().background(SideCarColors.Cobalt)
+                .clickable { onOpenTarget(t) }.padding(horizontal = 14.dp, vertical = 12.dp), fontSize = 15.sp, color = Color.White)
         }
         if (c.body.isNotBlank()) Markdown(c.body)
         if (c.suggestedRecovery.isNotBlank()) {

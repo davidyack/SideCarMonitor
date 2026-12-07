@@ -190,7 +190,17 @@ class MainActivity : ComponentActivity() {
                                 else taskList()
                             Screen.Activity -> ActivityScreen(state, vm::snapshot, vm::eventSnapshot, vm::clearActivity) { screen = Screen.Home }
                             Screen.Notes -> app.sidecarmonitor.ui.NotesScreen { screen = Screen.Home }
-                            Screen.WorkStream -> app.sidecarmonitor.ui.WorkStreamScreen(vm, focusId = wsFocus, onFocused = { workStreamFocus.value = null }) { screen = Screen.Home }
+                            Screen.WorkStream -> app.sidecarmonitor.ui.WorkStreamScreen(vm, focusId = wsFocus, onFocused = { workStreamFocus.value = null },
+                                onOpenTarget = { t ->
+                                    // Open in SideCar: the card's source on Stocks (a drill-down, Insights, Retirement or a holding).
+                                    stocksFocus = when (t.kind) {
+                                        "drill" -> app.sidecarmonitor.ui.StocksFocus("", null, drill = t.value)
+                                        "holding" -> app.sidecarmonitor.ui.StocksFocus(t.value, null)
+                                        "retirement" -> app.sidecarmonitor.ui.StocksFocus("", null, tab = "retirement")
+                                        else -> app.sidecarmonitor.ui.StocksFocus("", null, tab = "insights")
+                                    }
+                                    screen = Screen.Stocks
+                                }) { screen = Screen.Home }
                             Screen.Stocks -> app.sidecarmonitor.ui.StocksScreen(vm, onBack = { screen = Screen.Home }, onWorkStream = { screen = Screen.WorkStream },
                                 focus = stocksFocus, onFocused = { stocksFocus = null })
                             // The rest are single pages: kept to a readable width on a tablet.
