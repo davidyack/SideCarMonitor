@@ -16,9 +16,9 @@ kiosk, desk and phone/tablet. It lives in the Stocks page's **Retirement** tab.
 | Tests | `tests/SideCarTasks.Tests/RetirementTests.cs` |
 | Kiosk service (profile store, results cache, advisor report, Workstream cards, agent tools) | `src/SideCarMonitor/Services/RetirementService.cs`, `RetirementAdvisor.cs`, `RetirementTools.cs` |
 | Gateway | `src/SideCarMonitor/Services/Gateway.Retirement.cs` |
-| Kiosk UI | `src/SideCarMonitor/Controls/RetirementView.cs` |
-| Desk UI | `src/SideCarDesk/Pages/RetirementView.cs` |
-| Phone/tablet UI | `android/app/src/main/kotlin/app/sidecarmonitor/ui/RetirementScreen.kt` |
+| Kiosk UI | `src/SideCarMonitor/Controls/RetirementView.cs` (+ `.Start.cs`: Quick start, accuracy checklist) |
+| Desk UI | `src/SideCarDesk/Pages/RetirementView.cs` (+ `.Start.cs`) |
+| Phone/tablet UI | `android/app/src/main/kotlin/app/sidecarmonitor/ui/RetirementScreen.kt` (+ `RetirementStart.kt`) |
 
 Data (never committed): profile `%APPDATA%\SideCarMonitor\retirement-profile.json`; results cache
 `%LOCALAPPDATA%\SideCarMonitor\retirement-results.json`; advisor report `%APPDATA%\SideCarMonitor\retirement-report.json`;
@@ -142,12 +142,46 @@ path index, xoshiro256**), so results are deterministic and independent of threa
   error — a model-risk range, not a confidence interval; `samplingError` is the ±95% Monte Carlo noise alone.
 - Data quality: gaps the plan fills with assumptions are listed in `headline.warnings` (missing birth date → assumed
   55, Social Security not entered → estimated or none, taxable accounts without cost basis → no gains assumed, no
-  accounts, missing prior-year MAGI near Medicare).
+  accounts, missing prior-year MAGI near Medicare) for the agent and report; the apps show them as the accuracy
+  checklist below instead (no duplicate warnings).
 - Fan chart: 10/25/50/75/90th percentiles of investable assets in today's dollars per year. Ruin-age distribution:
   the primary's age at the first shortfall.
 - Sustainable spending at 80% / 90% confidence: bisection on a multiplier of essential + discretionary spending
   (1,000 paths each, common random numbers). Earliest retirement age: the youngest whole age (spouse moved by the same
   amount) with ≥ 85% success.
+
+**Progressive setup** (`QuickStart.cs`, `Accuracy.cs`, unit tested in `RetirementAccuracyTests.cs`). The plan starts
+from **Quick start**, one screen on every app: married / single, birth month and year (and the spouse's), the
+retirement age (the spouse's defaults to the same) and one spending number, or "use a typical figure" (70% of pay when
+pay is given, else $90,000 for a couple / $60,000 single; before taxes and healthcare, which the plan adds). Pay is
+optional and also feeds the Social Security estimate. `QuickStart.Apply` keeps anything already in the profile, splits
+spending 2/3 essential, sets `spendingTypical` when no number was typed, and marks each person `ssTypical`: with no
+statement, typed figure or pay, Social Security is assumed at a typical $2,000/month at full retirement age
+(`SsInputs.TypicalPia`, flagged as an estimate everywhere) instead of nothing. Stocks portfolios link themselves with
+tax types guessed from their names and default owners; healthcare, returns and inflation use the defaults. A profile
+with only birth dates always plans (`RetirementProfile.Default`). There's no forced wizard: the full sectioned editor
+stays for anyone who wants every field.
+
+**Accuracy** (`PlanResult.accuracy`, also top-level `accuracy` on `GET /api/retirement`): a 0-100 `score` = the weight
+of the relevant inputs that are entered over all relevant inputs, `level` Basic (< 50) / Good (50-84) / Detailed (85+),
+`items` (open, most valuable first), `skipped`, `doneCount` / `totalCount`, `summary`, `assumptions` [{field, label,
+value, source, section, item}] (every assumed value: typical Social Security, the spending split, pre-65 healthcare and
+Medicare extras, guessed account types, missing cost basis / MAGI, nothing outside Stocks, no pensions, no pay, default
+returns / inflation / plan-to age) and `warnings` (statement vs earnings-record cross-checks, which aren't checklist
+items). Items (weight): birth dates (15), Social Security statement (20), account tax types (12; open while any Stocks
+portfolio has no explicit link), essential / discretionary split (12), accounts outside Stocks (10; 14 when there are
+no accounts at all), pensions (6), healthcare (8), prior-year MAGI (5; only within a year of Medicare), cost basis for
+taxable accounts (6; Stocks holdings without cost → `link: "stocks"`, outside ones → the Outside assets section), pay and
+savings (6; only while someone still works). Detection comes from the data where it can, else from the profile's
+`confirmed` list (a section was saved, so its values are real even when they equal a default). The Social Security,
+spending and pre-65 healthcare items are measured (`swing`): the plan re-run on the same 600 paths with the benefit ±25%,
+spending ±10% and healthcare +50%, shown as "success moves between X% and Y%". Rank = weight + swing in points.
+`skipped` items ("Skip — use the estimate", the profile's `skipped` list) leave the list but don't count as entered.
+Profiles older than version 3 that finished the old wizard count spending, healthcare, other assets, pensions and work
+as entered. Every app shows the meter and the checklist on the Overview / Plan section; each item (and each assumed
+value) opens just its profile section ("Save and see my plan" marks it entered and recomputes); the full editor marks
+the sections looked at before Save. The editors link Stocks portfolios explicitly only once their accounts section is
+opened, so saving another section doesn't hide the guessed-types item.
 
 **Account owners** (`AccountOwners`): every linked portfolio, outside asset and debt is the primary's (0), the spouse's
 (1) or joint (2). IRAs, Roth IRAs, 401(k)s and HSAs are always one person's (the editors explain why when Joint is
@@ -269,9 +303,13 @@ All JSON is camelCase. Reads go through the phone's read cache and the desk's `R
 the outbox with an Idempotency-Key; what-ifs are live-only (never queued).
 
 - `GET /api/retirement` → `{available, state, problem, computing, computedAt, profileUpdated, setupDone, disclaimer,
-  results: PlanResult | null, report: {status, at, markdown, error} | null}`. `state`: `needsSetup` (no profile yet or
-  birth dates missing), `computing` (first run), `ready`, `error`. While a recompute runs, the last results stay and
-  `computing` is true.
+  results: PlanResult | null, accuracy, report: {status, at, markdown, error} | null}`. `state`: `needsSetup` (no profile
+  yet or birth dates missing: show Quick start), `computing` (first run, or results from an older profile being redone),
+  `ready`, `error`. While a recompute runs, the last results stay and `computing` is true.
+- `POST /api/retirement/quickstart` `{married, birthYear, birthMonth, spouseBirthYear, spouseBirthMonth, retireAge,
+  spouseRetireAge, spending (omit = typical), income, spouseIncome, device}` → `{ok, problems, updated}`; 400 `{ok: false,
+  error}` for missing / bad birth dates or ages. Through the outbox. Keeps what the profile already has.
+- `POST /api/retirement/improve` `{item, action: skip|unskip|done|undone, device}` → `{ok}` (checklist; through the outbox).
 - `GET /api/retirement/profile` → `{profile: RetirementProfile, portfolios: [{id, name, holdings, guessedTaxType,
   linked: {taxType, owner, include} | null}], taxTypes: [...], disclaimer}` (no portfolio values: those are totals).
 - `POST /api/retirement/profile` `{profile, device}` → `{ok, problems: [string], updated}`; stores it (stamps
@@ -334,6 +372,8 @@ conversionRate, rmd, qcd, gainHarvestRoom, taxableIncome, magi, marginalRate, br
 medianSpendingGuardrails, rule}; `bucket` {years, target, cashNow, coveredYears, ladder [{year, need, guaranteed, gap,
 covered, source}], maturities [{name, date, value}], refillRule, successWith, successWithout};
 `stress` [{id, name, description, success, successDelta, ruinAge, survives, **endWealth**}];
+`accuracy` {score, level, summary, items / skipped [{id, title, detail, impact, swing, weight, section, action, link,
+status}], doneCount, totalCount, assumptions [{field, label, value, source, section, item}], warnings};
 `rmds` [{year, age, amount, qcd}]; `allocation` {us, intl, bonds, cash, byType [{type, us, intl, bonds, cash}], glide
 [{age, stockPct}], note}; `location` {moves, suggested, annualSavings}; `taxLoss` [{symbol, account, loss, value,
 taxValue, washSaleRisk, note}]; `gainHarvest` [{year, room}]; `giving` {annual, qcdFromYear, qcdTaxSaved,
@@ -357,7 +397,7 @@ Workstream cards never state those totals (the kiosk redacts any figure within 1
 `filing` married|single, `state` (CO), `primary` / `spouse` {name, birthDate (yyyy-MM-dd), lifeExpectancy,
 retireAge, wages, businessIncome, raisePct, deferral401k, rothShare, employerMatch, iraContribution, iraIsRoth,
 hsaContribution, businessPlanContribution, taxableSavings, ssPia (monthly at FRA, 0 = estimate), ssClaimAge,
-noSocialSecurity, hsaEligible, employerCoverage, businessSstb, businessW2Wages, ssStatement {asOf, at62, atFra, at70,
+noSocialSecurity, ssTypical (Quick start: assume a typical benefit when nothing else is known), hsaEligible, employerCoverage, businessSstb, businessW2Wages, ssStatement {asOf, at62, atFra, at70,
 byAge {62..70: monthly}, earnings [{year, amount}], source manual|import|csv}, health below|average|above, sex
 male|female|""}, `priorMagi` [{year, magi, filing}]
 (the last two returns, for IRMAA), `essentialSpending`, `discretionarySpending`,
@@ -371,8 +411,9 @@ saleYear}], `liabilities` [{id, name, kind, balance, rate, monthlyPayment, owner
 (auto|none|bracket|irmaa|fixed), conversionBracket, conversionAmount, irmaaMaxTier, guardrails, bucketYears,
 saveSurplus, conversionEnd (life|rmd)}, `assumptions` {inflation, returnAdjust, classes {id: [mean, vol]}, heirsTaxRate, stockPctAtRetirement,
 stockPctAt85, paths, fatTails, model, ssDiscountRate (0.02), ssInvestReturn (0 = plan's)}, `giving` {annual, useQcd, otherItemized}, `estate` {beneficiariesReviewed,
-willReviewed, hasTrust, hasPoa, hasHealthcareDirective, lifeInsurance, legacyGoal}, `setupDone`, `updated`,
-`updatedBy`, `version` (2). Stocks portfolios with no entry in `accounts` are linked automatically with the tax type guessed from
+willReviewed, hasTrust, hasPoa, hasHealthcareDirective, lifeInsurance, legacyGoal}, `setupDone`, `setupMode`
+(quick|full), `spendingTypical`, `confirmed` [checklist ids whose section was saved], `skipped` [checklist ids using the
+estimate], `updated`, `updatedBy`, `version` (3). Stocks portfolios with no entry in `accounts` are linked automatically with the tax type guessed from
 the name (`TaxTypes.Guess`: "Roth Contributory IRA" → roth) or taxable.
 
 ## Kiosk behaviour
