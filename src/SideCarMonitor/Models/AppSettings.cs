@@ -187,7 +187,7 @@ public sealed class StocksSettings
     /// <summary>Have the assistant write "Today's story" (the computed panels work either way).</summary>
     public bool InsightsEnabled { get; set; } = true;
     /// <summary>Insight story turns a day (scheduled + Refresh), separate from the monitor's budget.</summary>
-    public int InsightsDailyTurns { get; set; } = 6;
+    public int InsightsDailyTurns { get; set; } = 20;
     /// <summary>When the story is rewritten on trading days, Eastern time: after the open, midday, after the close.</summary>
     public string InsightsTimes { get; set; } = "10:00,12:30,16:30";
     /// <summary>Position Scenarios analyst turns (scn-) a day, its own small budget; each symbol's analysis is cached for hours.</summary>

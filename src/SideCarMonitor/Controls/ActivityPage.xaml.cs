@@ -118,6 +118,7 @@ public sealed partial class ActivityPage : UserControl
         "door" => ev.Source == "door",
         "house" => ev.Source is "house" or "sidecar",
         "weather" => ev.Source == "weather",
+        "stocks" => ev.Source == "stocks",
         "system" => ev.Source is "system" or "sidecar",
         _ => true,
     };

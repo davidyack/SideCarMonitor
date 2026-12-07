@@ -59,6 +59,13 @@ public sealed partial class MainWindow
         {
             if (StocksView.Visibility == Microsoft.UI.Xaml.Visibility.Visible) StocksView.Refresh();
         });
+        // Big market moves: a quiet Activity entry (Source "stocks", worth a look; no popup or speech on the kiosk). The phone
+        // and desk notify from /api/status by the alert's stable id.
+        _stocksInsights.MarketAlertRaised += a => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_events.Any(e => e.Id == a.Id)) return;
+            AddFeedEvent(MotionEvent.House("stocks", "Stocks", a.Title, "", DateTime.Now, a.Detail, alert: true, id: a.Id));
+        });
         _stocksInsights.Start();
         StocksView.Insights = _stocksInsights;
         // Drill-downs ("See options"): Scenarios, Ladder options, Year-end tax, Risk, Missing basis.

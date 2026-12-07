@@ -206,6 +206,7 @@ public sealed class PositionMonitor
     /// under the lock, so serializing it later can't race the monitor changing the queue.</summary>
     public object Status()
     {
+        var monitoredList = MonitoredList(); // outside the lock: it reads the position files
         lock (_lock)
             return new
             {
@@ -214,6 +215,7 @@ public sealed class PositionMonitor
                 queue = _state.Queue.Select(w => new { kind = w.Kind, symbols = w.Symbols.ToList(), urgent = w.Urgent, deferred = w.DeferredAt is not null }).ToList(),
                 pendingFilings = _state.Pending.Count,
                 lastSweep = _state.LastSweep.Length > 0 ? _state.LastSweep : null,
+                monitoredList,
                 runs = _state.Runs.AsEnumerable().Reverse().Take(15).Select(r => new { at = r.At, kind = r.Kind, symbols = r.Symbols.ToList(), result = r.Result, card = r.Card, title = r.Title }).ToList(),
             };
     }
@@ -230,6 +232,40 @@ public sealed class PositionMonitor
     }
 
     public int DailyTurns => _settings.MonitorDailyTurns;
+
+    /// <summary>The last runs, newest first (what monitor.log records plus the masked card title).</summary>
+    public List<RunRecord> RecentRuns(int count = 15)
+    {
+        lock (_lock) return _state.Runs.AsEnumerable().Reverse().Take(count).Select(Copy).ToList();
+    }
+
+    /// <summary>The last daily sweep's day ("yyyy-MM-dd"), or null.</summary>
+    public string? LastSweep { get { lock (_lock) return _state.LastSweep.Length > 0 ? _state.LastSweep : null; } }
+
+    /// <summary>
+    /// Each monitored holding with its position file's headline fields (last reviewed, next check, sensitivity) and the
+    /// last look (reason and what came of it). No thesis text, no amounts.
+    /// </summary>
+    public List<MonitoredView> MonitoredList()
+    {
+        var list = new List<MonitoredView>();
+        foreach (var g in _stocks.MonitoredHoldings().GroupBy(m => StockMath.NormalizeSymbol(m.Holding.Symbol)))
+        {
+            var first = g.First();
+            PositionFile? f = null;
+            try { f = _files.Get(g.Key); } catch (Exception ex) when (ex is IOException or ArgumentException) { }
+            var last = f?.Log.LastOrDefault();
+            list.Add(new MonitoredView(g.Key, first.Holding.Name ?? (first.Holding.Kind is null ? null : first.Holding.Symbol), first.PortfolioId,
+                g.Select(m => m.PortfolioName).Distinct().ToList(), first.Holding.KindOrStock,
+                f?.LastReviewed, f is { NextCheck.Length: > 0 } ? ScheduledJobRules.Short(f.NextCheck, 160) : null, f?.Sensitivity,
+                last?.At, last is null ? null : MonitorOutcome(last.Reason, last.Published), f is not null));
+        }
+        return list.OrderBy(m => m.Symbol, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>"setup · nothing to publish", "signal · published a signal".</summary>
+    public static string MonitorOutcome(string reason, string card) =>
+        $"{(reason.Length > 0 ? reason : "look")} · {(card is "" or "none" ? "nothing to publish" : card.EndsWith("activity", StringComparison.Ordinal) ? "noted in Activity" : "published a " + card)}";
 
     /// <summary>The last runs that covered one symbol (for its holding page).</summary>
     public List<RunRecord> RunsFor(string symbol)

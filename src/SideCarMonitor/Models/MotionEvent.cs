@@ -35,9 +35,9 @@ public sealed class MotionEvent : INotifyPropertyChanged
     /// A house event (door, lock, garage, alarm, automation, SideCar's own action): instant, no pictures.
     /// <paramref name="where"/> is the device or room; <paramref name="what"/> the label, e.g. "Door opened".
     /// </summary>
-    public static MotionEvent House(string source, string where, string what, string glyph, DateTime at, string? detail = null, bool alert = false)
+    public static MotionEvent House(string source, string where, string what, string glyph, DateTime at, string? detail = null, bool alert = false, string? id = null)
     {
-        var ev = new MotionEvent(where, -1, DetectionKind.None, at, $"{at:yyyyMMdd-HHmmss}-h{Math.Abs((where + what).GetHashCode()) % 1000}")
+        var ev = new MotionEvent(where, -1, DetectionKind.None, at, id ?? $"{at:yyyyMMdd-HHmmss}-h{Math.Abs((where + what).GetHashCode()) % 1000}")
         {
             Source = source, _customLabel = what, _customGlyph = glyph, _detail = detail ?? "", _alert = alert,
         };
@@ -140,7 +140,7 @@ public sealed class MotionEvent : INotifyPropertyChanged
     }
 
     /// <summary>e.g. "Delivery · Look now", or empty before the picture is judged.</summary>
-    public string VerdictText => _verdict?.Summary ?? (_alert && _detail.Length > 0 && Source != "weather" ? $"Look now \u00B7 {_detail}" : _detail);
+    public string VerdictText => _verdict?.Summary ?? (_alert && _detail.Length > 0 && Source is not ("weather" or "stocks") ? $"Look now \u00B7 {_detail}" : _detail);
 
     public string CameraName { get; }
     public int CameraIndex { get; }

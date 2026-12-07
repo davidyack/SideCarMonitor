@@ -15,11 +15,11 @@ namespace SideCarMonitor.Services;
 /// dividend history, earnings dates; refreshed every 3 days) and the market calendar. The math is in
 /// <see cref="PortfolioAnalytics"/> (unit tested). "Today's story" is written by the agent as a background read-only
 /// <c>ins-</c> turn after the open, midday and after the close on trading days (<c>stocks.insightsTimes</c>) and on
-/// Refresh (at most every 15 minutes), within its own budget <c>stocks.insightsDailyTurns</c> (6) so it never eats the
+/// Refresh (at most every 15 minutes), within its own budget <c>stocks.insightsDailyTurns</c> (20) so it never eats the
 /// position monitor's. The story is masked for account totals (<see cref="MonitorPrivacy"/>); cached with the rest in
 /// %LOCALAPPDATA%\SideCarMonitor\stocks-insights.json.
 /// </summary>
-public sealed class StocksInsights
+public sealed partial class StocksInsights
 {
     public const string TurnPrefix = "ins-";
     private static readonly string StatePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarMonitor", "stocks-insights.json");
@@ -100,6 +100,12 @@ public sealed class StocksInsights
         _settings = settings;
         _state = LoadState();
         _stocks.Changed += () => { lock (_lock) _cached = null; };
+        // Big market moves are checked on every quote refresh (and each tick, for the market strip's VIX).
+        _stocks.QuotesRefreshed += () =>
+        {
+            lock (_lock) _cached = null;
+            _ = Task.Run(CheckMarketMoves);
+        };
     }
 
     // ---- State ----
@@ -115,6 +121,8 @@ public sealed class StocksInsights
         /// <summary>The advisor's one-line verdict and ranked "What I'd change" (same turn as the story).</summary>
         public string? Verdict { get; set; }
         public List<InsightChange> Changes { get; set; } = [];
+        /// <summary>"Moves to consider" on a big day (empty otherwise; older caches have none).</summary>
+        public List<InsightMove> Moves { get; set; } = [];
     }
 
     public sealed class Fund
@@ -161,6 +169,10 @@ public sealed class StocksInsights
         public DateTime? CalendarAt { get; set; }
         /// <summary>Concerns dismissed or sent to Workstream, by finding id.</summary>
         public Dictionary<string, ConcernMark> Concerns { get; set; } = [];
+        /// <summary>Big market move alerts sent today (<see cref="MarketAlertRules"/>' de-dupe memory).</summary>
+        public MarketAlertMemory MarketAlerts { get; set; } = new();
+        /// <summary>Today's alerts (newest last; kept for the story's "Moves to consider" and the apps).</summary>
+        public List<MarketAlert> MarketAlertsToday { get; set; } = [];
     }
 
     private static State LoadState()
@@ -251,6 +263,7 @@ public sealed class StocksInsights
             try { await _stocks.EnsureDailyBarsAsync(proxy); } catch (Tradier.TradierException) { }
         try { changed |= await RefreshFundamentalsAsync(fundamentalsPerTick); } catch (Tradier.TradierException) { }
         if (changed) { Save(); Changed?.Invoke(); }
+        CheckMarketMoves();
         if (!ReadOnly && _settings.InsightsEnabled && Agent?.Invoke() is not null)
         {
             var et = NowEastern();
@@ -522,7 +535,8 @@ public sealed class StocksInsights
         {
             if (Agent?.Invoke() is not { } agent) throw new InvalidOperationException("no assistant");
             var view = Build(force: true);
-            var reply = await agent.AskAsync(Prompt(view), TurnPrefix, TimeSpan.FromMinutes(6));
+            var bigDay = IsBigDay(view);
+            var reply = await agent.AskAsync(Prompt(view, bigDay), TurnPrefix, TimeSpan.FromMinutes(6));
             var story = InsightStory.Parse(reply, SensitiveAmounts()) ?? throw new InvalidOperationException("empty reply");
             lock (_lock)
             {
@@ -531,6 +545,7 @@ public sealed class StocksInsights
                     Text = story.Story, Watch = [.. story.Watch], Sources = story.Sources.Select(s => new SourceView(s.Title, s.Url)).ToList(),
                     AsOf = DateTime.Now, Trigger = trigger, DayPct = view.Market.PortfolioPct,
                     Verdict = story.Verdict, Changes = [.. story.Changes ?? []],
+                    Moves = bigDay ? [.. story.Moves ?? []] : [],
                 };
                 _state.LastError = null;
             }
@@ -561,7 +576,7 @@ public sealed class StocksInsights
         return list;
     }
 
-    private string Prompt(InsightsView v)
+    private string Prompt(InsightsView v, bool bigDay = false)
     {
         var et = NowEastern();
         var snap = _stocks.Snapshot();
@@ -570,8 +585,9 @@ public sealed class StocksInsights
         sb.AppendLine($"Now: {DateTime.Now:dddd, MMMM d, yyyy h:mm tt} local ({et:h:mm tt} Eastern). Market: {snap.Clock?.Description ?? "unknown"}.");
         sb.AppendLine();
         sb.AppendLine("""
-            You are the user's portfolio manager writing "Today's story" at the top of their Stocks page: 2-4 sentences on
-            what moved the portfolio today and why (market backdrop, sector moves, news on the top contributors and
+            You are the user's portfolio manager writing "Today's story" at the top of their Stocks page: a short read
+            (one or two short paragraphs, and "- " bullets where a list reads better, e.g. the movers) on what moved the
+            portfolio today and why (market backdrop, sector moves, news on the top contributors and
             detractors, anything the position monitor found), then what to watch next. Be specific and concrete like a
             sell-side morning note: name the drivers, quantify in % / points / $ of today's moves. If the market is closed
             or it's early, say how the portfolio is set up going in. Don't pad: if it was a quiet, market-driven day, say so
@@ -661,14 +677,31 @@ public sealed class StocksInsights
             - The story describes; the verdict and changes recommend. They are recommendations for the user to decide:
               never say you will act, place trades or touch accounts (SideCar never trades). Size changes in % of an
               account or of a position, or per-holding $, never as a $ amount of the whole portfolio.
-            - Plain sentences, no Markdown headings or bullets in the story.
+            - The story: short paragraphs separated by a line break (\n in the JSON string), and/or lines starting "- "
+              for bullets. No Markdown headings, bold or tables. Keep it under ~150 words.
 
             Reply with ONLY one JSON object:
-            {"story":"<2-4 sentences>","watch":["<short item: what and when>", "..."],"sources":[{"title":"...","url":"https://..."}],
+            {"story":"<short paragraphs and/or - bullets>","watch":["<short item: what and when>", "..."],"sources":[{"title":"...","url":"https://..."}],
              "verdict":"<one line, e.g. Overall: solid but too conservative and too much cash — fix those two first.>",
              "changes":[{"title":"<the specific action with target and size>","why":"<reasoning with the numbers; why it ranks here>","tradeoff":"<what you give up>","confidence":"high|medium|low","changeMyMind":"<what would change this view>"}]}
             watch: 1-3 items (earnings, ex-dates, macro data, levels); sources: the news you relied on; changes: 3-6, most important first.
             """);
+        if (bigDay)
+        {
+            var alerts = MarketAlertsToday();
+            sb.AppendLine();
+            sb.AppendLine("Today is a BIG MOVE day" + (alerts.Count > 0 ? ": " + string.Join("; ", alerts.Select(a => $"{a.Title} ({a.Detail})")) : " (the portfolio or the S&P moved well beyond its usual daily range)") + ".");
+            sb.AppendLine("""
+                Add "moves" to the JSON: 2-5 concrete, opinionated moves to consider today, most important first, e.g. trim
+                into strength, add / buy on weakness, rebalance back to the target, harvest a loss (taxable accounts only),
+                or hold steady with a reason. Each: {"action":"<verb + the name, e.g. Trim NVDA>","symbol":"<ticker or empty>",
+                "size":"<share of the position or % of an account, never a $ amount of the whole portfolio>","why":"<the numbers>",
+                "risk":"<what could go wrong>"}. They must agree with the rule-based concerns, the allocation target and the
+                cash bucket above (never spend the cash bucket), and with your "changes" (sharpen them for today, don't
+                contradict them). Recommendations only: the user decides.
+                """);
+        }
+        else sb.AppendLine("Not a big move day: leave \"moves\" out.");
         return sb.ToString();
     }
 
@@ -814,8 +847,20 @@ public sealed class StocksInsights
         // Monitor.
         var mon = Monitor?.Invoke();
         var monitored = _stocks.MonitoredHoldings().Select(x => x.Holding.Symbol).Distinct().Count();
+        var monitoredList = mon?.MonitoredList()
+            ?? _stocks.MonitoredHoldings().GroupBy(x => StockMath.NormalizeSymbol(x.Holding.Symbol))
+                .Select(g => new MonitoredView(g.Key, g.First().Holding.Name, g.First().PortfolioId, g.Select(x => x.PortfolioName).Distinct().ToList(),
+                    g.First().Holding.KindOrStock, null, null, null, null, null, false)).ToList();
+        var runs = (mon?.RecentRuns(15) ?? []).Select(r => new MonitorRunView(r.At, r.Kind, r.Symbols, r.Result, r.Card, r.Title)).ToList();
+        // Nothing looked at since setup: say when looks happen, so an empty list isn't a mystery.
+        var sinceSetup = runs.Count(r => r.Kind != "setup");
+        string? emptyNote = monitored == 0 ? null
+            : mon is null || !mon.Enabled ? "Position monitoring is off on the kiosk (stocks.monitorEnabled)."
+            : sinceSetup > 0 ? null
+            : $"No looks since setup: the daily sweep runs after {SweepTimeText()} ET on trading days; wake-ups happen on unusual moves, new filings, earnings, ex-dividend dates and CD maturities.";
         var monitorView = new MonitorView(mon is not null && mon.Enabled, monitored, mon?.TurnsToday ?? 0, mon?.DailyTurns ?? 0,
-            (mon?.RecentFindings() ?? []).Select(r => new MonitorItem(r.At, r.Title, r.Card, r.Symbols)).ToList());
+            (mon?.RecentFindings() ?? []).Select(r => new MonitorItem(r.At, r.Title, r.Card, r.Symbols)).ToList(),
+            monitoredList, runs, mon?.LastSweep, emptyNote);
 
         // Story.
         var agentUp = Agent?.Invoke() is not null;
@@ -828,7 +873,9 @@ public sealed class StocksInsights
         var status = !_settings.InsightsEnabled ? "off" : writing ? "writing" : story is null ? (agentUp ? "none" : "off") : "ok";
         var storyView = new StoryView(status, story?.Text, story?.Watch ?? [], story?.Sources ?? [], story?.AsOf,
             lastError is not null && (story is null || lastErrorAt > story.AsOf) ? lastError : null,
-            refusal is null, refusal, TurnsToday, _settings.InsightsDailyTurns, NextSlot());
+            refusal is null, refusal, TurnsToday, _settings.InsightsDailyTurns, NextSlot(),
+            story?.AsOf.Date == DateTime.Today ? story.Moves : [],
+            MarketAlertsToday().Select(a => new MarketAlertView(a.Id, a.Kind, a.Title, a.Detail)).ToList());
 
         // CD / bond maturities collapsed into windows (one line that expands), the same CD in two portfolios added up.
         var allFixed = snap.Portfolios.SelectMany(p => p.Portfolio.Holdings).Where(h => h.KindOrStock == HoldingKinds.Fixed).GroupBy(h => h.Symbol)
@@ -921,6 +968,14 @@ public sealed class StocksInsights
         return (PortfolioConcerns.AssumedCashYield, false);
     }
 
+    /// <summary>The cash holdings a "Set the interest rate" finding lists, for the inline Set rate controls (name, account,
+    /// the rate when one is set; no amounts).</summary>
+    private static List<RateTarget> RateTargets(StocksService.StocksSnapshot snap, Concern c) =>
+        c.Holdings.Select(r => snap.Portfolios.FirstOrDefault(p => p.Portfolio.Id == r.PortfolioId) is { } pv
+                && pv.Portfolio.Holdings.FirstOrDefault(h => StockMath.NormalizeSymbol(h.Symbol) == r.Symbol) is { } h
+                ? new RateTarget(h.Symbol, pv.Portfolio.Id, h.Name ?? h.Symbol, pv.Portfolio.Name, h.Rate)
+                : null).OfType<RateTarget>().DistinctBy(t => (t.PortfolioId, t.Symbol)).Take(12).ToList();
+
     private ConcernsView ConcernsFor(StocksService.StocksSnapshot snap, DateOnly today, Dictionary<string, IReadOnlyList<(DateOnly Date, decimal Close)>> closes,
         IReadOnlyList<Cluster> clusters, PeriodReturns spyReturns, Story? story, bool live)
     {
@@ -1001,7 +1056,8 @@ public sealed class StocksInsights
             var cover = own is null ? AdviceOverlap.CoveredBy(AdviceOverlap.KindOfConcern(c.Id), AdviceOverlap.ByInsights, plannerSent, now) : null;
             return new ConcernView(c.Id, c.Severity, c.Category, Clean(c.Title), Clean(c.Detail), Clean(c.Recommendation),
                 c.Holdings, c.Accounts, c.Confidence, c.Options.Select(o => o with { Label = Clean(o.Label), Description = Clean(o.Description) }).ToList(), c.Recommended,
-                own ?? cover?.At, DrillsFor(c, heldStocks), cover is not null ? AdviceOverlap.ByPlanner : null);
+                own ?? cover?.At, DrillsFor(c, heldStocks), cover is not null ? AdviceOverlap.ByPlanner : null,
+                c.Id == "data-cash-rate" ? RateTargets(snap, c) : null);
         }).ToList();
 
         string? retirement = results is null ? null
@@ -1378,11 +1434,21 @@ public sealed record IncomeView(decimal Next30, decimal Next90, decimal Trailing
     decimal MaturingNext90, IReadOnlyList<IncomeItemView> Upcoming, int Covered, int Stocks);
 public sealed record CalendarItem(DateOnly Date, string Kind, string? Symbol, string Text, string? Detail);
 public sealed record MonitorItem(DateTime At, string Title, string Card, IReadOnlyList<string> Symbols);
-public sealed record MonitorView(bool Enabled, int Monitored, int TurnsToday, int DailyTurns, IReadOnlyList<MonitorItem> Items);
+public sealed record MonitorView(bool Enabled, int Monitored, int TurnsToday, int DailyTurns, IReadOnlyList<MonitorItem> Items,
+    IReadOnlyList<MonitoredView>? MonitoredList = null, IReadOnlyList<MonitorRunView>? Runs = null, string? LastSweep = null, string? Empty = null);
+/// <summary>A monitored holding: its position file's headline fields and the last look ("setup · nothing to publish").
+/// <see cref="Name"/> for CDs / cash without a ticker; <see cref="HasFile"/> false until the setup turn wrote one.</summary>
+public sealed record MonitoredView(string Symbol, string? Name, string PortfolioId, IReadOnlyList<string> Accounts, string Kind,
+    DateTime? LastReviewed, string? NextCheck, double? Sensitivity, DateTime? LastLookAt, string? LastLook, bool HasFile);
+/// <summary>One monitor run (what monitor.log records, plus the card's masked title): when, kind, symbols, ok / error, card kind.</summary>
+public sealed record MonitorRunView(DateTime At, string Kind, IReadOnlyList<string> Symbols, string Result, string Card, string Title);
 public sealed record PerformanceRow(string? Id, string Name, decimal? Today, decimal? Mtd, decimal? Ytd, decimal? Y1, decimal? DrawdownPct);
 public sealed record PerformanceView(IReadOnlyList<PerformanceRow> Rows, PerformanceRow? Spy, string Basis);
 public sealed record StoryView(string Status, string? Text, IReadOnlyList<string> Watch, IReadOnlyList<SourceView> Sources, DateTime? AsOf, string? Error,
-    bool CanRefresh, string? RefreshProblem, int TurnsToday, int DailyTurns, string? NextSlot);
+    bool CanRefresh, string? RefreshProblem, int TurnsToday, int DailyTurns, string? NextSlot,
+    IReadOnlyList<InsightMove>? Moves = null, IReadOnlyList<MarketAlertView>? Alerts = null);
+/// <summary>A big market move alerted today (<see cref="MarketAlertRules"/>; percentages only).</summary>
+public sealed record MarketAlertView(string Id, string Kind, string Title, string Detail);
 public sealed record InsightsView(StoryView Story, MarketStrip Market, IReadOnlyList<AttributionView> Attribution, ExposureView Exposure, IncomeView Income,
     IReadOnlyList<CalendarItem> Calendar, MonitorView Monitor, PerformanceView Performance, DateTime BuiltAt, string Source, MaturitySummary? Maturities = null,
     ConcernsView? Concerns = null, RiskView? Risk = null);
@@ -1390,7 +1456,10 @@ public sealed record InsightsView(StoryView Story, MarketStrip Market, IReadOnly
 /// <summary>One concern as the apps show it (masked text; <see cref="SentAt"/> when it's already in Workstream).</summary>
 public sealed record ConcernView(string Id, string Severity, string Category, string Title, string Detail, string Recommendation,
     IReadOnlyList<ConcernRef> Holdings, IReadOnlyList<string> Accounts, string Confidence, IReadOnlyList<ConcernOption> Options, string Recommended, DateTime? SentAt,
-    IReadOnlyList<DrillLink>? Drills = null, string? SentBy = null);
+    IReadOnlyList<DrillLink>? Drills = null, string? SentBy = null, IReadOnlyList<RateTarget>? SetRates = null);
+/// <summary>A cash holding whose interest rate isn't known, for the "Set rate" control on the <c>data-cash-rate</c> finding:
+/// the holding's key (post <c>{rate}</c> to <c>/api/stocks/portfolios/{PortfolioId}/holdings/{Symbol}/update</c>), its name and account.</summary>
+public sealed record RateTarget(string Symbol, string PortfolioId, string Name, string Account, decimal? Rate);
 /// <summary>A drill-down a concern or change opens: the button's label and the document path (GET).</summary>
 public sealed record DrillLink(string Label, string Path);
 public sealed record ConcernAccountView(string Id, string Name, string? TaxType);
