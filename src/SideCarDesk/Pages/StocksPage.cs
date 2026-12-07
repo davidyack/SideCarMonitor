@@ -161,6 +161,8 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         body.Children.Add(_accountsView);
         body.Children.Add(_detailView);
         body.Children.Add(_retirementView);
+        _drillView = new ScrollViewer { Content = _drill, Padding = new Thickness(0, 0, 12, 0), Visibility = Visibility.Collapsed };
+        body.Children.Add(_drillView);
         SetReveal(false);
 
         var root = new Grid { AllowDrop = true, Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
@@ -240,6 +242,14 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         _accountsView!.Visibility = _tab == StocksTab.Accounts && !detail ? Visibility.Visible : Visibility.Collapsed;
         _detailView!.Visibility = detail ? Visibility.Visible : Visibility.Collapsed;
         _retirementView!.Visibility = _tab == StocksTab.Retirement ? Visibility.Visible : Visibility.Collapsed;
+        if (_drillView is not null) _drillView.Visibility = _drillPath is not null ? Visibility.Visible : Visibility.Collapsed;
+        if (_drillPath is not null)
+        {
+            _insightsView.Visibility = _accountsView.Visibility = _detailView.Visibility = _retirementView.Visibility = Visibility.Collapsed;
+            _plus.Visibility = Visibility.Collapsed;
+            DrawDrill();
+            return;
+        }
         switch (_tab)
         {
             case StocksTab.Insights: DrawInsights(available); break;
@@ -472,6 +482,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         Item("", "Import CSV…", PickCsvAsync);
         Item("", "From screenshots…", PickImageAsync);
         Item("", "Paste screenshot", () => PasteAsync(fromButton: true));
+        Item("", "Update cost basis only…", BasisImportAsync);
         menu.Items.Add(new MenuFlyoutSeparator());
         Item("", "Rename…", RenameAsync);
         Item("", "Delete…", DeleteAsync);
@@ -493,6 +504,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         how.Items.Add("Read screenshots of your holdings");
         how.Items.Add("Paste a screenshot from the clipboard");
         if (isNew) how.Items.Add("Create it empty");
+        else how.Items.Add("Update cost basis only (a cost-basis export or screenshots; shares never change)");
         how.SelectedIndex = 0;
         var content = isNew ? Stack(12, name, how, Muted("You can also drop a .csv or screenshots onto the page.", 12)) : Stack(12, how, Muted("You can also drop a .csv or screenshots onto the page, or paste with Ctrl+V.", 12));
         if (!await Desk.DialogAsync(isNew ? "Add portfolio" : $"Add to {Str(_portfolio, "name") ?? "the portfolio"}", content, "Continue", 560)) return;
@@ -517,6 +529,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
             case 1: await PickCsvAsync(); _newName = null; break;
             case 2: await PickImageAsync(); break;
             case 3: await PasteAsync(fromButton: true); break;
+            case 4 when !isNew: await BasisImportAsync(); break;
         }
     }
 
@@ -539,6 +552,11 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         head.Children.Add(priceLine);
         head.Children.Add(Muted("Price from Tradier via the kiosk" + (AsOf(_portfolio) is { } a ? ", " + a : ""), 12));
         _right.Children.Add(head);
+        var scen = new WrapPanel { Gap = 10 };
+        scen.Children.Add(Btn("Scenarios: exit, trim, hold, add, double", () => OpenDrill($"/api/stocks/scenarios/{Enc(sym)}?portfolio={Enc(_pid ?? "")}"), "\uE9D2", accent: true));
+        if (D(held, "riskShare") is { } rs)
+            scen.Children.Add(Colored($"{rs:0.#}% of the portfolio's risk", rs >= 8 && rs >= 2 * (D(held, "weight") ?? 0) ? "WarnBrush" : "MutedText", 13));
+        _right.Children.Add(scen);
 
         var chartHost = new Grid { Height = 260 };
         var chartNote = Muted("Loading the chart…", 13);
@@ -615,6 +633,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
                 pos.Children.Add(Stat("Average cost", D(held, "costPerShare") is { } fc ? (fc * 100).ToString("0.00", Us) + "% of par" : "Not known"));
                 pos.Children.Add(Stat("Rate", D(held, "rate") is { } r ? r.ToString("0.###", Us) + "%" : "--"));
                 pos.Children.Add(Stat("Maturity", Str(held, "maturity") ?? "--"));
+                if (Str(held, "pays") is { } pays) pos.Children.Add(Stat("Pays interest", pays + (Str(held, "couponFrequency") is null ? " (by term)" : "")));
                 if (!matured && Str(held, "maturityNote") is { } note) pos.Children.Add(Stat("", note));
                 if (D(held, "costBasis") is { } cb) pos.Children.Add(Stat("Cost basis", A(cb)));
                 if (D(held, "gain") is { } g) pos.Children.Add(Stat("Unrealized gain/loss", AChange(g, D(held, "gainPct")), UpDown(g)));
@@ -881,6 +900,10 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         var total = new TextBox { Header = "Total cost (optional)", Text = Str(held, "kind") == "fixed" && D(held, "costBasis") is { } cb ? Shares(cb) : "" };
         var rate = new TextBox { Header = "Rate % (optional)", Text = D(held, "rate") is { } r ? Shares(r) : "" };
         var maturity = new TextBox { Header = "Maturity, YYYY-MM-DD", Text = Str(held, "maturity") ?? "" };
+        var pays = new ComboBox { Header = "Pays interest", MinWidth = 220 };
+        var paysIds = new[] { "", "monthly", "quarterly", "semiannual", "annual", "maturity" };
+        foreach (var lbl in new[] { "Auto (semiannual over a year, else at maturity)", "Monthly", "Quarterly", "Semiannual", "Annual", "At maturity" }) pays.Items.Add(lbl);
+        pays.SelectedIndex = Math.Max(0, Array.IndexOf(paysIds, Str(held, "couponFrequency") ?? ""));
         var acquired = new TextBox { Header = "Acquired, YYYY-MM-DD (optional)", Text = Str(held, "acquired") ?? "" };
         var hint = Muted("", 12);
         void Show()
@@ -898,7 +921,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
             price.Visibility = value.Visibility = V(k is "fixed" or "other");
             cost.Visibility = V(k is "stock" or "other");
             total.Visibility = V(k == "fixed");
-            rate.Visibility = maturity.Visibility = V(k == "fixed");
+            rate.Visibility = maturity.Visibility = pays.Visibility = V(k == "fixed");
             acquired.Visibility = V(k is "stock" or "other");
             hint.Text = k switch
             {
@@ -937,7 +960,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
             var pick = found.FirstOrDefault(f => f.Label == e.SelectedItem as string);
             if (pick.Symbol is { Length: > 0 }) s.Text = pick.Symbol;
         };
-        var content = Stack(10, kind, symbol, lookupNote, name, shares, amount, face, price, value, cost, total, rate, maturity, acquired, hint);
+        var content = Stack(10, kind, symbol, lookupNote, name, shares, amount, face, price, value, cost, total, rate, maturity, pays, acquired, hint);
         var titleText = held is null ? "Add holding" : $"Edit {HoldingTitle(held)}";
         if (!await Desk.DialogAsync(titleText, new ScrollViewer { Content = content, MaxHeight = 640 }, held is null ? "Add" : "Save", 560)) return;
 
@@ -981,6 +1004,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
                 body["name"] = name.Text.Trim().Length > 0 ? name.Text.Trim() : null;
                 body["rate"] = Opt(rate);
                 body["maturity"] = mat;
+                body["couponFrequency"] = paysIds[Math.Max(0, pays.SelectedIndex)];
                 if (Opt(total) is { } tc) body["totalCost"] = tc;
                 body["symbol"] = sym.Length > 0 ? sym : held is not null && manualKey ? Str(held, "symbol") : null;
                 label = name.Text.Trim().Length > 0 ? name.Text.Trim() : sym;
@@ -1126,7 +1150,8 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
     {
         if (bytes.Length > 2 * 1024 * 1024) { Desk.Say("That file is over 2 MB.", error: true); return; }
         var text = System.Text.Encoding.UTF8.GetString(bytes);
-        await RunImportAsync(() => Client.PostOnceAsync("/api/stocks/import/csv", new JsonObject { ["csv"] = text }, TimeSpan.FromMinutes(2)), source);
+        var basis = _basisImport;
+        await RunImportAsync(() => Client.PostOnceAsync(basis ? "/api/stocks/import/csv?basis=1" : "/api/stocks/import/csv", new JsonObject { ["csv"] = text }, TimeSpan.FromMinutes(2)), source);
     }
 
     private async Task RunImportAsync(Func<Task<(int Status, JsonNode? Body)>> send, string source)
@@ -1373,8 +1398,17 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
     /// that. Add more screenshots sets the review aside (rows as edited) and opens the screenshot list; reading them
     /// merges into it and reopens this.
     /// </summary>
+    // "Update cost basis only": the next review only sets cost basis / acquired / lots on holdings already in the portfolio.
+    private bool _basisImport;
+
     private async Task ReviewAsync(JsonNode review, string source, int? targetIndex = null, string? newName = null)
     {
+        var basisMode = _basisImport;
+        _basisImport = false;
+        if (basisMode) { await BasisReviewAsync(review, source); return; }
+        // The holdings already in the target, for the "Cost basis: new / changed" note.
+        Dictionary<string, double?> heldCost = new(StringComparer.OrdinalIgnoreCase);
+        if (_portfolio is not null) foreach (var h in Arr(_portfolio, "holdings")) if (Str(h, "symbol") is { } hs) heldCost[hs] = D(h, "costPerShare");
         if (_newName is not null) { targetIndex ??= 0; newName ??= _newName; _newName = null; }
         var portfolios = Arr(_data, "portfolios").Where(p => p is not null).Select(p => (Id: Str(p, "id")!, Name: Str(p, "name") ?? "Portfolio")).ToList();
         var target = new ComboBox { Header = "Save into", MinWidth = 260 };
@@ -1444,7 +1478,10 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
                 ? string.Join(" · ", new[] { D(r, "rate") is { } rt ? rt.ToString("0.###", Us) + "%" : null, Str(r, "maturity") is { } m ? "matures " + m : null }.Where(s => s is not null))
                 : null;
             var amountNote = Str(r, "kind") is "cash" or "fixed" && D(r, "value") is { } v ? "Value " + A(v) : null;
-            var info = Muted(string.Join(" · ", new[] { Str(r, "description"), terms, amountNote, Str(r, "account"), pictureNote, flag }.Where(s => !string.IsNullOrEmpty(s))), 12);
+            var basisNote = D(r, "costPerShare") is { } ic && Str(r, "symbol") is { } rsym && heldCost.TryGetValue(rsym, out var oldCost)
+                ? oldCost is not { } oc ? $"Cost basis: new ({ic:0.00##})" : Math.Abs(oc - ic) > 0.005 ? $"Cost basis: changed ({oc:0.00##} → {ic:0.00##})" : null
+                : null;
+            var info = Muted(string.Join(" · ", new[] { Str(r, "description"), terms, amountNote, Str(r, "account"), pictureNote, flag, basisNote }.Where(s => !string.IsNullOrEmpty(s))), 12);
             if (flag is not null and not "No cost basis") info.Foreground = Res("WarnBrush");
             info.VerticalAlignment = VerticalAlignment.Center;
             UIElement[] cells = [row.Include, row.Kind, row.Symbol, row.Shares, row.Cost, row.Price, info];
@@ -1486,6 +1523,8 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
                     if (k == "fixed") { o["maturity"] = Str(r.Original, "maturity"); o["rate"] = D(r.Original, "rate"); }
                 }
                 if (Str(r.Original, "account") is { } a) o["note"] = $"Imported from {a}";
+                if (Str(r.Original, "acquired") is { } acq) o["acquired"] = acq;
+                if (r.Original["lots"] is JsonArray lots && lots.Count > 0) o["lots"] = lots.DeepClone();
                 keep.Add(o);
             }
             return keep;
@@ -1594,5 +1633,52 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
             OpenPortfolio(id);
             await ReloadAsync();
         }
+    }
+
+    /// <summary>The "Update cost basis only" review: each row's new cost basis (and acquired / lots) against the
+    /// holding already in the portfolio; saved with holdings/bulk mode "basis" (shares and holdings never change).</summary>
+    private async Task BasisReviewAsync(JsonNode review, string source)
+    {
+        if (_pid is null || _portfolio is null) { Desk.Say("Open the portfolio to update first.", error: true); return; }
+        var held = Arr(_portfolio, "holdings").Where(h => Str(h, "symbol") is not null).ToDictionary(h => Str(h, "symbol")!, h => h, StringComparer.OrdinalIgnoreCase);
+        var rows = Arr(review, "rows").Where(r => r is not null && Str(r, "kind") != "cash").Select(r => r!).ToList();
+        var grid = new Grid { ColumnSpacing = 12, RowSpacing = 4 };
+        foreach (var w in new[] { 40.0, 110, 150, 160, 0 }) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = w > 0 ? new GridLength(w) : new GridLength(1, GridUnitType.Star) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var heads = new[] { "", "Symbol", "Cost / share", "Was", "Note" };
+        for (var c = 0; c < heads.Length; c++) { var t = Muted(heads[c], 12); Grid.SetColumn(t, c); grid.Children.Add(t); }
+        var picks = new List<(CheckBox Box, JsonNode Row)>();
+        var i = 1;
+        foreach (var r in rows)
+        {
+            var sym = Str(r, "symbol") ?? "";
+            var cps = D(r, "costPerShare") ?? (D(r, "totalCost") is { } tc && D(r, "shares") is { } sh && sh > 0 ? tc / sh : null);
+            var isHeld = held.TryGetValue(sym, out var h);
+            var old = isHeld ? D(h, "costPerShare") : null;
+            var note = !isHeld ? "not in this portfolio: skipped" : cps is null ? "no cost in the file" : old is null ? "new" : Math.Abs(old.Value - cps.Value) > 0.005 ? "changed" : "same";
+            if (Arr(r, "lots").Count() > 1) note += $" · {Arr(r, "lots").Count()} lots";
+            if (Str(r, "acquired") is { } acq) note += " · since " + acq;
+            var box = new CheckBox { IsChecked = isHeld && cps is not null && note.StartsWith("new") || note.StartsWith("changed"), IsEnabled = isHeld && cps is not null, MinWidth = 0 };
+            picks.Add((box, r));
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            UIElement[] cells = [box, Body(sym, 13), Body(cps is { } v ? v.ToString("0.00##", Us) : "--", 13), Muted(old is { } o ? o.ToString("0.00##", Us) : "none", 13), Colored(note, note.StartsWith("new") || note.StartsWith("changed") ? "AccentText" : "MutedText", 12)];
+            for (var c = 0; c < cells.Length; c++) { Grid.SetRow((FrameworkElement)cells[c], i); Grid.SetColumn((FrameworkElement)cells[c], c); grid.Children.Add(cells[c]); }
+            i++;
+        }
+        var content = Stack(10, Muted($"{source} · {Str(review, "format")} · {rows.Count} row{(rows.Count == 1 ? "" : "s")}. Only cost basis (and acquired dates and lots) change on holdings already in {Str(_portfolio, "name")}: shares never do.", 13),
+            new ScrollViewer { Content = grid, MaxHeight = 560 });
+        if (!await Desk.DialogAsync("Update cost basis", content, "Update ticked holdings", 900)) return;
+        var keep = new JsonArray();
+        foreach (var (box, r) in picks.Where(p => p.Box.IsChecked == true))
+        {
+            var o = new JsonObject { ["symbol"] = Str(r, "symbol"), ["kind"] = Str(r, "kind") ?? "stock", ["shares"] = D(r, "shares"), ["costPerShare"] = D(r, "costPerShare"), ["totalCost"] = D(r, "totalCost"), ["acquired"] = Str(r, "acquired"), ["description"] = Str(r, "description"), ["maturity"] = Str(r, "maturity") };
+            if (r["lots"] is JsonArray lots && lots.Count > 0) o["lots"] = lots.DeepClone();
+            keep.Add(o);
+        }
+        if (keep.Count == 0) { Desk.Say("Nothing ticked to update.", error: true); return; }
+        var n = keep.Count;
+        if ((await Desk.Send($"/api/stocks/portfolios/{Enc(_pid)}/holdings/bulk", new JsonObject { ["rows"] = keep, ["mode"] = "basis" }, "Update cost basis",
+                $"Updated cost basis on {n} holding{(n == 1 ? "" : "s")}")).Accepted)
+            await ReloadAsync();
     }
 }
