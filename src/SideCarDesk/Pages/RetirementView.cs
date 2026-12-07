@@ -1436,7 +1436,9 @@ public sealed partial class RetirementView
     private string? _profileError;
     private List<string> _saveProblems = [];
     private readonly HashSet<string> _open = ["Household"];
-    private readonly TextBlock _dirtyText = Muted("", 13);
+    // Recreated on every editor draw: WinUI refuses to re-add an element that's still attached elsewhere (it
+    // reports that as 0x800F1000 "No installed components were detected").
+    private TextBlock _dirtyText = Muted("", 13);
 
     private async Task EnsureProfileAsync()
     {
@@ -2025,8 +2027,10 @@ public sealed partial class RetirementView
         var save = SPrimary(focus ? "Save and see my plan" : "Save profile", () => SaveProfileAsync(backToOverview: focus), "", 40);
         bar.Children.Add(save);
         if (!_dirty) { _dirtyText.Text = e.Updated is { } u ? $"Saved {u.ToLocalTime():MMM d, h:mm tt}" + (e.UpdatedBy is { Length: > 0 } by ? $" from the {by}" : "") : ""; _dirtyText.Foreground = Res("MutedText"); }
+        var dirtyText = Muted(_dirtyText.Text, 13);
+        dirtyText.Foreground = _dirtyText.Foreground;
+        _dirtyText = dirtyText;
         _dirtyText.VerticalAlignment = VerticalAlignment.Center;
-        Detach(_dirtyText);
         Grid.SetColumn(_dirtyText, 1);
         bar.Children.Add(_dirtyText);
         var right = focus
