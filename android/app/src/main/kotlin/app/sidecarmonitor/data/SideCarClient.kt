@@ -939,6 +939,14 @@ class SideCarClient(private val pairing: Pairing) {
     suspend fun retirementImprove(item: String, action: String): Outbox.Result =
         Outbox.send(this, "/api/retirement/improve", buildJsonObject { put("item", item); put("action", action); put("device", "phone") }.toString(), "Retirement checklist")
 
+    /** "Get on track" → Make it my plan: a lever's changes and / or the target success rate, through the outbox. */
+    suspend fun retirementAdopt(changes: JsonObject?, targetSuccess: Double?): Outbox.Result =
+        Outbox.send(this, "/api/retirement/adopt", buildJsonObject {
+            if (changes != null) put("changes", changes)
+            if (targetSuccess != null) put("targetSuccess", targetSuccess)
+            put("device", "phone")
+        }.toString(), "Retirement plan")
+
     /** A what-if (any subset of ScenarioChanges), live only. (result, null) or (null, what to show). */
     suspend fun retirementWhatIf(changes: JsonObject): Pair<RetScenario?, String?> = withContext(Dispatchers.IO) {
         try {
