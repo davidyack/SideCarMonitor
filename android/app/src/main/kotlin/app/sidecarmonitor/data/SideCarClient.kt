@@ -834,13 +834,44 @@ class SideCarClient(private val pairing: Pairing) {
         }.getOrElse { "Can't reach the kiosk" }
     }
 
+    /** A Stocks drill-down document (Scenarios, Ladder options, Year-end tax, Risk, Missing basis): a GET through the
+     *  read cache, so the last one shows offline. Returns the document or why not. */
+    suspend fun drill(path: String): Pair<JsonObject?, String?> = withContext(Dispatchers.IO) {
+        try {
+            call(Request.Builder().url("$base$path").build()).use { r ->
+                val text = r.body.string()
+                val o = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+                when {
+                    r.isSuccessful && o != null -> o to null
+                    r.code == 404 && o?.get("error") == null -> null to "The kiosk needs an update for this view"
+                    else -> null to (o?.get("error")?.jsonPrimitive?.content ?: "The kiosk refused (${r.code})")
+                }
+            }
+        } catch (e: java.io.IOException) { null to "Can't reach the kiosk (and this view isn't saved on the phone yet)" }
+    }
+
+    /** A drill-down action (Send to Workstream, a reminder, research, realized gains, tolerance, basis): live only,
+     *  never queued (sends and reminders aren't retry-safe). Returns the kiosk's message, or why not. */
+    suspend fun drillPost(path: String, body: JsonObject): String = withContext(Dispatchers.IO) {
+        runCatching {
+            val withDevice = JsonObject(body + ("device" to kotlinx.serialization.json.JsonPrimitive("phone")))
+            val (code, text) = live("POST", path, withDevice.toString().toRequestBody("application/json".toMediaType()))
+            val o = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+            when {
+                code in 200..299 -> o?.get("message")?.jsonPrimitive?.content ?: "Done."
+                code == 404 && o?.get("error") == null -> "The kiosk needs an update for this"
+                else -> o?.get("error")?.jsonPrimitive?.content ?: "The kiosk refused ($code)"
+            }
+        }.getOrElse { "Can't reach the kiosk: try again when it's back" }
+    }
+
     /** A portfolio change through the outbox (Idempotency-Key; kept and retried when the kiosk is out of reach). */
     suspend fun stocksWrite(path: String, body: JsonObject, label: String): Outbox.Result = Outbox.send(this, path, body.toString(), label)
 
     /** Parses a positions CSV on the kiosk for review (live only; nothing is saved). */
-    suspend fun stocksImportCsv(csv: String): StReview = withContext(Dispatchers.IO) {
+    suspend fun stocksImportCsv(csv: String, basis: Boolean = false): StReview = withContext(Dispatchers.IO) {
         try {
-            analyzeClient.newCall(Request.Builder().url("$base/api/stocks/import/csv")
+            analyzeClient.newCall(Request.Builder().url("$base/api/stocks/import/csv" + (if (basis) "?basis=1" else ""))
                 .post(csv.toRequestBody("text/csv; charset=utf-8".toMediaType())).build()).execute().use { r -> review(r.code, r.body.string()) }
         } catch (e: java.io.IOException) { StReview(error = "Importing needs the kiosk: it's out of reach, try again") }
     }

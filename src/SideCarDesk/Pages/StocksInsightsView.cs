@@ -247,6 +247,7 @@ public sealed partial class StocksPage
             return;
         }
         if (ConcernsPanel() is { } concerns) _insights.Children.Add(concerns);
+        if (RiskPanel() is { } risk) _insights.Children.Add(risk);
         _insights.Children.Add(StoryPanel());
         _insights.Children.Add(SummaryStrip());
         var cards = new List<UIElement?> { MarketPanel(), AttributionPanel(), PerformancePanel(), ExposurePanel(), IncomePanel(), CalendarPanel(), MonitorPanel() };
@@ -311,6 +312,12 @@ public sealed partial class StocksPage
                 if (Str(ch, "tradeoff") is { Length: > 0 } to) row.Children.Add(Muted("Trade-off: " + to, 12));
                 if (Str(ch, "ask") is { Length: > 0 } ask) row.Children.Add(Muted("Ask your CPA / advisor: " + ask, 12));
                 if (Str(ch, "changeMyMind") is { Length: > 0 } cm) row.Children.Add(Muted("What would change my mind: " + cm, 12));
+                if ((c["changeDrills"] as JsonArray)?.ElementAtOrDefault(n - 1) is JsonArray links && links.Count > 0)
+                {
+                    var dr = new WrapPanel { Gap = 8 };
+                    foreach (var link in links) if (Str(link, "path") is { } lp) dr.Children.Add(Btn(Str(link, "label") ?? "Scenarios", () => OpenDrill(lp)));
+                    row.Children.Add(dr);
+                }
                 sp.Children.Add(row);
             }
         }
@@ -359,6 +366,8 @@ public sealed partial class StocksPage
         sp.Children.Add(Muted($"{Str(c, "category")} · {Str(c, "confidence")} confidence" + (accounts.Count > 0 ? " · " + string.Join(", ", accounts) : ""), 12));
 
         var actions = new WrapPanel { Gap = 8 };
+        foreach (var link in Arr(c, "drills"))
+            if (Str(link, "path") is { } lp) actions.Children.Add(Btn(Str(link, "label") ?? "See options", () => OpenDrill(lp), "\uE9D2", accent: true));
         var held = Arr(_data, "portfolios").Select(p => Str(p, "id")).ToHashSet();
         foreach (var h in Arr(c, "holdings").GroupBy(h => Str(h, "symbol")).Select(g => g.First()).Take(8))
         {
@@ -414,6 +423,17 @@ public sealed partial class StocksPage
         }
         finally { _concernBusy.Remove(id); }
         await ReloadAsync();
+    }
+
+    /// <summary>"Risk, position by position" (from insights.riskBlocks): the risk drill-down's blocks inline, the full view one click away.</summary>
+    private UIElement? RiskPanel()
+    {
+        if (Ins?["riskBlocks"] is not JsonArray blocks || blocks.Count == 0) return null;
+        var sp = new StackPanel { Spacing = 8 };
+        var i = 0;
+        foreach (var b in blocks.OfType<JsonObject>()) sp.Children.Add(DrillBlock(b, 1000 + i++));
+        return Panel("Risk, position by position", sp, "The stock/bond % treats every stock alike; this measures what each position really adds (a year of daily returns)",
+            Btn("Open the risk view", () => OpenDrill("/api/stocks/risk")));
     }
 
     private UIElement StoryPanel()

@@ -153,6 +153,32 @@ public sealed class ScheduledJobs
     public static bool IsBackgroundTurn(string turn) => AgentHost.IsBackgroundTurn(turn);
 
     /// <param name="userText">What the user said in this turn (null for background turns).</param>
+    /// <summary>
+    /// A one-time job the user created with a tap in the app (a Stocks drill-down's "remind me / roll to 20XX"), not
+    /// through the agent: same limits and delivery as schedule_task. Returns the job, or the reason it was refused.
+    /// </summary>
+    public (ScheduledJob? Job, string? Error) AddUserJob(string title, DateTime when, string instructions, string request, string device)
+    {
+        var now = DateTime.Now;
+        if (ScheduledJobRules.CheckNew(when, ActiveCount, now) is { } problem) return (null, problem);
+        if (when < now) when = now;
+        when = DateTime.SpecifyKind(when, DateTimeKind.Unspecified);
+        lock (_lock)
+            if (_all.FirstOrDefault(j => j.Active && j.Title == title && j.When == when) is { } same) return (same, null);
+        var job = new ScheduledJob
+        {
+            Id = ScheduledJobRules.NewId(), Title = ScheduledJobRules.Short(title, 120), Created = now, CreatedTurn = "tap", CreatedDevice = device,
+            When = when, Repeat = "", Instructions = ScheduledJobRules.Short(instructions, 4000), OriginalRequest = ScheduledJobRules.Short(request, 2000),
+            Deliver = "workstream+phone", NextRun = when, NextRunUtc = ScheduledJobRules.ToUtc(when),
+        };
+        lock (_lock) _all.Add(job);
+        Save();
+        Log(job.Id, "scheduled");
+        SystemEvents.Report("Scheduled a job", $"{job.Title} · {when:ddd MMM d h:mm tt}");
+        Changed?.Invoke();
+        return (job, null);
+    }
+
     public object Handle(AgentHost.ToolCall call, string? userText)
     {
         var a = call.Args as JsonObject ?? [];

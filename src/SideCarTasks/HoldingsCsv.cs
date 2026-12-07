@@ -12,7 +12,8 @@ namespace SideCarTasks;
 public sealed record ImportedHolding(
     string Symbol, string? Description, decimal? Shares, decimal? CostPerShare, decimal? TotalCost,
     bool IsCash = false, string? Account = null,
-    string? Kind = null, decimal? Price = null, decimal? Value = null, DateOnly? Maturity = null, decimal? Rate = null)
+    string? Kind = null, decimal? Price = null, decimal? Value = null, DateOnly? Maturity = null, decimal? Rate = null,
+    DateOnly? Acquired = null, IReadOnlyList<TaxLot>? Lots = null)
 {
     /// <summary>Cost per share, worked out from the total when only that was given.</summary>
     public decimal? AverageCost => CostPerShare ?? (TotalCost is { } t && Shares is { } s && s != 0 ? Math.Round(t / s, 6) : null);
@@ -46,6 +47,8 @@ public static class HoldingsCsv
     private static readonly string[] AssetTypeNames = ["assettype", "securitytype", "investmenttype", "producttype", "assetclass", "securityclass"];
     private static readonly string[] MaturityNames = ["maturitydate", "maturity"];
     private static readonly string[] RateNames = ["couponrate", "coupon", "interestrate", "rate"];
+    private static readonly string[] AcquiredNames = ["dateacquired", "acquired", "acquireddate", "opendate", "purchasedate", "tradedate", "acquisitiondate", "dateopened"];
+    private static readonly string[] TermNames = ["term", "holdingperiod", "shortlongterm", "longshort", "termtype"];
 
     /// <summary>Money-market and sweep funds that brokers list as positions.</summary>
     private static readonly HashSet<string> CashSymbols = new(StringComparer.OrdinalIgnoreCase)
@@ -115,7 +118,8 @@ public static class HoldingsCsv
                 maturity = DateCell(Cell(r, cols.Maturity)) ?? terms.Maturity;
                 rate = (cols.Rate >= 0 ? Number(Cell(r, cols.Rate)) : null) ?? terms.Rate;
             }
-            result.Add(new ImportedHolding(symbol, desc, shares, per, total, kind == HoldingKinds.Cash, account, kind, price, value, maturity, rate));
+            result.Add(new ImportedHolding(symbol, desc, shares, per, total, kind == HoldingKinds.Cash, account, kind, price, value, maturity, rate,
+                cols.Acquired >= 0 ? DateCell(Cell(r, cols.Acquired)) : null));
         }
         if (result.Count == 0) warnings.Add("No holdings found under the header row.");
         if (cols.TotalCost < 0 && cols.PerShare < 0) warnings.Add("This file has no cost basis column, so gains won't show until you add costs.");
@@ -163,11 +167,94 @@ public static class HoldingsCsv
                     maturity = (Str(e, "maturity") is { } m ? DateCell(m) : null) ?? terms.Maturity;
                     rate = Num(e, "rate") ?? Num(e, "coupon") ?? terms.Rate;
                 }
-                list.Add(new ImportedHolding(sym, desc, shares, per, total, kind == HoldingKinds.Cash, null, kind, price, value, maturity, rate));
+                var acquired = Str(e, "acquired") ?? Str(e, "dateAcquired") ?? Str(e, "openDate");
+                list.Add(new ImportedHolding(sym, desc, shares, per ?? Num(e, "averageCostPerShare") ?? Num(e, "costPerShare"), total ?? Num(e, "totalCostBasis"),
+                    kind == HoldingKinds.Cash, null, kind, price, value, maturity, rate, acquired is { } a ? DateCell(a) : null));
             }
             return list;
         }
         catch (JsonException) { return []; }
+    }
+
+    /// <summary>
+    /// Reads a cost-basis file for "Update cost basis only": a broker's lot-detail / unrealized gain-loss export
+    /// (Schwab "Unrealized Gain/Loss" lot details, Fidelity and Vanguard cost-basis exports: one row per lot with an
+    /// acquired / open date; Schwab leaves the symbol blank on a position's lot rows and adds a summary row, both
+    /// handled) or a plain positions CSV (one row per holding). Lots are summed per symbol into total cost and average
+    /// cost per share, with the earliest acquired date and the lot list; summary rows are used only when a symbol has
+    /// no dated lots. Cash rows are skipped (no basis).
+    /// </summary>
+    public static HoldingsImportResult ParseBasis(string text)
+    {
+        var lines = SplitLines(text.TrimStart('\uFEFF'));
+        var rows = lines.Select(ParseLine).ToList();
+        Columns? cols = null;
+        var headerAt = -1;
+        for (var i = 0; i < rows.Count && i < 60; i++)
+        {
+            var c = Columns.From(rows[i]);
+            if (c.Symbol >= 0 && c.Shares >= 0 && (c.TotalCost >= 0 || c.PerShare >= 0)) { headerAt = i; cols = c; break; }
+        }
+        if (cols is null)
+        {
+            var plain = Parse(text);
+            return plain with { Rows = plain.Rows.Where(r => r.EffectiveKind != HoldingKinds.Cash && (r.TotalCost is not null || r.CostPerShare is not null)).ToList() };
+        }
+        if (cols.Acquired < 0)
+        {
+            var plain = Parse(text);
+            return plain with { Format = plain.Format + " positions", Rows = plain.Rows.Where(r => r.EffectiveKind != HoldingKinds.Cash && (r.TotalCost is not null || r.CostPerShare is not null)).ToList() };
+        }
+        var preamble = string.Join(" ", lines.Take(headerAt));
+        var format = DetectFormat(rows[headerAt], preamble);
+        if (preamble.Contains("Lot Details", StringComparison.OrdinalIgnoreCase) || preamble.Contains("Unrealized Gain", StringComparison.OrdinalIgnoreCase)) format = "Schwab";
+        var lots = new Dictionary<string, List<(DateOnly? Date, decimal Shares, decimal Cost)>>(StringComparer.OrdinalIgnoreCase);
+        var summary = new Dictionary<string, (decimal? Shares, decimal? Cost)>(StringComparer.OrdinalIgnoreCase);
+        var names = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<string>();
+        var current = "";
+        for (var i = headerAt + 1; i < rows.Count; i++)
+        {
+            var r = rows[i];
+            if (r.All(string.IsNullOrWhiteSpace) || r.Count < 2) continue;
+            var raw = Cell(r, cols.Symbol);
+            var desc = NullIfEmpty(Cell(r, cols.Description));
+            if (IsTotalRow(raw) || IsTotalRow(desc) || IsTotalRow(Cell(r, 0))) continue;
+            var sym = StockMath.NormalizeSymbol(raw);
+            if (sym.Length > 0) current = sym; else sym = current;
+            if (sym.Length == 0 || IsCash(raw.Length > 0 ? raw : sym, desc) || sym.Contains(' ')) continue;
+            if (!order.Contains(sym)) order.Add(sym);
+            if (desc is not null) names.TryAdd(sym, desc);
+            var shares = Number(Cell(r, cols.Shares));
+            var total = cols.TotalCost >= 0 ? Number(Cell(r, cols.TotalCost)) : null;
+            var per = cols.PerShare >= 0 ? Number(Cell(r, cols.PerShare)) : null;
+            total ??= per is { } p && shares is { } q ? Math.Round(p * q, 2) : null;
+            var date = DateCell(Cell(r, cols.Acquired));
+            if (date is null)
+            {
+                if (shares is not null || total is not null) summary[sym] = (shares, total);
+                continue;
+            }
+            if (shares is not { } sh || sh <= 0 || total is not { } tc) continue;
+            if (!lots.TryGetValue(sym, out var l)) lots[sym] = l = [];
+            l.Add((date, sh, tc));
+        }
+        var result = new List<ImportedHolding>();
+        foreach (var sym in order)
+        {
+            if (lots.TryGetValue(sym, out var l) && l.Count > 0)
+            {
+                var sh = l.Sum(x => x.Shares);
+                var tc = l.Sum(x => x.Cost);
+                result.Add(new ImportedHolding(sym, names.GetValueOrDefault(sym), sh, sh > 0 ? Math.Round(tc / sh, 6) : null, Math.Round(tc, 2),
+                    Acquired: l.Min(x => x.Date), Lots: l.OrderBy(x => x.Date).Select(x => new TaxLot(x.Date, x.Shares, Math.Round(x.Cost, 2))).ToList()));
+            }
+            else if (summary.TryGetValue(sym, out var s) && s.Cost is { } cost)
+                result.Add(new ImportedHolding(sym, names.GetValueOrDefault(sym), s.Shares, s.Shares is > 0 ? Math.Round(cost / s.Shares.Value, 6) : null, cost));
+        }
+        var warnings = new List<string>();
+        if (result.Count == 0) warnings.Add("No cost basis rows found.");
+        return new HoldingsImportResult(format + " lots", result, warnings);
     }
 
     private static string? Str(JsonElement e, string name) =>
@@ -259,7 +346,7 @@ public static class HoldingsCsv
     private static string? NullIfEmpty(string s) => s.Length == 0 || s == "--" ? null : s;
 
     private sealed record Columns(int Symbol, int Shares, int TotalCost, int PerShare, int Description, int Account,
-        int Price = -1, int Value = -1, int AssetType = -1, int Maturity = -1, int Rate = -1)
+        int Price = -1, int Value = -1, int AssetType = -1, int Maturity = -1, int Rate = -1, int Acquired = -1, int Term = -1)
     {
         public static Columns From(List<string> row)
         {
@@ -270,7 +357,7 @@ public static class HoldingsCsv
                 return -1;
             }
             return new Columns(Find(SymbolNames), Find(SharesNames), Find(TotalCostNames), Find(PerShareNames), Find(DescriptionNames), Find(AccountNames),
-                Find(PriceNames), Find(ValueNames), Find(AssetTypeNames), Find(MaturityNames), Find(RateNames));
+                Find(PriceNames), Find(ValueNames), Find(AssetTypeNames), Find(MaturityNames), Find(RateNames), Find(AcquiredNames), Find(TermNames));
         }
     }
 

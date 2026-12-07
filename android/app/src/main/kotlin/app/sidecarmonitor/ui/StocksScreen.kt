@@ -136,6 +136,12 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
     val lastTouch = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     var newName by remember { mutableStateOf<String?>(null) } // a new portfolio's name while its import is read
     var parkedName by remember { mutableStateOf("Imported") } // the review's new-portfolio name
+    // Drill-downs ("See options", Scenarios, Risk): the open document's path and where Back goes.
+    var drillPath by rememberSaveable { mutableStateOf<String?>(null) }
+    val drillStack = remember { mutableStateListOf<String>() }
+    fun openDrill(path: String) { drillPath?.let { drillStack.add(it) }; drillPath = path }
+    // "Update cost basis only": the next import review only sets basis on holdings already in the portfolio.
+    var basisMode by remember { mutableStateOf(false) }
     // One timer loop per reveal: conceals once 5 min have passed since the last touch.
     LaunchedEffect(revealed) {
         if (!revealed) return@LaunchedEffect
@@ -211,7 +217,7 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
                 }
             }.getOrNull()
             if (text == null) { busy = false; message = "Couldn't open that file (it must be a CSV under 2 MB)"; return@launch }
-            val r = vm.kiosk?.stocksImportCsv(text) ?: StReview(error = "Not paired")
+            val r = vm.kiosk?.stocksImportCsv(text, basisMode) ?: StReview(error = "Not paired")
             busy = false
             startReview(target, r)
         }
@@ -292,19 +298,20 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
     val twoPane = isTwoPane()
     val back: () -> Unit = {
         when {
+            drillPath != null -> drillPath = drillStack.removeLastOrNull()
             form == "shots" -> {
                 if (!busy) {
                     clearShots()
                     if (parked != null) { review = parked; reviewTarget = parkedDest; parked = null; form = "review" } else form = ""
                 }
             }
-            form.isNotEmpty() -> { form = ""; review = null }
+            form.isNotEmpty() -> { form = ""; review = null; basisMode = false }
             symbol != null -> symbol = null
             portfolioId != null -> portfolioId = null
             else -> onBack()
         }
     }
-    if (form.isNotEmpty() || symbol != null || (portfolioId != null && !(twoPane && tab == StocksTab.Accounts))) androidx.activity.compose.BackHandler(onBack = back)
+    if (drillPath != null || form.isNotEmpty() || symbol != null || (portfolioId != null && !(twoPane && tab == StocksTab.Accounts))) androidx.activity.compose.BackHandler(onBack = back)
 
     fun refreshInsights() {
         val k = vm.kiosk ?: run { refreshNote = "Not paired"; return }
@@ -348,6 +355,14 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
             if (target != null) { tab = StocksTab.Accounts; StocksTabMemory.last = tab; portfolioId = target; symbol = sym; form = ""; message = null }
         },
         note = concernNote, sending = concernSending.toSet(),
+        drill = { p -> openDrill(p) },
+        drillRun = { a ->
+            when (a["kind"]?.str()) {
+                "drill" -> a["path"]?.str()?.let { openDrill(it) }
+                "ask" -> vm.openChatWith(a["text"]?.str() ?: "", emptyList())
+                "post" -> vm.kiosk?.let { k -> scope.launch { concernNote = k.drillPost(a["path"]?.str() ?: return@launch, (a["body"] as? kotlinx.serialization.json.JsonObject) ?: buildJsonObject { }); reload++ } }
+            }
+        },
     )
 
     val landing: @Composable () -> Unit = {
@@ -373,8 +388,10 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
                 onImportImage = { name -> newName = name; parkedName = name; portfolioId = null; form = ""; clearShots(); parked = null; shotsTarget = null; launchPicker() })
             form == "addChoice" && portfolioId != null -> AddChoiceForm(p?.name ?: "the portfolio", busy, message, back,
                 onEnter = { form = "addHolding"; message = null },
-                onImportCsv = { newName = null; form = ""; importCsv() },
-                onImportImage = { newName = null; form = ""; importImage() })
+                onImportCsv = { newName = null; basisMode = false; form = ""; importCsv() },
+                onImportImage = { newName = null; basisMode = false; form = ""; importImage() },
+                onBasisCsv = { newName = null; basisMode = true; form = ""; importCsv() },
+                onBasisImage = { newName = null; basisMode = true; form = ""; importImage() })
             form == "rename" && p != null -> NameForm("Rename portfolio", p.name, "Rename", busy, message, back) { name ->
                 write("/api/stocks/portfolios/${p.id}/rename", buildJsonObject { put("name", name) }, "Renamed to $name") { form = "" }
             }
@@ -395,7 +412,14 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
                     parked = review!!.copy(rows = rows); parkedDest = dest; parkedName = name
                     clearShots(); message = null; form = "shots"; launchPicker()
                 },
+                basisMode = basisMode,
                 onMissing = { target, rows -> vm.kiosk?.stocksImportMissing(target, rows) }) { target, name, rows, replace, remove ->
+                if (basisMode) {
+                    val into = target ?: portfolioId ?: run { message = "Pick the portfolio to update"; return@ReviewScreen }
+                    write("/api/stocks/portfolios/$into/holdings/bulk", buildJsonObject { put("mode", "basis"); put("rows", buildJsonArray { rows.forEach { add(it) } }) },
+                        "Updated cost basis (shares unchanged)") { form = ""; review = null; basisMode = false; portfolioId = into; symbol = null }
+                    return@ReviewScreen
+                }
                 val id = target ?: StockFormat.newPortfolioId()
                 val body = buildJsonObject {
                     if (target == null) put("name", name) else put("mode", if (replace) "replace" else "add")
@@ -417,6 +441,7 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
                     write("/api/stocks/position/${enc(s)}/note", buildJsonObject { put("text", text); put("device", "phone") }, "Note saved: the monitor will follow it")
                 },
                 onEdit = { form = "editHolding"; message = null },
+                onScenarios = { s -> openDrill("/api/stocks/scenarios/${enc(s)}?portfolio=${enc(portfolioId!!)}") },
                 onRemove = { s -> write("/api/stocks/portfolios/$portfolioId/holdings/${enc(s)}/delete", buildJsonObject { }, "Removed $s") { symbol = null } })
             portfolioId != null -> PortfolioDetail(p, info?.portfolios?.firstOrNull { it.id == portfolioId }, message, busy, back,
                 spyPct = info?.insights?.market?.spyPct ?: p?.insights?.spyPct,
@@ -440,6 +465,12 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
                 Box(Modifier.weight(1f)) { landing() }
                 Box(Modifier.weight(1.2f).fillMaxHeight().background(SideCarColors.Panel)) { right() }
             } else if (form.isNotEmpty() || portfolioId != null) right() else landing()
+            // A drill-down covers the Stocks screen until Back.
+            drillPath?.let { dp ->
+                DrillScreen(vm, dp, onBack = back, onOpen = { openDrill(it) },
+                    onRetirement = { drillPath = null; drillStack.clear(); tab = StocksTab.Retirement; StocksTabMemory.last = tab },
+                    onImportBasis = { pid -> drillPath = null; drillStack.clear(); tab = StocksTab.Accounts; StocksTabMemory.last = tab; portfolioId = pid; symbol = null; form = "addChoice"; message = "Update cost basis only: pick a cost-basis export or screenshots" })
+            }
         }
     }
 }
@@ -726,7 +757,7 @@ private fun HoldingRow(h: StHolding, yieldPct: Double?, onClick: () -> Unit) {
 private fun HoldingDetail(
     vm: AppViewModel, symbol: String, held: StHolding?, message: String?, onBack: () -> Unit, allValue: Double?,
     onMonitor: (String, Boolean) -> Unit, onNote: (String, String) -> Unit,
-    onEdit: () -> Unit, onRemove: (String) -> Unit,
+    onEdit: () -> Unit, onRemove: (String) -> Unit, onScenarios: (String) -> Unit = {},
 ) {
     if (held != null && held.manual) {
         ManualHoldingDetail(held, message, onBack, onEdit, onRemove) {
@@ -753,6 +784,11 @@ private fun HoldingDetail(
             val change = q?.change ?: held?.change
             val pct = q?.changePct ?: held?.changePct
             NumText(StockFormat.change(change, pct) + " today", color = upDown(change), size = 16.sp, align = TextAlign.Start)
+            if (held != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Chip("Scenarios: exit · trim · hold · add · double", color = SideCarColors.Cobalt) { onScenarios(symbol) }
+                held.riskShare?.let { rs -> Text("${"%.1f".format(rs)}% of the risk", fontSize = 13.sp,
+                    color = if (rs >= 8 && rs >= 2 * (held.weight ?: 0.0)) SideCarColors.Amber else SideCarColors.Muted) }
+            }
             if (quote != null && q == null) Note(quote?.error ?: "No quote")
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -940,7 +976,8 @@ private fun AddPortfolioForm(busy: Boolean, message: String?, onBack: () -> Unit
 /** Add inside a portfolio: enter a holding, import a CSV, or read screenshots. */
 @Composable
 private fun AddChoiceForm(name: String, busy: Boolean, message: String?, onBack: () -> Unit,
-                          onEnter: () -> Unit, onImportCsv: () -> Unit, onImportImage: () -> Unit) {
+                          onEnter: () -> Unit, onImportCsv: () -> Unit, onImportImage: () -> Unit,
+                          onBasisCsv: () -> Unit = {}, onBasisImage: () -> Unit = {}) {
     Column(Modifier.fillMaxSize()) {
         SubHeader("Add to $name", onBack)
         Note(message)
@@ -948,6 +985,9 @@ private fun AddChoiceForm(name: String, busy: Boolean, message: String?, onBack:
             BigChoice("Enter a holding", "A stock or ETF, cash, a CD or bond, or anything with a price", SideCarColors.Cobalt, !busy, onEnter)
             BigChoice("Import CSV", "A positions file from your broker", SideCarColors.Panel, !busy, onImportCsv)
             BigChoice("From screenshots", "Pictures of your holdings list", SideCarColors.Panel, !busy, onImportImage)
+            Text("Update cost basis only (shares never change)", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
+            BigChoice("Cost basis from a file", "A cost-basis, lot-detail or unrealized gain/loss export (CSV)", SideCarColors.Panel, !busy, onBasisCsv)
+            BigChoice("Cost basis from screenshots", "Pictures of your broker's cost-basis page", SideCarColors.Panel, !busy, onBasisImage)
         }
     }
 }
@@ -1002,6 +1042,7 @@ private fun HoldingForm(vm: AppViewModel, existing: StHolding?, busy: Boolean, m
     var cost by rememberSaveable { mutableStateOf(existing?.takeIf { it.kind != "fixed" }?.costPerShare?.let { StockFormat.shares(it) } ?: "") }
     var total by rememberSaveable { mutableStateOf(existing?.takeIf { it.kind == "fixed" }?.costBasis?.let { StockFormat.shares(it) } ?: "") }
     var rate by rememberSaveable { mutableStateOf(existing?.rate?.let { StockFormat.shares(it) } ?: "") }
+    var pays by rememberSaveable { mutableStateOf(existing?.couponFrequency ?: "") }
     var maturity by rememberSaveable { mutableStateOf(existing?.maturity ?: "") }
     var acquired by rememberSaveable { mutableStateOf(existing?.acquired ?: "") }
     var results by remember { mutableStateOf<List<StSecurity>>(emptyList()) }
@@ -1049,6 +1090,11 @@ private fun HoldingForm(vm: AppViewModel, existing: StHolding?, busy: Boolean, m
                     Field(value, { value = it }, "Or current value")
                     Field(rate, { rate = it }, "Rate % (optional)")
                     Field(maturity, { maturity = it }, "Maturity, YYYY-MM-DD", number = false, error = !okDate(maturity))
+                    Text("Pays interest", fontSize = 13.sp, color = SideCarColors.Muted)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("" to "Auto (by term)", "monthly" to "Monthly", "quarterly" to "Quarterly", "semiannual" to "Semiannual", "annual" to "Annual", "maturity" to "At maturity")
+                            .forEach { (id, label) -> Chip(label, pays == id, color = if (pays == id) SideCarColors.Cobalt else SideCarColors.Panel) { pays = id } }
+                    }
                     Field(total, { total = it }, "Total cost (optional)")
                     Text("Value = face × price / 100. Past its maturity it's flagged so you can update or remove it.", fontSize = 13.sp, color = SideCarColors.Muted)
                 }
@@ -1100,6 +1146,7 @@ private fun HoldingForm(vm: AppViewModel, existing: StHolding?, busy: Boolean, m
                             if (name.isNotBlank()) put("name", name.trim()) else put("name", JsonNull)
                             put("rate", num(rate))
                             if (maturity.isNotBlank()) put("maturity", maturity.trim()) else put("maturity", JsonNull)
+                            put("couponFrequency", pays)
                             num(total)?.let { put("totalCost", it) }
                             (sym.trim().ifEmpty { keepKey })?.let { put("symbol", it) }
                         }
@@ -1202,6 +1249,7 @@ private fun ShotsScreen(
 private fun ReviewScreen(
     review: StReview, target: String?, initialName: String, portfolios: List<StPortfolioCard>, busy: Boolean, message: String?, onBack: () -> Unit,
     onAddMore: (rows: List<app.sidecarmonitor.data.StReviewRow>, dest: String?, name: String) -> Unit,
+    basisMode: Boolean = false,
     onMissing: suspend (target: String, rows: List<kotlinx.serialization.json.JsonObject>) -> List<app.sidecarmonitor.data.StMissing>?,
     onSave: (target: String?, name: String, rows: List<kotlinx.serialization.json.JsonObject>, replace: Boolean, remove: List<String>) -> Unit,
 ) {
@@ -1232,6 +1280,10 @@ private fun ReviewScreen(
             if (r.kind == "fixed") { r.original.maturity?.let { put("maturity", it) }; r.original.rate?.let { put("rate", it) } }
         }
         r.account?.let { put("note", "Imported from $it") }
+        // Cost-basis exports: the earliest acquired date, the lots and the file's total cost.
+        r.original.acquired?.let { put("acquired", it) }
+        r.original.lots?.takeIf { it.isNotEmpty() }?.let { put("lots", it) }
+        if (basisMode) { r.original.totalCost?.let { put("totalCost", it) }; r.description?.let { put("description", it) } }
     }
     val tickedBodies = rows.filter(::saveable).map(::bodyOf)
     val missingKey = dest?.takeIf { replace }?.let { it to tickedBodies.toString() }

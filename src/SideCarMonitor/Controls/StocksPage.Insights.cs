@@ -90,6 +90,7 @@ public sealed partial class StocksPage
         }
         var v = ins.Build();
         if (v.Concerns is { } concerns) _body.Children.Add(ConcernsPanel(snap, concerns, v.Story));
+        if (Drilldowns is { } dd) _body.Children.Add(RiskPanel(dd));
         _body.Children.Add(StoryPanel(v.Story));
         _body.Children.Add(HeadlinePanel(snap, v));
         _body.Children.Add(MarketPanel(v.Market));
@@ -244,6 +245,12 @@ public sealed partial class StocksPage
                 if (ch.Tradeoff.Length > 0) row.Children.Add(Caption("Trade-off: " + ch.Tradeoff, "MutedText"));
                 if (ch.Ask.Length > 0) row.Children.Add(Caption("Ask your CPA / advisor: " + ch.Ask, "MutedText"));
                 if (ch.ChangeMyMind.Length > 0) row.Children.Add(Caption("What would change my mind: " + ch.ChangeMyMind, "MutedText"));
+                if (Drilldowns is not null && c.ChangeDrills is { } cds && cds.Count >= n && cds[n - 1].Count > 0)
+                {
+                    var dr = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                    foreach (var link in cds[n - 1]) dr.Children.Add(Btn("", link.Label, "PanelBorder", () => OpenDrill(link.Path)));
+                    row.Children.Add(HScroll(dr));
+                }
                 p.Children.Add(row);
             }
         }
@@ -320,12 +327,27 @@ public sealed partial class StocksPage
             Render(top: false);
         }));
         if (AskRequested is { } ask) actions.Children.Add(Btn("", "Ask", "PanelBorder", () => ask(PortfolioConcerns.AskText(c.Title, c.Detail, c.Recommendation))));
+        if (Drilldowns is not null)
+            foreach (var link in c.Drills ?? [])
+                actions.Children.Insert(0, Btn("", link.Label, "TileCobalt", () => OpenDrill(link.Path)));
         s.Children.Add(HScroll(actions));
         return new Border
         {
             Child = s, BorderBrush = Res<Brush>(SeverityBrush(c.Severity)), BorderThickness = new Thickness(4, 0, 0, 0), Background = Res<Brush>("PanelBorder") is SolidColorBrush pb ? new SolidColorBrush(pb.Color) { Opacity = 0.35 } : null,
             CornerRadius = new CornerRadius(4),
         };
+    }
+
+    /// <summary>"Risk, position by position": the risk drill-down's blocks inline, with the full view one tap away.</summary>
+    private UIElement RiskPanel(StocksDrilldowns dd)
+    {
+        var p = new StackPanel { Spacing = 10 };
+        p.Children.Add(PanelTitle("Risk, position by position"));
+        p.Children.Add(Caption("The stock/bond % treats every stock alike; this measures what each position really adds (a year of daily returns).", "MutedText"));
+        var i = 0;
+        foreach (var b in dd.RiskBlocks().OfType<System.Text.Json.Nodes.JsonObject>()) p.Children.Add(DrillBlock(b, 1000 + i++, "/api/stocks/risk"));
+        p.Children.Add(Btn("", "Open the risk view", "PanelBorder", () => OpenDrill("/api/stocks/risk")));
+        return Panel(p);
     }
 
     /// <summary>Opens a holding in the given account (or the account holding most of it).</summary>

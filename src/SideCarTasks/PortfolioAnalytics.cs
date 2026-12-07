@@ -28,7 +28,7 @@ public sealed record IncomeSummary(
 public sealed record DividendHolding(string Symbol, decimal Shares, IReadOnlyList<DividendRecord> History);
 
 /// <summary>A CD / bond for the income math: face value, coupon %, maturity.</summary>
-public sealed record FixedHolding(string Symbol, decimal Face, decimal? Rate, DateOnly? Maturity);
+public sealed record FixedHolding(string Symbol, decimal Face, decimal? Rate, DateOnly? Maturity, string? CouponFrequency = null, DateOnly? Issued = null);
 
 /// <summary>A portfolio's (or the benchmark's) returns over the standard periods, in percent.</summary>
 public sealed record PeriodReturns(decimal? Today, decimal? MonthToDate, decimal? YearToDate, decimal? OneYear);
@@ -307,8 +307,9 @@ public static class PortfolioAnalytics
     /// shares (a declared special too); after the last regular one the pattern is projected forward (same amount, every
     /// 12 ÷ frequency months, same ex-to-pay gap), marked estimated. The trailing 12 months use ex dates (specials
     /// included: they were paid). Forward annual = the latest regular amount × frequency × shares, plus each CD / bond's
-    /// coupon (face × rate). CD / bond coupons are estimated semiannually on the maturity date's half-year anniversaries
-    /// (face × rate ÷ 2, the last one at maturity) and count in the next 30 / 90 days. Yields are in percent of
+    /// coupon (face × rate). CD / bond interest follows each holding's coupon frequency (<see cref="CouponFrequency"/>:
+    /// monthly / quarterly / semiannual / annual counted back from maturity, or all at maturity; default by term) and
+    /// counts in the next 30 / 90 days. Yields are in percent of
     /// <paramref name="portfolioValue"/>. A CD / bond maturing within 90 days is listed with its face value (principal).
     /// </summary>
     public static IncomeSummary Income(IEnumerable<DividendHolding> stocks, IEnumerable<FixedHolding> fixedIncome, decimal portfolioValue, DateOnly today)
@@ -354,12 +355,9 @@ public static class PortfolioAnalytics
             {
                 forward += b.Face * r / 100m;
                 if (b.Maturity is { } cm)
-                    for (var k = 0; k < 400; k++)
-                    {
-                        var pay = cm.AddMonths(-6 * k);
-                        if (pay < today) break;
-                        if (pay <= today.AddDays(90)) items.Add(new IncomeItem(b.Symbol, "coupon", pay, null, r / 2m, b.Face * r / 200m, true));
-                    }
+                    foreach (var (pay, per, amount) in SideCarTasks.CouponFrequency.Payments(b.Face, r, cm,
+                                 SideCarTasks.CouponFrequency.Effective(b.CouponFrequency, cm, b.Issued, today), today, today.AddDays(90), b.Issued))
+                        items.Add(new IncomeItem(b.Symbol, "coupon", pay, null, per, amount, true));
             }
             if (b.Maturity is { } mat && mat >= today && mat <= today.AddDays(90))
             {

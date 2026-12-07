@@ -7,7 +7,8 @@ namespace SideCarTasks;
 public sealed record ReviewedHolding(
     string Symbol, string? Description, decimal? Shares, decimal? CostPerShare, decimal? TotalCost,
     bool IsCash, string? Account, bool? Known, bool Include, string? Flag, int Picture = 0,
-    string Kind = HoldingKinds.Stock, decimal? Price = null, decimal? Value = null, DateOnly? Maturity = null, decimal? Rate = null);
+    string Kind = HoldingKinds.Stock, decimal? Price = null, decimal? Value = null, DateOnly? Maturity = null, decimal? Rate = null,
+    DateOnly? Acquired = null, IReadOnlyList<TaxLot>? Lots = null);
 
 /// <summary>What identifies an import row when several screenshots are merged (cost per share, account and description optional).</summary>
 public sealed record ImportRowKey(string Symbol, decimal? Shares, decimal? Cost, string? Account = null, string? Description = null);
@@ -39,7 +40,10 @@ public static class StockImportReview
         rows.Select(r => ReviewOne(r, known, hasToken, today ?? DateOnly.FromDateTime(DateTime.Today))).ToList();
 
     /// <summary>One row through the review rules (see the class summary).</summary>
-    public static ReviewedHolding ReviewOne(ImportedHolding r, IReadOnlySet<string>? known, bool hasToken, DateOnly today)
+    public static ReviewedHolding ReviewOne(ImportedHolding r, IReadOnlySet<string>? known, bool hasToken, DateOnly today) =>
+        ReviewCore(r, known, hasToken, today) with { Acquired = r.Acquired, Lots = r.Lots is { Count: > 0 } l ? l : null };
+
+    private static ReviewedHolding ReviewCore(ImportedHolding r, IReadOnlySet<string>? known, bool hasToken, DateOnly today)
     {
         var kind = r.EffectiveKind;
         var sym = StockMath.NormalizeSymbol(r.Symbol);

@@ -15,6 +15,7 @@ public sealed partial class MainWindow
     private StockTools? _stockTools;
     private PositionMonitor? _positionMonitor;
     private StocksInsights? _stocksInsights;
+    private StocksDrilldowns? _drilldowns;
 
     private void StartPositionMonitor()
     {
@@ -59,9 +60,27 @@ public sealed partial class MainWindow
         });
         _stocksInsights.Start();
         StocksView.Insights = _stocksInsights;
+        // Drill-downs ("See options"): Scenarios, Ladder options, Year-end tax, Risk, Missing basis.
+        _drilldowns = new StocksDrilldowns(stocks, _stocksInsights, _settings.Stocks)
+        {
+            Agent = () => _agent, Retirement = () => _retirement, WorkStream = () => _workStream, Scheduled = () => _scheduled,
+        };
+        var drill = _drilldowns;
+        _stocksInsights.HarvestSummary = () =>
+        {
+            var h = drill.Harvest();
+            return (h.Candidates.Count, h.Plans.First(p => p.Id == "all").TaxSaved, h.GainRoom, h.NeedsTagging);
+        };
+        _drilldowns.Changed += () => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (StocksView.Visibility == Microsoft.UI.Xaml.Visibility.Visible) StocksView.DrillChanged();
+        });
+        StocksView.Drilldowns = _drilldowns;
+        _stockTools!.Drilldowns = () => _drilldowns;
+        _stockTools!.Insights = () => _stocksInsights;
         StocksView.WorkStreamRequested = () => ShowWorkStream();
         StocksView.AskRequested = text => Assistant.OpenWithText(text);
-        if (_gateway is not null) { _gateway.PositionFiles = _positionFiles; _gateway.Monitor = _positionMonitor; _gateway.Insights = _stocksInsights; }
+        if (_gateway is not null) { _gateway.PositionFiles = _positionFiles; _gateway.Monitor = _positionMonitor; _gateway.Insights = _stocksInsights; _gateway.Drilldowns = _drilldowns; }
     }
 
     /// <summary>The agent's stocks_* / sec_* / position_file_* tools (called on the UI thread; the work runs off it).</summary>

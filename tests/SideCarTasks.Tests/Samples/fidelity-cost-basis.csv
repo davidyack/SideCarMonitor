@@ -1,0 +1,7 @@
+Account Number,Account Name,Symbol,Description,Date Acquired,Quantity,Cost Basis Per Share,Cost Basis,Term
+X12345678,Individual,AAPL,APPLE INC,02/01/2021,10,120.00,1200.00,Long
+X12345678,Individual,AAPL,APPLE INC,11/20/2026,5,230.00,1150.00,Short
+X12345678,Individual,MSFT,MICROSOFT CORP,06/15/2022,4,250.00,1000.00,Long
+X12345678,Individual,SPAXX**,HELD IN MONEY MARKET,,500,1.00,500.00,
+
+"The data and information in this spreadsheet is provided to you solely for your use."

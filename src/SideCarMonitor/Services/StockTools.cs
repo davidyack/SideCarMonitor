@@ -17,8 +17,12 @@ public sealed class StockTools
     public static readonly string[] Names =
     [
         "stocks_positions", "stocks_quote", "stocks_history", "stocks_options_summary", "stocks_fundamentals",
-        "sec_filings", "sec_filing_text", "position_file_get", "position_file_update",
+        "sec_filings", "sec_filing_text", "position_file_get", "position_file_update", "stocks_scenarios", "stocks_risk",
     ];
+
+    /// <summary>The drill-downs (stocks_scenarios) and insights (stocks_risk), set once stocks start.</summary>
+    public Func<StocksDrilldowns?>? Drilldowns { get; set; }
+    public Func<StocksInsights?>? Insights { get; set; }
 
     private static readonly string OptionsHistoryPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarMonitor", "options-history.json");
@@ -64,6 +68,8 @@ public sealed class StockTools
                     Math.Max(0, I(a, "offset", 0)), S(a, "symbol")),
                 "position_file_get" => FileGet(S(a, "symbol") ?? ""),
                 "position_file_update" => FileUpdate(call.Turn, userText, a),
+                "stocks_scenarios" => Drilldowns?.Invoke() is { } d ? await d.ScenariosForAgentAsync(S(a, "symbol") ?? "") : new { error = "Scenarios aren't available on the kiosk." },
+                "stocks_risk" => RiskSummary(),
                 _ => new { error = $"Unknown stocks tool '{call.Name}'." },
             };
         }
@@ -76,6 +82,23 @@ public sealed class StockTools
         {
             return new { error = $"That lookup failed ({ex.GetType().Name}); try again later or use another source." };
         }
+    }
+
+    // ---- stocks_risk ----
+
+    /// <summary>Risk position by position (percentages only, never totals).</summary>
+    private object RiskSummary()
+    {
+        if (Insights?.Invoke()?.Build().Risk is not { } r || r.Vol <= 0) return new { error = "Not enough price history to measure risk yet." };
+        return new
+        {
+            note = "Percentages only. Reason with both lenses: the stock/bond % treats every stock alike; risk share shows what each position really contributes.",
+            volatilityPct = r.Vol, targetBand = new { low = r.Target.Low, high = r.Target.High, source = r.Target.Source, label = r.Target.Label }, r.Beta,
+            equityEquivalentPct = r.EquityEquivalentPct, nominalStockPct = r.NominalStockPct, var95Pct = r.Var95, cvar95Pct = r.Cvar95,
+            diversificationRatio = r.Diversification, effectiveBets = r.EffectiveBets, lens = r.Lens,
+            positions = r.Top.Select(p => new { p.Symbol, weightPct = p.Weight, riskSharePct = p.RiskShare, volPct = p.Vol, p.Beta, equityEquivalentPct = p.EquityEquivalent, marginal = p.Marginal, downsideDevPct = p.DownsideDev, maxDrawdownPct = p.MaxDrawdown, proxy = p.ProxyFor }),
+            assetClasses = r.Groups, clusters = r.Clusters, excluded = r.Excluded, method = $"{r.Observations} daily returns, Ledoit-Wolf shrinkage {r.Shrinkage:0.00}",
+        };
     }
 
     // ---- stocks_positions ----

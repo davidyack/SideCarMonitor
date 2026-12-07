@@ -280,6 +280,21 @@ public partial class App : Application
             return;
         }
 
+        // "--scenarios-test <out.json> [SYMBOL]": the Stocks drill-downs (risk, scenarios, ladder, year-end tax) against the
+        // real portfolios, read-only (nothing saved, no agent turn). Percentages, prices, years and counts only.
+        if (cl.Contains("--scenarios-test", StringComparer.OrdinalIgnoreCase))
+        {
+            var rest = cl.SkipWhile(x => !x.Equals("--scenarios-test", StringComparison.OrdinalIgnoreCase)).Skip(1).ToList();
+            _ = Task.Run(async () =>
+            {
+                var outPath = rest.Count > 0 ? rest[0] : Path.Combine(Path.GetTempPath(), "scenarios-test.json");
+                try { File.WriteAllText(outPath, (await Services.DrilldownCheck.RunAsync(rest.Count > 1 ? rest[1].ToUpperInvariant() : null)).ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true })); }
+                catch (Exception ex) { File.WriteAllText(outPath, new System.Text.Json.Nodes.JsonObject { ["error"] = ex.GetType().Name, ["at"] = ex.StackTrace?.Split('\n').FirstOrDefault()?.Trim() }.ToJsonString()); }
+                Environment.Exit(0);
+            });
+            return;
+        }
+
         // "--decide-test <out.json> <question> <text> [label ...]": one call of the agent's decide tool, for checking.
         if (cl.Contains("--decide-test", StringComparer.OrdinalIgnoreCase))
         {

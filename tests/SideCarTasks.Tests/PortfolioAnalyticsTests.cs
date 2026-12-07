@@ -168,9 +168,9 @@ public class PortfolioAnalyticsTests
             100_000m, today);
         Assert.Equal(55m, inc.Next30);
         // Next projected: ex Feb 28 → pay Mar 14, beyond 90 days (Mar 6), so only the declared one, plus the CD's
-        // estimated semiannual coupon at maturity Jan 15 (10,000 × 4.5% ÷ 2).
-        Assert.Equal(55m + 225m, inc.Next90);
-        Assert.Contains(inc.Upcoming, i => i.Kind == "coupon" && i.Symbol == "CD1" && i.Amount == 225m && i.Estimated);
+        // interest at maturity Jan 15 (a short CD pays at maturity by default: a year of 10,000 × 4.5%).
+        Assert.Equal(55m + 450m, inc.Next90);
+        Assert.Contains(inc.Upcoming, i => i.Kind == "coupon" && i.Symbol == "CD1" && i.Amount == 450m && i.Estimated);
         Assert.Equal((0.50m * 3 + 0.55m) * 100m, inc.Trailing12);
         Assert.Equal(0.55m * 4 * 100m + 450m, inc.ForwardAnnual);
         Assert.Equal(10_000m, inc.MaturingNext90);
