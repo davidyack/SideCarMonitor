@@ -437,6 +437,7 @@ public sealed partial class RetirementView
         try { DrawBody(); }
         catch (Exception ex)
         {
+            App.LogCrash("Retirement." + _section, ex);
             _body.Children.Add(new TextBlock { Text = "⚠ Couldn't draw this part of the plan: " + ex.Message, Foreground = Res("WarnBrush"), TextWrapping = TextWrapping.Wrap });
         }
         _body.Children.Add(Footer());
@@ -492,7 +493,7 @@ public sealed partial class RetirementView
             if (State == "needsSetup")
             {
                 _body.Children.Add(Sec("Let's build your retirement plan", "A few minutes: your household, work and retirement ages, Social Security, spending, and which Stocks portfolios are which kind of account. Everything stays on your kiosk.",
-                    Actions(SPrimary("Start setup", () => { Go("profile"); return Task.CompletedTask; }, "", 44))));
+                    Actions(SPrimary("Start setup", () => { _wizard = true; _step = 0; Go("profile"); return Task.CompletedTask; }, "", 44))));
             }
             else if (Computing)
             {
@@ -1516,16 +1517,22 @@ public sealed partial class RetirementView
         {
             Header = header, Minimum = min, Maximum = max, Value = double.IsNaN(value) ? double.NaN : double.IsFinite(value) ? Math.Clamp(value, min, max) : min, SmallChange = step, LargeChange = step * 10, Width = FieldWidth,
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, ValidationMode = NumberBoxValidationMode.InvalidInputOverwritten,
-            NumberFormatter = new Windows.Globalization.NumberFormatting.DecimalFormatter
+        };
+        // Grouped digits are nice to have; Windows.Globalization's formatter throws "No installed components were
+        // detected" on some Windows setups, so the box works without it (the value is still rounded on change).
+        try
+        {
+            nb.NumberFormatter = new Windows.Globalization.NumberFormatting.DecimalFormatter
             {
                 IsGrouped = true, FractionDigits = 0, IntegerDigits = 1,
                 NumberRounder = new Windows.Globalization.NumberFormatting.IncrementNumberRounder { Increment = Math.Pow(10, -decimals) },
-            },
-        };
+            };
+        }
+        catch (Exception) { }
         if (tip is not null) ToolTipService.SetToolTip(nb, tip);
         nb.ValueChanged += (_, e) =>
         {
-            try { if (double.IsFinite(e.NewValue)) { set(Math.Clamp(e.NewValue, min, max)); MarkDirty(); } }
+            try { if (double.IsFinite(e.NewValue)) { set(Math.Round(Math.Clamp(e.NewValue, min, max), decimals)); MarkDirty(); } }
             catch (Exception ex) { Fail("That change", ex); }
         };
         return nb;
