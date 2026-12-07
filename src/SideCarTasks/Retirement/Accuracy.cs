@@ -226,7 +226,8 @@ public static class Accuracy
         {
             var item = new ImproveItem { Id = Spending, Section = "spending", Weight = 12, Action = "Split spending", Title = "Split spending into essential and discretionary" };
             var total = p.EssentialSpending + p.DiscretionarySpending;
-            if (confirmed.Contains(Spending)) item.Status = "done";
+            // A year-by-year budget is the detailed form of this input.
+            if (confirmed.Contains(Spending) || Budget.On(p)) item.Status = "done";
             else
             {
                 item.Detail = (p.SpendingTypical ? $"The plan uses a typical {M(total)} a year ({TypicalBasis(p)}); replace it with what you expect to spend. It's" : $"Your {M(total)} a year is split") + $" as {M(p.EssentialSpending)} essential + {M(p.DiscretionarySpending)} discretionary. Essential spending is what guaranteed income should cover; discretionary can flex in bad years.";
@@ -241,7 +242,9 @@ public static class Accuracy
                 else item.Impact = "Spending is the biggest lever in any plan.";
             }
             items.Add(item);
-            if (!confirmed.Contains(Spending))
+            if (Budget.On(p) && p.Budget is { Seeded: true, Edited: false })
+                o.Assumptions.Add(new AssumedValue { Field = "budget", Label = "Budget", Value = $"typical retiree budget scaled to {M(total)} a year, with life stages (travel, cars, health)", Source = "template from BLS Consumer Expenditure Survey shares (65+), not edited yet", Section = "spending", Item = Spending });
+            else if (!confirmed.Contains(Spending) && !Budget.On(p))
                 o.Assumptions.Add(new AssumedValue { Field = "spending", Label = "Spending", Value = $"{M(p.EssentialSpending)} essential + {M(p.DiscretionarySpending)} discretionary a year", Source = p.SpendingTypical ? "typical figure: " + TypicalBasis(p) : "your total, split 2/3 essential", Section = "spending", Item = Spending });
         }
 

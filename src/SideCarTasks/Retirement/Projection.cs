@@ -409,10 +409,23 @@ public static class Projection
             var oneLeft = h.Married && !(alive0 && alive1);
             var survF = oneLeft ? h.SurvivorPct : 1;
             var spendAge = alive0 ? a0 : a1;
-            var essentialA = h.Essential * I * survF;
+            double essentialA, discretionary;
+            if (h.Budget is { } bud)
+            {
+                // The budget: each item's own survivor share; health items grow with healthcare inflation (H). A what-if
+                // that changed the spending numbers scales it (an empty side gets the number as a flat amount).
+                double sE = bud.RefE > 0 ? h.Essential / bud.RefE : 1, sD = bud.RefD > 0 ? h.Discretionary / bud.RefD : 1;
+                double aE = bud.RefE > 0 ? 0 : h.Essential, aD = bud.RefD > 0 ? 0 : h.Discretionary;
+                essentialA = ((oneLeft ? bud.EcS[t] : bud.Ec[t]) * I + (oneLeft ? bud.EhS[t] : bud.Eh[t]) * H) * sE + aE * I * survF;
+                discretionary = (((oneLeft ? bud.DcS[t] : bud.Dc[t]) * I + (oneLeft ? bud.DhS[t] : bud.Dh[t]) * H) * sD + aD * I * survF) * discMult * fy;
+            }
+            else
+            {
+                essentialA = h.Essential * I * survF;
+                discretionary = h.Discretionary * I * discMult * Math.Pow(1 - h.DiscDecline, Math.Max(0, spendAge - 75)) * survF * fy;
+            }
             var essential = essentialA * fy;
             var goalsE = h.GoalEssential[t] * I + h.Extra[t] * I;
-            var discretionary = h.Discretionary * I * discMult * Math.Pow(1 - h.DiscDecline, Math.Max(0, spendAge - 75)) * survF * fy;
             var goalsD = h.GoalDisc[t] * I;
             var givingF = h.Giving * I;
             // Debts amortize month by month (12 payments a year; the first plan year pays its remaining months, e.g. 1

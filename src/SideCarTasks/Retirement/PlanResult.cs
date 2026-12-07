@@ -59,6 +59,9 @@ public sealed class PlanResult
     public OnTrackOut OnTrack { get; set; } = new();
     /// <summary>Seconds the on-track solver took (part of <see cref="Seconds"/>).</summary>
     public double OnTrackSeconds { get; set; }
+    /// <summary>The year-by-year budget expanded (items × years, totals, timelines); null in simple mode. Spending, not
+    /// wealth: never masked.</summary>
+    public BudgetYearsOut? Budget { get; set; }
 }
 
 /// <summary>This calendar year's decisions (the projection's first year is only the rest of the year, but the tax year is

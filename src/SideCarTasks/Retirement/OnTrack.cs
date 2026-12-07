@@ -459,6 +459,13 @@ public static class OnTrack
                     var disc = Math.Max(0, p.DiscretionarySpending - cut);
                     var ess = p.EssentialSpending - Math.Max(0, cut - p.DiscretionarySpending);
                     l.AdoptText = $"Set spending to {M(ess)} essential + {M(disc)} discretionary a year.";
+                    if (Budget.On(p) && Budget.DescribeCut(p, cut, today.Year) is { Length: > 0 } items)
+                    {
+                        // With a budget the cut comes off the discretionary items in proportion (every year, so the life
+                        // stages keep their shape); name the biggest.
+                        l.Detail = $"From {M(total)} to {M(total - cut)} a year in today's dollars, off your discretionary budget items in proportion{(cut > p.DiscretionarySpending ? ", then the required ones" : "")}: {items}.";
+                        l.AdoptText = $"Scale your budget items: {items} (every year, in proportion).";
+                    }
                     Finish(l, sv);
                 }
                 else

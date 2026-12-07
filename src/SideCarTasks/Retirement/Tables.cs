@@ -184,6 +184,11 @@ public static class Tables
         return new LtcCosts((int)D(l["year"]), D(l["inHomeCare"]), D(l["assistedLiving"]), D(l["nursingHomeSemiPrivate"]), D(l["nursingHomePrivate"]), l["source"]?.ToString() ?? "");
     });
 
+    private static readonly Lazy<JsonNode> BudgetTemplateData = new(() => Json("budget-template.json"));
+
+    /// <summary>The typical retiree budget template (BLS Consumer Expenditure Survey shares, 65+; see <see cref="Budget.Seed"/>).</summary>
+    public static JsonNode BudgetTemplate => BudgetTemplateData.Value;
+
     /// <summary>Colorado long-term-care costs (survey year's dollars).</summary>
     public static LtcCosts ColoradoLtc => LtcData.Value;
 

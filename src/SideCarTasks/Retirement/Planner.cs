@@ -56,6 +56,7 @@ public static class Planner
 
         res.Household = HouseholdOut(planProfile, h, today);
         res.Years = baseRun.Rows!.Select(YearOutFrom).ToList();
+        res.Budget = Budget.Expand(p, h.StartYear, h.Years);
         res.Fan = new Fan
         {
             Years = Enumerable.Range(h.StartYear, h.Years).ToArray(),

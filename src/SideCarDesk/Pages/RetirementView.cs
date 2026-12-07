@@ -79,6 +79,7 @@ public sealed partial class RetirementView
         Grid.SetColumn(_status, 1);
         top.Children.Add(_status);
         var buttons = Row(
+            ExportButton(),
             Btn("Recompute", Safe(RecomputeAsync, "Recompute"), ""),
             Btn("Refresh", Safe(RefreshAsync, "Refresh"), ""));
         Grid.SetColumn(buttons, 2);
@@ -445,6 +446,7 @@ public sealed partial class RetirementView
 
     private void DrawStatus()
     {
+        UpdateExport();
         var at = When(_data, "computedAt") ?? _r?.ComputedAt;
         string text;
         var warn = false;
@@ -1850,7 +1852,13 @@ public sealed partial class RetirementView
     {
         var e = _edit!;
         var sp = new StackPanel { Spacing = 12 };
-        sp.Children.Add(Fields(
+        sp.Children.Add(SpendingModePick());
+        if (e.Budget is not null)
+        {
+            sp.Children.Add(Muted($"Spending comes from your year-by-year budget ({K(e.EssentialSpending)} required + {K(e.DiscretionarySpending)} discretionary this year): edit it in the Budget section below.", 13));
+            sp.Children.Add(Fields(Percent("Survivor spends (%)", e.SurvivorSpendingPct, v => e.SurvivorSpendingPct = v, 40, 100, 5, "For budget lines without their own survivor share.")));
+        }
+        else sp.Children.Add(Fields(
             Money("Essential spending a year", e.EssentialSpending, v => e.EssentialSpending = v, "Housing, food, utilities, insurance, transportation: what you'd spend in a bad year. Today's dollars, excluding healthcare and debt payments."),
             Money("Discretionary a year", e.DiscretionarySpending, v => e.DiscretionarySpending = v, "Travel, hobbies, gifts, dining: what you could cut if markets fell."),
             Percent("Survivor spends (%)", e.SurvivorSpendingPct, v => e.SurvivorSpendingPct = v, 40, 100, 5, "Spending of the survivor as a share of the couple's."),
@@ -2235,7 +2243,8 @@ public sealed partial class RetirementView
         Section("Household", "Filing, names, birth dates, life expectancy", HouseholdFields);
         Section("Work & savings", "Retirement ages, pay and contributions", () => WorkFields(false));
         Section("Social Security", "Benefits at full retirement age and claiming ages", SsFields);
-        Section("Spending & healthcare", $"{K(e.EssentialSpending)} essential + {K(e.DiscretionarySpending)} discretionary", SpendingFields);
+        Section("Spending & healthcare", $"{K(e.EssentialSpending)} essential + {K(e.DiscretionarySpending)} discretionary" + (e.Budget is not null ? " · from your budget" : ""), SpendingFields);
+        if (e.Budget is not null) Section("Budget (year by year)", $"{e.Budget.Items.Count} items" + (e.Budget.Seeded && !e.Budget.Edited ? " · typical template, not edited yet" : ""), BudgetFields);
         Section("Medicare IRMAA lookback", e.PriorMagi.Count(m => m is not null && m.Magi > 0) is var nm and > 0 ? $"{nm} year{(nm == 1 ? "" : "s")} of MAGI entered" : "Last two years' MAGI not entered", IrmaaFields);
         Section("Goals", e.Goals.Count == 0 ? "None" : $"{e.Goals.Count} goal{(e.Goals.Count == 1 ? "" : "s")}", GoalFields);
         Section("Pensions & other income", e.Income.Count == 0 ? "None" : $"{e.Income.Count} stream{(e.Income.Count == 1 ? "" : "s")}", IncomeFields);

@@ -137,9 +137,7 @@ public sealed partial class RetirementView
             }
             case "spending":
             {
-                var c = Stack(Txt("Spending", "FontTitle", bold: true), Muted("Essential: housing, food, utilities, insurance, transport. Discretionary: travel, hobbies, dining, gifts. Don't include income taxes, healthcare or mortgage payments: those are added separately."),
-                    Row(Num("Essential a year", d.EssentialSpending, v => d.EssentialSpending = v), Num("Discretionary a year", d.DiscretionarySpending, v => d.DiscretionarySpending = v)),
-                    Row(Num("Survivor spends (% of couple)", d.SurvivorSpendingPct * 100, v => d.SurvivorSpendingPct = v / 100), Num("Discretionary drop after 75 (%/yr)", d.DiscretionaryDeclineAfter75 * 100, v => d.DiscretionaryDeclineAfter75 = v / 100)),
+                var c = Stack(SpendingBlock(d),
                     Txt("Healthcare", "FontTitle", bold: true),
                     Row(Num("Before 65, per person a year", d.Healthcare.Pre65PerPerson, v => d.Healthcare.Pre65PerPerson = v), Num("From 65: Medigap + Part D + out-of-pocket, per person", d.Healthcare.MedicareExtrasPerPerson, v => d.Healthcare.MedicareExtrasPerPerson = v)),
                     Row(Num("Healthcare inflation %", (d.Healthcare.Inflation ?? 0.05) * 100, v => d.Healthcare.Inflation = v / 100), Num("Long-term-care policy, $/day", d.Healthcare.LtcPolicyDaily, v => d.Healthcare.LtcPolicyDaily = v)),
