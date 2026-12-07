@@ -209,7 +209,6 @@ public sealed partial class RetirementView
             // The local "writing" ends once the kiosk reports writing / error, a report newer than the ask, or after 15 minutes.
             var ks = Str(Report, "status");
             if (_reportLocal is not null && (ks is "writing" or "error" || (ks == "ready" && When(Report, "at") > _reportAskedAt) || DateTime.Now > _reportAskedAt.AddMinutes(15))) _reportLocal = null;
-            if (State == "needsSetup" && _section == "overview" && _r is null) _section = "profile";
             if (_section == "profile" || State == "needsSetup") await EnsureProfileAsync();
         }
         catch (Exception ex)
@@ -490,11 +489,7 @@ public sealed partial class RetirementView
 
         if (_r is null)
         {
-            if (State == "needsSetup")
-            {
-                _body.Children.Add(Sec("Let's build your retirement plan", "A few minutes: your household, work and retirement ages, Social Security, spending, and which Stocks portfolios are which kind of account. Everything stays on your kiosk.",
-                    Actions(SPrimary("Start setup", () => { _wizard = true; _step = 0; Go("profile"); return Task.CompletedTask; }, "", 44))));
-            }
+            if (State == "needsSetup") DrawQuickStart();
             else if (Computing)
             {
                 var sp = Row(new ProgressRing { IsActive = true, Width = 28, Height = 28 }, Body("Computing your plan: 5,000 market futures, both return models and every comparison. This takes a few seconds."));
@@ -540,8 +535,6 @@ public sealed partial class RetirementView
         var modelLine = $"Parametric {P(h.ParametricSuccess)} · Historical {P(h.HistoricalSuccess)} · range across models {P(h.SuccessLow)}–{P(h.SuccessHigh)}"
             + (h.SamplingError > 0 ? $" · ±{(h.SamplingError * 100).ToString("0.#", Us)} pts sampling" : "") + $" · {h.Paths:N0} futures · headline uses the {h.Model} model";
         text.Children.Add(Muted(modelLine, 13));
-        foreach (var warning in h.Warnings.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct())
-            text.Children.Add(new TextBlock { Text = "⚠ " + warning, FontSize = 13, Foreground = Res("WarnBrush"), TextWrapping = TextWrapping.Wrap });
         var ages = new List<string> { $"Planned retirement at {Age(h.RetireAge)}" };
         if (h.EarliestRetireAge is { } e) ages.Add($"earliest with ≥ 85% success: {Age(e)}");
         text.Children.Add(Body(string.Join(" · ", ages), 14));
@@ -550,6 +543,8 @@ public sealed partial class RetirementView
         Grid.SetColumn(text, 1);
         hero.Children.Add(text);
         _body.Children.Add(Card(hero));
+        // The data-quality warnings are the checklist now (no duplicates); cross-check warnings stay inside it.
+        _body.Children.Add(AccuracySection(r));
         if (ThisYearCard(r) is { } thisYear) _body.Children.Add(thisYear);
 
         // Figures.
@@ -619,6 +614,7 @@ public sealed partial class RetirementView
             sp.Children.Add(Actions(SSecondary($"See all {r.Recommendations.Count} recommendations and the 12-month plan", () => { Go("plan"); return Task.CompletedTask; }, "")));
             _body.Children.Add(Sec("Do these first", null, sp));
         }
+        if (AssumptionsSection(r) is { } assumed) _body.Children.Add(assumed);
     }
 
     /// <summary>What has to happen by December 31, on the whole year's income (hidden when there's nothing to do).</summary>
@@ -1431,9 +1427,12 @@ public sealed partial class RetirementView
     private JsonNode? _profileData;
     private bool _dirty;
     private bool _pendingSave;
-    private bool _wizardShown; // the wizard opens on its own once per session; "Run the setup again" reopens it
-    private bool _wizard;
-    private int _step;
+    // Focus mode: one section opened from the checklist / an assumed value (null = every section).
+    private string? _focusTitle;
+    private string? _focusItem;
+    private string? _focusItemTitle;
+    // Sections opened since the last save: their checklist items count as entered when saved.
+    private readonly HashSet<string> _seen = [];
     private string? _profileError;
     private List<string> _saveProblems = [];
     private readonly HashSet<string> _open = ["Household"];
@@ -1451,11 +1450,10 @@ public sealed partial class RetirementView
             _profileData = node;
             var p = node?["profile"] is JsonObject po ? JsonSerializer.Deserialize<RetirementProfile>(po.ToJsonString(), RetirementProfile.Json) : null;
             p?.Normalize(); // a partial file (null lists, "primary": null, NaN) becomes a complete, drawable profile
-            var first = _edit is null && !_wizardShown;
             _edit = p ?? RetirementProfile.Default();
             _profileError = null;
-            LinkPortfolios();
-            if (first && !_edit.SetupDone) { _wizard = true; _wizardShown = true; _step = 0; }
+            // Portfolios get explicit links only once the Stocks accounts section is opened, so saving another section
+            // doesn't quietly turn the guessed tax types into "entered" ones on the checklist.
         }
         catch (Exception ex)
         {
@@ -1504,7 +1502,7 @@ public sealed partial class RetirementView
             if (_profileError is not null) _body.Children.Add(Actions(SSecondary("Try again", LoadProfileThenDrawAsync, "")));
             return;
         }
-        if (_wizard) DrawWizard(); else DrawEditor();
+        DrawEditor();
     }
 
     // ---- field builders (each writes straight into _edit and marks it dirty) ----
@@ -1810,6 +1808,7 @@ public sealed partial class RetirementView
 
     private UIElement AccountFields()
     {
+        LinkPortfolios();
         var e = _edit!;
         var sp = new StackPanel { Spacing = 8 };
         var pfs = Portfolios;
@@ -2002,95 +2001,6 @@ public sealed partial class RetirementView
         return sp;
     }
 
-    // ---- wizard ----
-
-    private static readonly string[] Steps = ["Household", "Work", "Social Security", "Spending", "Accounts", "Other assets", "Review"];
-
-    private void DrawWizard()
-    {
-        var e = _edit!;
-        var head = new StackPanel { Spacing = 8 };
-        head.Children.Add(Fluent.Eyebrow($"Setup · step {_step + 1} of {Steps.Length}"));
-        var dots = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        for (var i = 0; i < Steps.Length; i++)
-        {
-            var on = i == _step;
-            var idx = i;
-            var b = new Button
-            {
-                Content = new TextBlock { Text = $"{i + 1}. {Steps[i]}", FontSize = 12, FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal },
-                Background = on ? Fluent.AccentSoft : i < _step ? Fluent.Selected : Fluent.Subtle, BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(12), Padding = new Thickness(10, 4, 10, 4),
-                IsEnabled = i <= _step,
-            };
-            b.Click += (_, _) => { _step = idx; Later(Draw); };
-            dots.Children.Add(b);
-        }
-        head.Children.Add(new ScrollViewer { Content = dots, HorizontalScrollMode = ScrollMode.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled });
-
-        (string, string?, UIElement) StepContent() => _step switch
-        {
-            0 => ("Who's in the plan", "Only your birth month and year are needed to start; the rest has sensible defaults. Birth dates set Social Security, Medicare and RMD ages.", HouseholdFields()),
-            1 => ("Work and savings (optional)", "What you earn and save until you retire (today's dollars). Skip it if you're already retired.", WorkFields(true)),
-            2 => ("Social Security", null, SsFields()),
-            3 => ("Spending and healthcare", "What you'll spend a year in retirement, in today's dollars. Split it into essential and discretionary so the plan knows what can flex.",
-                (UIElement)new StackPanel { Spacing = 14, Children = { SpendingFields(), Cap("Medicare IRMAA lookback"), IrmaaFields() } }),
-            4 => ("Your Stocks accounts", null, AccountFields()),
-            5 => ("Other assets and debts", null, (UIElement)new StackPanel { Spacing = 14, Children = { OutsideAssetFields(), Cap("Debts"), LiabilityFields() } }),
-            _ => ("Review and save", "Check the summary; you can change anything later in the Profile tab.", ReviewSummary()),
-        };
-        var (title, intro, content) = StepContent();
-        var card = Sec(title, intro, head, content);
-        _body.Children.Add(card);
-
-        var problemText = new TextBlock { Foreground = Res("WarnBrush"), FontSize = 13, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
-        var nav = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        void GoStep(int step) { _step = Math.Clamp(step, 0, Steps.Length - 1); Draw(); _scroll.ChangeView(null, 0, null, true); }
-        // Only your birth month and year are truly required (retirement age has a default); everything else can wait.
-        bool CanLeaveStep0()
-        {
-            if (_step != 0 || e.Primary.BirthDate is not null) return true;
-            ShowBirthMissing(e.Primary);
-            problemText.Text = "Enter your birth month and year to continue (everything else has a default and can be filled in later).";
-            problemText.Visibility = Visibility.Visible;
-            return false;
-        }
-        if (_step > 0) nav.Children.Add(SSecondary("Back", () => { GoStep(_step - 1); return Task.CompletedTask; }, ""));
-        if (_step < Steps.Length - 1)
-        {
-            nav.Children.Add(SPrimary("Next", () => { if (CanLeaveStep0()) GoStep(_step + 1); return Task.CompletedTask; }, "", 40));
-            if (_step >= 1) nav.Children.Add(SQuiet("Skip to review", () => { GoStep(Steps.Length - 1); return Task.CompletedTask; }, ""));
-        }
-        else nav.Children.Add(SPrimary("Save and build my plan", () => SaveProfileAsync(finishSetup: true), "", 44));
-        if (e.SetupDone) nav.Children.Add(SQuiet("Leave setup", () => { _wizard = false; Draw(); }, ""));
-        Detach(_dirtyText);
-        nav.Children.Add(_dirtyText);
-        _dirtyText.VerticalAlignment = VerticalAlignment.Center;
-        _body.Children.Add(nav);
-        _body.Children.Add(problemText);
-    }
-
-    private UIElement ReviewSummary()
-    {
-        var e = _edit!;
-        var sp = new StackPanel { Spacing = 8 };
-        var lines = new List<string>();
-        foreach (var (p, i) in People.Select((p, i) => (p, i)))
-        {
-            var age = p.BirthDate is { } b ? (int)((DateTime.Today - b.ToDateTime(TimeOnly.MinValue)).TotalDays / 365.25) : (int?)null;
-            lines.Add($"{Who(p, i == 0)}{(age is { } a ? $", {a}" : "")}: retire at {Age(p.RetireAge)}, Social Security at {Age(p.SsClaimAge)}" + SsSummary(p) + $", plan to {p.LifeExpectancy}"
-                + (p.Wages + p.BusinessIncome > 0 ? $"; earns {K(p.Wages + p.BusinessIncome)} a year" : ""));
-        }
-        lines.Add($"Spending {K(e.EssentialSpending)} essential + {K(e.DiscretionarySpending)} discretionary a year; healthcare {K(e.Healthcare.Pre65PerPerson)} per person before 65");
-        var included = e.Accounts.Where(a => a.Include).ToList();
-        lines.Add($"{included.Count} Stocks account{(included.Count == 1 ? "" : "s")} included: " + string.Join(", ", included.GroupBy(a => a.TaxType).Select(g => $"{g.Count()} {TaxTypes.Label(g.Key)}")));
-        if (e.OutsideAssets.Count > 0) lines.Add($"{e.OutsideAssets.Count} other asset{(e.OutsideAssets.Count == 1 ? "" : "s")}");
-        if (e.Liabilities.Count > 0) lines.Add($"{e.Liabilities.Count} debt{(e.Liabilities.Count == 1 ? "" : "s")}");
-        lines.Add("Defaults you can change later: automatic Roth conversion strategy, taxable → pre-tax → Roth withdrawals, a 2-year cash bucket, 5,000 futures with fat tails.");
-        sp.Children.Add(Bullets(lines, 14));
-        sp.Children.Add(ProblemsBox());
-        return sp;
-    }
-
     private UIElement ProblemsBox()
     {
         var problems = _edit!.Clone().Normalize();
@@ -2102,7 +2012,7 @@ public sealed partial class RetirementView
         return sp;
     }
 
-    // ---- editor ----
+    // ---- editor (every section, or one section opened from the "Improve your plan" checklist) ----
 
     private void DrawEditor()
     {
@@ -2111,23 +2021,42 @@ public sealed partial class RetirementView
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bar.ColumnDefinitions.Add(new ColumnDefinition());
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var save = SPrimary("Save profile", () => SaveProfileAsync(false), "", 40);
+        var focus = _focusTitle is not null;
+        var save = SPrimary(focus ? "Save and see my plan" : "Save profile", () => SaveProfileAsync(backToOverview: focus), "", 40);
         bar.Children.Add(save);
         if (!_dirty) { _dirtyText.Text = e.Updated is { } u ? $"Saved {u.ToLocalTime():MMM d, h:mm tt}" + (e.UpdatedBy is { Length: > 0 } by ? $" from the {by}" : "") : ""; _dirtyText.Foreground = Res("MutedText"); }
         _dirtyText.VerticalAlignment = VerticalAlignment.Center;
         Detach(_dirtyText);
         Grid.SetColumn(_dirtyText, 1);
         bar.Children.Add(_dirtyText);
-        var right = Row(
-            SQuiet("Discard changes", async () =>
-            {
-                if (_dirty && !await ConfirmAsync("Discard changes?", "Your unsaved profile changes will be lost.", "Discard")) return;
-                _dirty = false; _edit = null; await EnsureProfileAsync(); Draw();
-            }, ""),
-            SQuiet("Run the setup again", () => { _wizard = true; _step = 0; Draw(); }, ""));
+        var right = focus
+            ? Row(
+                SQuiet("Cancel", async () =>
+                {
+                    if (_dirty && !await ConfirmAsync("Discard changes?", "Your unsaved changes will be lost.", "Discard")) return;
+                    _dirty = false; _edit = null; ClearFocus(); await EnsureProfileAsync(); Go("overview");
+                }, ""),
+                SQuiet("Show every section", () => { ClearFocus(); Draw(); }, ""))
+            : Row(new UIElement[]
+                {
+                    SQuiet("Discard changes", async () =>
+                    {
+                        if (_dirty && !await ConfirmAsync("Discard changes?", "Your unsaved profile changes will be lost.", "Discard")) return;
+                        _dirty = false; _edit = null; await EnsureProfileAsync(); Draw();
+                    }, ""),
+                }.Concat(State == "needsSetup" ? [SQuiet("Quick start instead", () => Go("overview"), "")] : Array.Empty<UIElement>()).ToArray());
         Grid.SetColumn(right, 2);
         bar.Children.Add(right);
-        _body.Children.Add(Card(bar));
+        if (focus)
+        {
+            var head = new StackPanel { Spacing = 4 };
+            head.Children.Add(Fluent.Eyebrow("Improve your plan"));
+            head.Children.Add(Heading(_focusItemTitle ?? _focusTitle!, 18));
+            head.Children.Add(Muted("Just this part of the profile. Save, and the plan recomputes with your real numbers; anything you leave keeps its estimate.", 13));
+            head.Children.Add(bar);
+            _body.Children.Add(Card(head));
+        }
+        else _body.Children.Add(Card(bar));
         if (KioskOffline) _body.Children.Add(Muted("Kiosk out of reach: saving keeps the profile on this PC and sends it when the kiosk is back.", 13));
         var problems = ProblemsBox();
         if (problems is StackPanel { Children.Count: > 0 }) _body.Children.Add(Card(problems));
@@ -2139,7 +2068,8 @@ public sealed partial class RetirementView
         Section("Medicare IRMAA lookback", e.PriorMagi.Count(m => m is not null && m.Magi > 0) is var nm and > 0 ? $"{nm} year{(nm == 1 ? "" : "s")} of MAGI entered" : "Last two years' MAGI not entered", IrmaaFields);
         Section("Goals", e.Goals.Count == 0 ? "None" : $"{e.Goals.Count} goal{(e.Goals.Count == 1 ? "" : "s")}", GoalFields);
         Section("Pensions & other income", e.Income.Count == 0 ? "None" : $"{e.Income.Count} stream{(e.Income.Count == 1 ? "" : "s")}", IncomeFields);
-        Section("Stocks accounts", $"{e.Accounts.Count(a => a.Include)} included", AccountFields);
+        var pfCount = Portfolios.Count;
+        Section("Stocks accounts", pfCount == 0 ? "None in Stocks" : $"{pfCount} portfolio{(pfCount == 1 ? "" : "s")}" + (Portfolios.Any(p => p["linked"] is null) && !_open.Contains("Stocks accounts") ? " · types guessed from names" : ""), AccountFields);
         Section("Outside assets", e.OutsideAssets.Count == 0 ? "None" : $"{e.OutsideAssets.Count} asset{(e.OutsideAssets.Count == 1 ? "" : "s")}", OutsideAssetFields);
         Section("Liabilities", e.Liabilities.Count == 0 ? "None" : $"{e.Liabilities.Count} debt{(e.Liabilities.Count == 1 ? "" : "s")}", LiabilityFields);
         Section("Strategy", "Withdrawals, Roth conversions, guardrails, cash bucket", StrategyFields);
@@ -2150,6 +2080,7 @@ public sealed partial class RetirementView
 
     private void Section(string title, string summary, Func<UIElement> build)
     {
+        if (_focusTitle is not null && _focusTitle != title) return; // focus mode: only the section the checklist opened
         var header = new StackPanel { Spacing = 2, Padding = new Thickness(0, 6, 0, 6) };
         header.Children.Add(new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeights.SemiBold });
         header.Children.Add(Muted(summary, 12));
@@ -2158,48 +2089,58 @@ public sealed partial class RetirementView
             try { return build(); }
             catch (Exception e) { return new TextBlock { Text = $"⚠ Couldn't show {title}: {e.Message}", Foreground = Res("WarnBrush"), TextWrapping = TextWrapping.Wrap }; }
         }
+        if (_focusTitle is not null) _open.Add(title);
         var ex = new Expander
         {
             Header = header, IsExpanded = _open.Contains(title), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Content = _open.Contains(title) ? Build() : null,
         };
-        ex.Expanding += (_, _) => { _open.Add(title); ex.Content ??= Build(); };
+        if (_open.Contains(title)) _seen.Add(title);
+        ex.Expanding += (_, _) => { _open.Add(title); _seen.Add(title); ex.Content ??= Build(); };
         ex.Collapsed += (_, _) => _open.Remove(title);
         _body.Children.Add(ex);
     }
 
-    private async Task SaveProfileAsync(bool finishSetup)
+    private async Task SaveProfileAsync(bool backToOverview)
     {
         if (_edit is null) return;
         if (_edit.Primary.BirthDate is null)
         {
             _desk.Say("Enter your birth month and year before saving.", error: true);
-            if (_wizard) { _step = 0; Draw(); }
-            else { _open.Add("Household"); Draw(); }
+            ClearFocus();
+            _open.Add("Household"); Draw();
             var prim = _edit.Primary; Later(() => ShowBirthMissing(prim));
             return;
         }
         if (_edit.Married && _edit.Spouse?.BirthDate is null)
             _desk.Say("Saved without your spouse's birth date: the plan assumes age 55 until you add it.");
         var copy = _edit.Clone();
-        if (finishSetup) copy.SetupDone = true;
+        var firstSetup = !copy.SetupDone;
+        copy.SetupDone = true;
+        if (copy.SetupMode.Length == 0) copy.SetupMode = "full";
+        // The sections opened before saving (and the checklist item) count as entered.
+        foreach (var t in _seen) foreach (var id in ItemsForSection(t)) QuickStart.Mark(copy, id, "done");
+        if (!string.IsNullOrEmpty(_focusItem)) QuickStart.Mark(copy, _focusItem, "done");
         var body = new JsonObject { ["profile"] = JsonSerializer.SerializeToNode(copy, RetirementProfile.Json), ["device"] = "desk" };
         var r = await _desk.Send("/api/retirement/profile", body, "Retirement profile");
         if (!r.Accepted) return;
-        if (finishSetup) _edit.SetupDone = true;
+        _edit.SetupDone = true;
+        var leave = backToOverview || firstSetup;
         if (r.Queued)
         {
             // Waiting in the outbox: keep the edits on screen (the cached profile is older), clear the dirty mark.
             _dirty = false;
             _pendingSave = true;
-            if (finishSetup) { _wizard = false; _section = "overview"; }
+            _seen.Clear();
+            if (leave) { ClearFocus(); _section = "overview"; }
             Draw();
             return;
         }
         _saveProblems = Arr(r.Body, "problems").Select(p => p is JsonValue v && v.TryGetValue<string>(out var s) ? s : null).OfType<string>().ToList();
         _dirty = false;
+        _seen.Clear();
         if (r.Ok) _desk.Say(_saveProblems.Count > 0 ? "Profile saved, with notes to check." : "Profile saved. Recomputing your plan…");
-        if (finishSetup) { _wizard = false; _section = "overview"; }
+        if (leave) { ClearFocus(); _section = "overview"; }
         _pollUntil = DateTime.Now.AddMinutes(2);
         _edit = null; // reload what the kiosk stored (normalized)
         await RefreshAsync();
