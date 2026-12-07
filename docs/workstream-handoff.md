@@ -113,7 +113,7 @@ Update CLAUDE.md after each, checkpoint, **check in with the user.**
 
 ## Milestone 4: polish
 
-- Briefs: add `workstream: {waiting, needsYou, top3 titles}` to the morning/evening brief facts (`Services/BriefService.cs`).
+- [x] Briefs: `workstream: {waiting, needsYou, top3 titles, newSinceLastBrief, resolvedSinceLastBrief}` is in the morning/evening brief facts (`MainWindow.BriefFacts.cs`, built by `SideCarTasks/BriefFacts.cs`, unit tested), alongside new `stocks`, `retirement` and `scheduled` sections.
 - Kiosk Activity: maybe a Workstream filter (phone and desk too). Ask the user first.
 - Make sure CLAUDE.md describes the final state.
 

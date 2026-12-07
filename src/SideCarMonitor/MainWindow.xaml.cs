@@ -1078,7 +1078,7 @@ public sealed partial class MainWindow : Window
         };
 
         var li = _linkedIn?.State;
-        return new System.Text.Json.Nodes.JsonObject
+        var facts = new System.Text.Json.Nodes.JsonObject
         {
             ["now"] = now.ToString("dddd MMMM d, h:mm tt"),
             ["kind"] = kind,
@@ -1090,6 +1090,8 @@ public sealed partial class MainWindow : Window
             ["house"] = J(new { lightsOn = HouseTileValue.Text, homeControlPaused = _home?.PausedReason }),
             ["linkedin_digest"] = morning && li?.DigestAt?.Date == now.Date ? li.Digest : null,
         };
+        AddMoneyBriefFacts(facts, morning); // workstream, stocks, retirement, scheduled (MainWindow.BriefFacts.cs)
+        return facts;
     }
 
     // ---- X tile ----
