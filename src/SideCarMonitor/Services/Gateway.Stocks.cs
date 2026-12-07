@@ -163,6 +163,9 @@ public sealed partial class Gateway
                     asOf = manual ? held!.AsOf?.ToString("yyyy-MM-dd") : null,
                     faceValue = kind == HoldingKinds.Fixed ? h.Shares : (decimal?)null,
                     maturity = held?.Maturity?.ToString("yyyy-MM-dd"), rate = held?.Rate,
+                    // Cash: when its rate was set, and where the yield comes from (stated / money-market fund / assumed sweep / unknown).
+                    rateAsOf = kind == HoldingKinds.Cash ? held?.RateAsOf?.ToString("yyyy-MM-dd") : null,
+                    rateNote = kind == HoldingKinds.Cash ? CashRates.Classify(h.Symbol, held?.Name, held?.Rate).Label : null,
                     daysToMaturity = HoldingKinds.DaysToMaturity(held?.Maturity, DateOnly.FromDateTime(DateTime.Today)),
                     maturityNote = HoldingKinds.MaturityNote(held?.Maturity, DateOnly.FromDateTime(DateTime.Today)),
                     monitor = held?.Monitored == true, canMonitor = StocksService.CanMonitor(kind),
@@ -216,7 +219,8 @@ public sealed partial class Gateway
     /// <summary>A holding from a request body; error says what's wrong. Cost is per share (<c>costPerShare</c>, alias
     /// <c>costBasisPerShare</c>), or worked out from <c>totalCost</c>.</summary>
     /// <remarks>
-    /// Kinds (<c>kind</c>: stock (default) | cash | fixed | other): cash takes <c>amount</c> (or <c>value</c> / <c>shares</c>);
+    /// Kinds (<c>kind</c>: stock (default) | cash | fixed | other): cash takes <c>amount</c> (or <c>value</c> / <c>shares</c>)
+    /// and optionally <c>rate</c> (APY %, 0-25; null clears it) with <c>rateAsOf</c> (default today when the rate changes);
     /// fixed takes <c>faceValue</c> (or <c>shares</c>), <c>price</c> (% of par) or <c>value</c>, <c>maturity</c>, <c>rate</c>;
     /// other takes <c>shares</c> and <c>price</c> (or <c>value</c>). <c>name</c> describes them, and without a symbol the
     /// key comes from it (<see cref="HoldingKinds.KeyFor"/>). A new price or value is "as of" <c>asOf</c> or today.
@@ -271,6 +275,11 @@ public sealed partial class Gateway
         if (note is { Length: > 200 }) note = note[..200];
         var rate = b.ContainsKey("rate") ? Dec(b, "rate") : existing?.Rate;
         if (rate is < 0 or > 100) return (null, "The rate isn't valid");
+        if (kind == HoldingKinds.Cash && rate is > 25) return (null, "The interest rate isn't valid (APY in percent, e.g. 4.1)");
+        // A cash rate changes over time: when it was set ("as of") is kept beside it.
+        var rateAsOf = kind != HoldingKinds.Cash || rate is null ? null
+            : b.ContainsKey("rate") && rate != existing?.Rate ? Date(b, "rateAsOf") ?? DateOnly.FromDateTime(DateTime.Today)
+            : b.ContainsKey("rateAsOf") ? Date(b, "rateAsOf") : existing?.RateAsOf ?? (b.ContainsKey("rate") ? DateOnly.FromDateTime(DateTime.Today) : null);
         var maturity = b.ContainsKey("maturity") ? Date(b, "maturity") : existing?.Maturity;
         if (kind == HoldingKinds.Fixed && (maturity is null || rate is null) && HoldingKinds.ParseTerms(name) is var terms)
         {
@@ -282,7 +291,7 @@ public sealed partial class Gateway
             Symbol = symbol, Shares = shares.Value, CostPerShare = cost,
             Acquired = b.ContainsKey("acquired") ? Date(b, "acquired") : existing?.Acquired, Note = note,
             Kind = manual ? kind : null, Name = name, Price = price, AsOf = manual ? asOf : null,
-            Maturity = kind == HoldingKinds.Fixed ? maturity : null, Rate = kind == HoldingKinds.Fixed ? rate : null,
+            Maturity = kind == HoldingKinds.Fixed ? maturity : null, Rate = kind is HoldingKinds.Fixed or HoldingKinds.Cash ? rate : null, RateAsOf = rateAsOf,
             CouponFrequency = kind != HoldingKinds.Fixed ? null : b.ContainsKey("couponFrequency") ? CouponFrequency.Normalize(Str(b, "couponFrequency")) : existing?.CouponFrequency,
             Lots = existing?.Lots,
         }, null);

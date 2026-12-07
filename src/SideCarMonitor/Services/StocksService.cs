@@ -39,8 +39,11 @@ public sealed class StocksService
         public decimal? Price { get; set; }
         public DateOnly? AsOf { get; set; }
         public DateOnly? Maturity { get; set; }
-        /// <summary>Coupon / interest rate in percent.</summary>
+        /// <summary>Coupon / interest rate in percent: a CD / bond's coupon, or cash's interest rate (APY; null = not known,
+        /// see <see cref="SideCarTasks.CashRates"/>).</summary>
         public decimal? Rate { get; set; }
+        /// <summary>When a cash holding's rate was set (rates on savings and sweeps change; <see cref="AsOf"/> is the price / amount date).</summary>
+        public DateOnly? RateAsOf { get; set; }
         /// <summary>Position monitoring on (true) or off (null; false is never written). Stocks and CDs / bonds only
         /// (a CD or bond gets maturity reminders and the portfolio note, no market wake-ups).</summary>
         public bool? Monitor { get; set; }
@@ -188,6 +191,8 @@ public sealed class StocksService
         "as shown (for a CD or bond the price as a percent of par, e.g. 99.85). currentValue is the market value as shown (for cash, the " +
         "amount). costBasisPerShare is the average cost per share if it is shown, totalCost the total cost basis if it is shown; otherwise " +
         "null (on a cost-basis or unrealized gain/loss page, the cost basis column is totalCost and average cost / cost per share is costBasisPerShare). acquired is the purchase / open date when shown (the earliest if several lots). maturity, rate (coupon %, e.g. 4.5) and couponFrequency (how often interest pays) for CDs and bonds when shown, including inside the description. " +
+        "For a cash row (a savings account, deposit program, sweep or money-market fund), rate is its interest rate / APY / yield in percent " +
+        "(e.g. 4.10) only when it is shown on the screen; never guess one. " +
         "Never work out cost from the price, market value or gain. Leave out totals rows and pending activity; include cash, money-market, " +
         "CD and bond rows. If no holdings are visible, reply []. Reply with the JSON array and nothing else.";
 
@@ -235,6 +240,8 @@ public sealed class StocksService
                 h.CostPerShare ??= p.Holdings[old].CostPerShare;
                 h.Lots ??= p.Holdings[old].Lots;
                 h.CouponFrequency ??= p.Holdings[old].CouponFrequency;
+                // A known rate (a cash APY, a coupon) stays when the import row has none.
+                if (h.Rate is null) { h.Rate = p.Holdings[old].Rate; h.RateAsOf = p.Holdings[old].RateAsOf; }
                 // A holding held under another key (e.g. FI-… and now its CUSIP): the import's key wins; one already
                 // held under the import's key is folded in rather than duplicated.
                 p.Holdings[old] = h;
@@ -410,7 +417,7 @@ public sealed class StocksService
         if (h.Price is not null) { existing.Price = h.Price; existing.AsOf = h.AsOf ?? existing.AsOf; }
         existing.Name ??= h.Name;
         existing.Maturity = h.Maturity ?? existing.Maturity;
-        existing.Rate = h.Rate ?? existing.Rate;
+        if (h.Rate is not null) { existing.Rate = h.Rate; existing.RateAsOf = h.RateAsOf ?? existing.RateAsOf; }
         existing.CouponFrequency = h.CouponFrequency ?? existing.CouponFrequency;
     }
 

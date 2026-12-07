@@ -587,7 +587,7 @@ public sealed partial class StocksPage : UserControl
                 UnitPriceText(stored, h.Price), manual ? "–" : h.DayChangePercent is { } d ? $"{Arrow(d)} {Pct(d)}" : "--",
                 h.Value is { } val ? Acct(val) : "--", h.Weight is { } w ? $"{w:0.0}%" : "--", h.Cost is { } cb ? Acct(cb) : "--",
                 h.Gain is { } gn ? $"{Arrow(gn)} {Acct(gn, signed: true)}" + (h.GainPercent is { } gp ? $"\n{Pct(gp)}" : "") : "--",
-                yields.GetValueOrDefault(h.Symbol) is { } yv ? $"{yv:0.00}%" : "--",
+                yields.GetValueOrDefault(h.Symbol) is { } yv ? $"{yv:0.00}%" : kind == HoldingKinds.Cash && stored?.Rate is { } cy ? $"{cy:0.00}%" : "--",
             };
             var badge = kind == HoldingKinds.Stock ? (q?.Type is "etf" ? "ETF" : "Stock") : HoldingKinds.Label(kind);
             var name = badge + " · " + (manual ? ManualLine(stored!) : q?.Description ?? (q is null && snap.HasToken && snap.AsOf is not null ? "No quote for this symbol" : ""));
@@ -728,6 +728,7 @@ public sealed partial class StocksPage : UserControl
             if (h.Rate is { } r) parts.Add($"{r.ToString("0.###", Us)}%");
             if (HoldingKinds.MaturityNote(h.Maturity, today) is { } mn) parts.Add(mn);
         }
+        if (h.KindOrStock == HoldingKinds.Cash) parts.Add(CashRates.ApyLabel(h.Rate) ?? "rate not set");
         if (h.KindOrStock == HoldingKinds.Other && h.Name is { Length: > 0 } n && !h.Symbol.StartsWith("OT-", StringComparison.Ordinal)) parts.Add(n);
         parts.Add("manual price" + (h.AsOf is { } a ? " · as of " + a.ToString("MMM d", Us) : ""));
         return string.Join(" · ", parts);
@@ -1017,6 +1018,12 @@ public sealed partial class StocksPage : UserControl
         {
             case HoldingKinds.Cash:
                 items.Add(("Amount", Acct(h.Value), null));
+                // Its interest rate: stated (with when it was set), else what the cash findings assume or "not set".
+                var cashRate = CashRates.Classify(stored.Symbol, stored.Name, stored.Rate);
+                items.Add(("Interest", CashRates.ApyLabel(stored.Rate) is { } apy
+                    ? apy + (stored.RateAsOf is { } ra ? " · as of " + ra.ToString("MMM d", Us) : "")
+                    : cashRate.Source switch { CashRateSource.MarketFund => "Money-market fund", CashRateSource.AssumedSweep => "Not set (sweep: ~0.5% assumed)", _ => "Not set" }, null));
+                if (stored.Rate is > 0 and var yr) items.Add(("Interest a year", Acct(stored.Shares * yr / 100m), null));
                 break;
             case HoldingKinds.Fixed:
                 items.Add(("Face value", Acct(stored.Shares), null));
@@ -1058,7 +1065,7 @@ public sealed partial class StocksPage : UserControl
         panel.Children.Add(Caption("No day change: the price is what you or the import set. Update it when your statement changes.", "MutedText"));
         if (!string.IsNullOrWhiteSpace(stored.Note)) panel.Children.Add(Caption(stored.Note, "MutedText"));
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        buttons.Children.Add(Btn("", kind == HoldingKinds.Cash ? "Edit amount" : "Edit price / value", "TileCobalt", () => EditHolding(stored)));
+        buttons.Children.Add(Btn("", kind == HoldingKinds.Cash ? "Edit amount / rate" : "Edit price / value", "TileCobalt", () => EditHolding(stored)));
         buttons.Children.Add(Confirm($"remove|{v.Portfolio.Id}|{h.Symbol}", "", "Remove", "PanelBorder", () =>
         {
             _svc!.RemoveHolding(v.Portfolio.Id, h.Symbol);
@@ -1206,6 +1213,7 @@ public sealed partial class StocksPage : UserControl
             var name = Field("name", "e.g. Cash, Sweep, SPAXX (optional)");
             var amount = Field("amount", "Amount, e.g. 2,500", number: true);
             Pair("Name", name, "Amount", amount);
+            Pair("Interest rate (APY %, optional)", Field("rate", "e.g. 4.10 (from your statement)", number: true));
             first = editing is null ? name : amount;
         }
         else if (kind == HoldingKinds.Fixed)
@@ -1283,6 +1291,11 @@ public sealed partial class StocksPage : UserControl
                 holding.Name ??= "Cash";
                 holding.AsOf = today;
                 holding.Acquired = null;
+                var cashApy = HoldingsCsv.Number(FormText("rate"));
+                if (cashApy is < 0 or > 25) { status.Text = "The interest rate is an APY in percent, e.g. 4.10."; return; }
+                holding.Rate = cashApy;
+                // When it was set: kept while the rate is unchanged, today when it changes.
+                holding.RateAsOf = cashApy is null ? null : editing?.KindOrStock == HoldingKinds.Cash && editing.Rate == cashApy ? editing.RateAsOf ?? today : today;
                 break;
             case HoldingKinds.Fixed:
                 var face = HoldingsCsv.Number(FormText("face"));
@@ -1872,7 +1885,7 @@ public sealed partial class StocksPage : UserControl
             var pictureNote = r.Picture > 0 && manyPictures ? $"Picture {r.Picture}" : null;
             var terms = r.Kind == HoldingKinds.Fixed
                 ? string.Join(" · ", new[] { r.Rate is { } rt ? $"{rt.ToString("0.###", Us)}%" : null, HoldingKinds.MaturityNote(r.Maturity, today) }.Where(s => s is not null))
-                : null;
+                : r.Kind == HoldingKinds.Cash ? CashRates.ApyLabel(r.Rate) : null;
             var amountNote = r.Kind is HoldingKinds.Cash or HoldingKinds.Fixed && r.Value is { } v ? "Value " + Acct(v) : null;
             var extra = string.Join(" · ", new[] { desc, terms, amountNote, r.Account, pictureNote }.Where(s => !string.IsNullOrWhiteSpace(s)));
             if (extra.Length > 0) info.Children.Add(new TextBlock { Text = extra, FontSize = Font("FontCaption"), Foreground = Res<Brush>("MutedText"), TextWrapping = TextWrapping.Wrap, MaxLines = 2 });
@@ -2000,7 +2013,8 @@ public sealed partial class StocksPage : UserControl
                 Symbol = key, Shares = n.Value, Kind = r.Kind, Name = r.Description is { Length: > 0 } d && d != "--" ? d : r.Kind == HoldingKinds.Cash ? "Cash" : null,
                 Price = r.Kind == HoldingKinds.Cash ? null : price, AsOf = today,
                 CostPerShare = r.Kind == HoldingKinds.Cash ? null : cost is >= 0 ? cost : null,
-                Maturity = r.Kind == HoldingKinds.Fixed ? r.Maturity : null, Rate = r.Kind == HoldingKinds.Fixed ? r.Rate : null, Note = note,
+                Maturity = r.Kind == HoldingKinds.Fixed ? r.Maturity : null, Rate = r.Kind is HoldingKinds.Fixed or HoldingKinds.Cash ? r.Rate : null,
+                RateAsOf = r.Kind == HoldingKinds.Cash && r.Rate is not null ? today : null, Note = note,
             });
         }
         return holdings;

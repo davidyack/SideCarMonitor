@@ -142,6 +142,10 @@ public sealed class StockTools
                         dayChangePct = R(f?.DayChangePercent), gainPct = R(f?.GainPercent),
                         weightPct = R(f?.Weight, 2), weightOfAllPct = R(totalWeights.GetValueOrDefault(h.Symbol), 2),
                         rate = h.Rate, maturity = h.Maturity?.ToString("yyyy-MM-dd"),
+                        // Cash: its interest rate as known ("0.01% stated", "0.5% assumed" for a sweep, "money-market fund",
+                        // or "rate unknown": never assume it earns nothing and never invent a rate).
+                        interest = kind == HoldingKinds.Cash ? CashRates.Classify(h.Symbol, h.Name, h.Rate).Label : null,
+                        rateAsOf = kind == HoldingKinds.Cash ? h.RateAsOf?.ToString("yyyy-MM-dd") : null,
                         daysToMaturity = HoldingKinds.DaysToMaturity(h.Maturity, today),
                         acquired = h.Acquired?.ToString("yyyy-MM-dd"),
                         hasPositionFile = h.Monitored && _files.Get(h.Symbol) is not null,

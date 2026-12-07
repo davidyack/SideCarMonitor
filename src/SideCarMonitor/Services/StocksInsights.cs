@@ -630,6 +630,11 @@ public sealed class StocksInsights
             if (cs.Accounts.Count > 0) sb.AppendLine("- Accounts (tax type): " + string.Join(", ", cs.Accounts.Select(a => $"{a.Name} ({a.TaxType ?? "not set"})")) + ".");
             if (cs.Retirement is { } rh) sb.AppendLine($"- Retirement plan: {rh}.");
             sb.AppendLine($"- Cash yield now ~{cs.CashYield:0.0}% ({(cs.CashYieldMeasured ? "measured from BIL" : "assumed")}).");
+            // Each cash holding's own rate as known: stated, money-market fund, an assumed sweep rate, or unknown (never invent one).
+            var cashRates = snap.Portfolios.SelectMany(p => p.Portfolio.Holdings.Where(h => h.KindOrStock == HoldingKinds.Cash)
+                .Select(h => $"{h.Name ?? h.Symbol} ({p.Portfolio.Name}): {CashRates.Classify(h.Symbol, h.Name, h.Rate).Label}")).Take(12).ToList();
+            if (cashRates.Count > 0)
+                sb.AppendLine("- Cash holdings' interest rates (\"rate unknown\" means nobody has set it: don't assume it earns nothing, and don't invent a rate): " + string.Join("; ", cashRates) + ".");
             if (v.Risk is { Vol: > 0 } rk)
             {
                 sb.AppendLine($"- Risk lens (1y daily returns, shrunk covariance): portfolio volatility {rk.Vol:0.0}% vs target {rk.Target.Low:0.#}–{rk.Target.High:0.#}% ({rk.Target.Label}); beta {rk.Beta:0.00}; " +
@@ -1249,7 +1254,9 @@ public sealed class StocksInsights
         // The same CD / bond held in two portfolios: one line with the face values added (rate and maturity from the first).
         var fixedList = stored.Where(h => h.KindOrStock == HoldingKinds.Fixed).GroupBy(h => h.Symbol)
             .Select(g => new FixedHolding(g.Key, g.Sum(h => h.Shares), g.Select(h => h.Rate).FirstOrDefault(r => r is not null), g.Select(h => h.Maturity).FirstOrDefault(m => m is not null), g.Select(h => h.CouponFrequency).FirstOrDefault(f => f is not null))).ToList();
-        var inc = PortfolioAnalytics.Income(stocks, fixedList, value, today);
+        // Cash earns interest only when its rate is stated (a sweep's assumed rate and an unknown one count nothing).
+        var cashList = stored.Where(h => h.KindOrStock == HoldingKinds.Cash).Select(h => new CashHolding(h.Symbol, h.Shares, h.Rate)).ToList();
+        var inc = PortfolioAnalytics.Income(stocks, fixedList, value, today, cashList);
         return new IncomeView(R(inc.Next30)!.Value, R(inc.Next90)!.Value, R(inc.Trailing12)!.Value, R(inc.ForwardAnnual)!.Value,
             R(inc.TrailingYieldPercent), R(inc.ForwardYieldPercent), R(inc.MaturingNext90)!.Value,
             inc.Upcoming.Take(20).Select(i => new IncomeItemView(i.Symbol, name(i.Symbol), i.Kind, i.Date, i.ExDate, R(i.PerShare, 4)!.Value, R(i.Amount)!.Value, i.Estimated)).ToList(),
