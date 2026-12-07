@@ -63,7 +63,8 @@ class MainActivity : ComponentActivity() {
         app.sidecarmonitor.reminders.Reminders.schedule(this)
         app.sidecarmonitor.reminders.WeatherAlerts.schedule(this)
         app.sidecarmonitor.reminders.ScheduledResults.schedule(this)
-        if (savedInstanceState == null) handleShare(intent)
+        app.sidecarmonitor.reminders.WorkStreamAlerts.schedule(this)
+        if (savedInstanceState == null) { handleShare(intent); handleWorkStream(intent) }
         setContent {
             SideCarTheme {
               // Surface sets the default text/icon color (white) for everything inside.
@@ -78,6 +79,16 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.runtime.LaunchedEffect(screen) {
                     val page = app.sidecarmonitor.ui.switcherPage(screen)
                     if (page != Screen.Home) { recentScreens.remove(page); recentScreens.add(0, page); if (recentScreens.size > 8) recentScreens.removeAt(recentScreens.lastIndex) }
+                }
+                // A Workstream notification was tapped: its card opens on the Workstream screen.
+                val wsFocus by workStreamFocus
+                androidx.compose.runtime.LaunchedEffect(wsFocus) {
+                    if (wsFocus != null) {
+                        if (state.assistantOpen) vm.closeAssistant()
+                        if (state.openTask != null) vm.closeTask()
+                        switcherOpen = false
+                        screen = Screen.WorkStream
+                    }
                 }
 
                 // Chat pictures. The launchers live here, not in the chat, so the answer still arrives when the chat was
@@ -167,7 +178,7 @@ class MainActivity : ComponentActivity() {
                                 else taskList()
                             Screen.Activity -> ActivityScreen(state, vm::snapshot, vm::eventSnapshot, vm::clearActivity) { screen = Screen.Home }
                             Screen.Notes -> app.sidecarmonitor.ui.NotesScreen { screen = Screen.Home }
-                            Screen.WorkStream -> app.sidecarmonitor.ui.WorkStreamScreen(vm) { screen = Screen.Home }
+                            Screen.WorkStream -> app.sidecarmonitor.ui.WorkStreamScreen(vm, focusId = wsFocus, onFocused = { workStreamFocus.value = null }) { screen = Screen.Home }
                             Screen.Stocks -> app.sidecarmonitor.ui.StocksScreen(vm, onBack = { screen = Screen.Home }, onWorkStream = { screen = Screen.WorkStream })
                             // The rest are single pages: kept to a readable width on a tablet.
                             else -> app.sidecarmonitor.ui.Readable(if (screen == Screen.Cameras || screen == Screen.Mail) 1400.dp else 1000.dp) {
@@ -237,6 +248,16 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         if (intent.getBooleanExtra("openChat", false)) vm.openAssistant(startListening = false)
         handleShare(intent)
+        handleWorkStream(intent)
+    }
+
+    /** Set when a Workstream notification opened the app: the card to show (cleared once the screen has it). */
+    private val workStreamFocus = mutableStateOf<String?>(null)
+
+    private fun handleWorkStream(intent: android.content.Intent?) {
+        val id = intent?.getStringExtra(EXTRA_WORKSTREAM_CARD) ?: return
+        intent.removeExtra(EXTRA_WORKSTREAM_CARD)
+        workStreamFocus.value = id
     }
 
     /** The share sheet's Ask SideCar: the chat opens with the shared text and pictures, ready for your question. */
@@ -252,6 +273,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_SHARE_TEXT = "shareText"
         const val EXTRA_SHARE_IMAGES = "shareImages"
+        const val EXTRA_WORKSTREAM_CARD = "workstreamCard"
     }
     override fun onStop() { super.onStop(); vm.stopPolling() }
 }

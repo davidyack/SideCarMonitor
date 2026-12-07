@@ -725,6 +725,12 @@ class SideCarClient(private val pairing: Pairing) {
         call(Request.Builder().url("$base/api/workstream").build()).use { json.decodeFromString(it.body.string()) }
     }
 
+    /** The waiting cards read live (no read cache), for notifications: null when the kiosk can't be reached or refuses. */
+    suspend fun workStreamLive(): WorkStreamInfo? = withContext(Dispatchers.IO) {
+        runCatching { live("GET", "/api/workstream") }.getOrNull()?.takeIf { it.first in 200..299 }
+            ?.let { runCatching { json.decodeFromString<WorkStreamInfo>(it.second) }.getOrNull() }
+    }
+
     /**
      * A verb on a card, sent live and never queued: a stale approve could act on something that changed meanwhile.
      * Null when done, else what to show (the card stays).
@@ -815,6 +821,9 @@ class SideCarClient(private val pairing: Pairing) {
         runCatching {
             val (code, text) = live("POST", "/api/stocks/insights/concerns/${enc(id)}/send", "{\"device\":\"phone\"}".toRequestBody("application/json".toMediaType()))
             val o = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+            // The card this makes is the phone's own doing: Workstream notifications skip it.
+            if (code in 200..299 && o?.get("alreadySent")?.jsonPrimitive?.content != "true")
+                app.sidecarmonitor.reminders.WorkStreamAlerts.noteOwnSend(app.sidecarmonitor.reminders.WorkStreamAlertRules.INSIGHTS_ATTRIBUTION)
             when {
                 code in 200..299 && o?.get("alreadySent")?.jsonPrimitive?.content == "true" -> "Already in Workstream."
                 code in 200..299 && o?.get("uncertain")?.jsonPrimitive?.content == "true" -> "Workstream was slow to answer; check it there (it won't be sent again)."
