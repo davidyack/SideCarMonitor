@@ -29,7 +29,17 @@ public sealed class WorkStreamPage(Desk desk) : DeskPage(desk)
     private string? _selected;
     private bool _busy;
 
+    private string? _focus;
+
     public override string Title => "Workstream";
+
+    /// <summary>Opened from a toast: show this card (All filter) on the next load, or say it's no longer waiting.</summary>
+    public void Focus(string id)
+    {
+        _filter = "all";
+        _selected = id;
+        _focus = id;
+    }
 
     protected override UIElement Build()
     {
@@ -90,6 +100,11 @@ public sealed class WorkStreamPage(Desk desk) : DeskPage(desk)
             : ServerDown ? (Str(_data, "problem") ?? "CoWorkStream isn't answering") + (_cards.Count > 0 ? " · showing the last list" : "")
             : null;
         var counts = _cards.Count == 0 ? "Nothing waiting" : $"{_cards.Count} waiting · {_cards.Count(c => Str(c, "group") == "needs-you")} need you";
+        if (_focus is not null && _data is not null)
+        {
+            if (!_cards.Any(c => Str(c, "id") == _focus)) why = why is null ? "That card is no longer waiting" : $"That card is no longer waiting · {why}";
+            _focus = null;
+        }
         _status.Text = why is null ? counts : $"{why} · {counts}";
         _status.Foreground = Res(why is null ? "MutedText" : "WarnBrush");
 

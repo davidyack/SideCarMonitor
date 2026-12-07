@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,7 +60,7 @@ import kotlinx.coroutines.launch
  * Tablets (two panes): the list on the left, the card on the right.
  */
 @Composable
-fun WorkStreamScreen(vm: AppViewModel, onBack: () -> Unit) {
+fun WorkStreamScreen(vm: AppViewModel, focusId: String? = null, onFocused: () -> Unit = {}, onBack: () -> Unit) {
     var info by remember { mutableStateOf<WorkStreamInfo?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var filter by rememberSaveable { mutableStateOf("all") }
@@ -69,6 +70,18 @@ fun WorkStreamScreen(vm: AppViewModel, onBack: () -> Unit) {
     var reload by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val stale by OfflineCache.staleSince.collectAsState()
+    val context = LocalContext.current
+    // Opened from a notification: show that card (or say it's gone once the list is in).
+    var pendingFocus by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(focusId) {
+        if (focusId != null) { filter = "all"; selectedId = focusId; message = null; pendingFocus = focusId; onFocused() }
+    }
+    LaunchedEffect(info, pendingFocus) {
+        val id = pendingFocus ?: return@LaunchedEffect
+        val i = info ?: return@LaunchedEffect
+        if (i.items.none { it.id == id }) { message = "That card is no longer waiting."; if (selectedId == id) selectedId = null }
+        pendingFocus = null
+    }
 
     LaunchedEffect(reload) {
         while (true) {
@@ -88,6 +101,7 @@ fun WorkStreamScreen(vm: AppViewModel, onBack: () -> Unit) {
             busy = false
             if (error == null) {
                 message = "$label: ${card.title}"
+                app.sidecarmonitor.reminders.WorkStreamAlerts.cancel(context, card.id)
                 info = info?.let { i -> i.copy(items = i.items.filter { it.id != card.id }) }
                 if (selectedId == card.id) selectedId = null
                 reload++

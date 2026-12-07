@@ -346,9 +346,13 @@ public sealed class KioskClient : IDisposable
             var text = await r.Content.ReadAsStringAsync(ct);
             JsonNode? node = null;
             try { node = text.Length > 0 ? JsonNode.Parse(text) : null; } catch (JsonException) { }
+            PostedOnce?.Invoke(path, (int)r.StatusCode, node);
             return ((int)r.StatusCode, node);
         }
     }
+
+    /// <summary>A <see cref="PostOnceAsync"/> got an answer (path, status, body): Alerts uses it to skip Workstream cards this desk caused.</summary>
+    public static event Action<string, int, JsonNode?>? PostedOnce;
 
     /// <summary>The same connection with no client timeout (callers set their own), for <see cref="PostOnceAsync"/>.</summary>
     private HttpClient LongClient => _longClient ??= new HttpClient(_handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };

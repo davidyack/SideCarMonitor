@@ -424,9 +424,26 @@ public sealed partial class MainWindow : Window
             DrawTiles();
             ShowLink();
             _alerts?.Check(_status, _reminders, _meetings);
+            await CheckWorkStreamAlertsAsync(client);
         }
         catch (UnauthorizedAccessException ex) { SetLinkLine(ex.Message, "AlertBrush"); }
         finally { _loading = false; }
+    }
+
+    /// <summary>
+    /// Workstream toasts need the kiosk's live list (never the read cache): read only when the kiosk answered and its
+    /// summary has Workstream; a summary without it means Workstream is off there, so any shown toasts go.
+    /// </summary>
+    private async Task CheckWorkStreamAlertsAsync(KioskClient client)
+    {
+        if (_alerts is null || _summary is null || client.Link == Link.Offline) return;
+        if (_summary["workstream"] is null) { _alerts.CheckWorkStream(new JsonObject { ["available"] = false }); return; }
+        try
+        {
+            var (code, body) = await client.SendLiveAsync(HttpMethod.Get, "/api/workstream");
+            if (code == 200) _alerts.CheckWorkStream(body);
+        }
+        catch (Exception ex) when (ex is KioskOfflineException or HttpRequestException or TaskCanceledException) { }
     }
 
     private static async Task<JsonNode?> Try(Task<JsonNode?> load)
@@ -680,6 +697,11 @@ public sealed partial class MainWindow : Window
             ShowFromTray();
             if (args.TryGetValue("reminder", out var id) && args.TryGetValue("action", out var action))
                 await ReminderAsync(id, action);
+            else if (args.TryGetValue("card", out var card) && PageFor("Workstream") is WorkStreamPage ws)
+            {
+                ws.Focus(card); // a Workstream toast: that card opens on the page
+                Show("Workstream");
+            }
             else if (args.TryGetValue("page", out var page)) Show(page);
         });
     }
