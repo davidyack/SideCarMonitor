@@ -56,6 +56,8 @@ object Outbox {
         val images: List<String> = emptyList(),
         /** The saved chat a queued chat message belongs to (its reply goes back into that chat on the kiosk). */
         val conversation: String? = null,
+        /** "car" / "watch": asked in Car mode or on the watch (their own saved chats); the reply comes as a notification. */
+        val source: String? = null,
     )
 
     /** A reply to a queued chat message (shown in the chat, or as a notification when the app isn't open). */
@@ -152,14 +154,15 @@ object Outbox {
     }
 
     /** Queues a chat message (or a voice recording) that couldn't go live. */
-    fun queueAsk(text: String, audioFile: String? = null, images: List<String> = emptyList(), conversation: String? = null): Item {
+    fun queueAsk(text: String, audioFile: String? = null, images: List<String> = emptyList(), conversation: String? = null,
+                 source: String? = null): Item {
         val label = when {
             audioFile != null -> "Voice message"
             images.isNotEmpty() && text.isBlank() -> if (images.size == 1) "A picture" else "${images.size} pictures"
             images.isNotEmpty() -> "Message with ${if (images.size == 1) "a picture" else "${images.size} pictures"}: ${text.take(40)}"
             else -> "Message: ${text.take(40)}"
         }
-        val item = Item(newId(), if (audioFile != null) "voice-ask" else "ask", label, System.currentTimeMillis(), text = text, audioFile = audioFile, images = images, conversation = conversation)
+        val item = Item(newId(), if (audioFile != null) "voice-ask" else "ask", label, System.currentTimeMillis(), text = text, audioFile = audioFile, images = images, conversation = conversation, source = source)
         upsert(item); scheduleRetry(); return item
     }
 
@@ -194,9 +197,10 @@ object Outbox {
                                 if (item.kind == "voice-ask") upsert(item.copy(kind = "ask", text = text))
                                 val ids = try { Attachments.uploadAll(client, item.images) }
                                     catch (e: IllegalStateException) { throw RefusedException(e.message ?: "The kiosk refused the picture") }
-                                val reply = client.ask(text, item.id, ids, item.conversation)
+                                val reply = client.ask(text, item.id, ids, item.conversation, item.source)
                                 val answer = Answer(item.id, text, reply, System.currentTimeMillis(), item.conversation)
-                                if (!answered.tryEmit(answer) || answered.subscriptionCount.value == 0) {
+                                // Car / watch questions aren't in the chat on screen, so their replies are always a notification.
+                                if (item.source != null || !answered.tryEmit(answer) || answered.subscriptionCount.value == 0) {
                                     _answers.value = _answers.value + answer; notifyAnswer(answer)
                                 }
                                 Result.Sent(reply)

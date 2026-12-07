@@ -20,10 +20,13 @@ public sealed partial class ChatStore
         public DateTime Updated { get; set; }
         /// <summary>Local (the kiosk's own model) or Cloud, as last chosen for this chat.</summary>
         public bool Local { get; set; }
+        /// <summary>Where the chat started when not in a chat screen: "car" (phone Car mode, one per drive) or "watch"
+        /// (one per day); null for an ordinary chat. Older files have none.</summary>
+        public string? Source { get; set; }
         public List<Line> Lines { get; set; } = [];
     }
 
-    public sealed record Summary(string Id, string Title, DateTime Created, DateTime Updated, int Count, bool Local, string Preview);
+    public sealed record Summary(string Id, string Title, DateTime Created, DateTime Updated, int Count, bool Local, string Preview, string? Source = null);
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = false };
 
@@ -51,7 +54,7 @@ public sealed partial class ChatStore
             var c = Get(Path.GetFileNameWithoutExtension(f));
             if (c is null || c.Lines.Count == 0) continue;
             var last = c.Lines.LastOrDefault(l => l.Role == "assistant") ?? c.Lines[^1];
-            list.Add(new Summary(c.Id, c.Title, c.Created, c.Updated, c.Lines.Count, c.Local, Clip(last.Text, 120)));
+            list.Add(new Summary(c.Id, c.Title, c.Created, c.Updated, c.Lines.Count, c.Local, Clip(last.Text, 120), c.Source));
         }
         return list.OrderByDescending(s => s.Updated).ToList();
     }
@@ -74,14 +77,47 @@ public sealed partial class ChatStore
         }
     }
 
-    /// <summary>Adds what you said (creating the chat on its first line).</summary>
-    public void AddUser(string id, string text, bool local, List<string>? attachments = null)
+    [GeneratedRegex("^[a-z]{1,16}$")]
+    private static partial Regex SourcePattern();
+
+    /// <summary>A chat source as sent by an app ("car", "watch"), or null when missing or not a plain word.</summary>
+    public static string? CleanSource(string? source)
+    {
+        var s = source?.Trim().ToLowerInvariant();
+        return s is not null && SourcePattern().IsMatch(s) ? s : null;
+    }
+
+    /// <summary>"Car" / "Watch" for a source badge.</summary>
+    public static string? SourceLabel(string? source) =>
+        CleanSource(source) is { } s ? char.ToUpperInvariant(s[0]) + s[1..] : null;
+
+    /// <summary>A chat's title: the first thing said, or for Car / Watch "Car · Sat 3:05 PM · question" /
+    /// "Watch · Sat Dec 6 · question".</summary>
+    public static string TitleFor(string text, string? source, DateTime now)
+    {
+        var said = text.ReplaceLineEndings(" ").Trim();
+        var prefix = CleanSource(source) switch
+        {
+            null => null,
+            "car" => $"Car · {now:ddd h:mm tt}",
+            "watch" => $"Watch · {now:ddd MMM d}",
+            var s => SourceLabel(s),
+        };
+        if (prefix is null) return Clip(said, 60);
+        return said.Length == 0 ? prefix : prefix + " · " + Clip(said, 50);
+    }
+
+    /// <summary>Adds what you said (creating the chat on its first line). <paramref name="source"/> marks a chat started
+    /// from Car mode or the watch (kept from the first line on).</summary>
+    public void AddUser(string id, string text, bool local, List<string>? attachments = null, string? source = null)
     {
         if (!IsValidId(id)) return;
+        source = CleanSource(source);
         lock (_gate)
         {
             var c = Get(id) ?? new Chat { Id = id, Created = DateTime.Now };
-            if (c.Lines.Count == 0 || string.IsNullOrWhiteSpace(c.Title)) c.Title = Clip(text.ReplaceLineEndings(" "), 60);
+            if (c.Lines.Count == 0 && source is not null) c.Source = source;
+            if (c.Lines.Count == 0 || string.IsNullOrWhiteSpace(c.Title)) c.Title = TitleFor(text, c.Source, DateTime.Now);
             c.Local = local;
             c.Lines.Add(new Line("user", text, DateTime.Now, null, attachments is { Count: > 0 } ? attachments : null));
             Save(c);

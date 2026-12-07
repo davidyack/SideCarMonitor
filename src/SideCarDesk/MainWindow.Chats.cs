@@ -247,15 +247,24 @@ public sealed partial class MainWindow
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        // Where it started outside a chat screen: "Car" (phone Car mode) or "Watch".
+        if (Str(c, "source") is { Length: > 0 } source)
+        {
+            var from = LocalBadge();
+            ((TextBlock)from.Child).Text = char.ToUpperInvariant(source[0]) + source[1..];
+            Grid.SetColumn(from, 1);
+            head.Children.Add(from);
+        }
         if (local)
         {
             var badge = LocalBadge();
-            Grid.SetColumn(badge, 1);
+            Grid.SetColumn(badge, 2);
             head.Children.Add(badge);
         }
         var ago = new TextBlock { Text = when, FontSize = 12, Foreground = Res("MutedText"), VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(ago, 2);
+        Grid.SetColumn(ago, 3);
         head.Children.Add(ago);
 
         var text = new StackPanel { Spacing = 2 };

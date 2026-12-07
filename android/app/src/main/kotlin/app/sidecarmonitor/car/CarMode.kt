@@ -43,6 +43,8 @@ class CarMode(private val context: Context, private val client: () -> SideCarCli
     private var awaitingQuestion = false
     private var queueJob: Job? = null
     private val segments = HashMap<String, List<Double>>() // item key -> paragraph starts (seconds)
+    /** This drive's saved chat on the kiosk (a new one each time Car mode opens; in History as "Car · Sat 3:05 PM · …"). */
+    private val conversation = app.sidecarmonitor.newConversationId()
 
     var status by mutableStateOf("Starting…")
     var heard by mutableStateOf("")
@@ -228,7 +230,8 @@ class CarMode(private val context: Context, private val client: () -> SideCarCli
         scope.launch {
             val c = client() ?: run { say("I can't reach the kiosk."); return@launch }
             val reply = withContext(Dispatchers.IO) {
-                runCatching { c.ask(question, Outbox.newId()) }.getOrElse { Outbox.queueAsk(question); "I'll answer that when the kiosk is back in reach." }
+                runCatching { c.ask(question, Outbox.newId(), conversation = conversation, source = "car") }
+                    .getOrElse { Outbox.queueAsk(question, conversation = conversation, source = "car"); "I'll answer that when the kiosk is back in reach." }
             }
             val wav = withContext(Dispatchers.IO) { runCatching { c.speak(reply) }.getOrNull() }
             status = reply.take(140)

@@ -348,7 +348,7 @@ public sealed partial class Gateway : IAsyncDisposable
             var local = agent.Local;
             return Results.Json(new
             {
-                chats = agent.Chats.List().Select(c => new { id = c.Id, title = c.Title, created = c.Created, updated = c.Updated, count = c.Count, local = c.Local, preview = c.Preview }),
+                chats = agent.Chats.List().Select(c => new { id = c.Id, title = c.Title, created = c.Created, updated = c.Updated, count = c.Count, local = c.Local, preview = c.Preview, source = c.Source }),
                 local = new { available = local?.Available ?? false, name = local?.Describe() ?? "off", running = local?.Running ?? false },
             });
         });
@@ -358,7 +358,7 @@ public sealed partial class Gateway : IAsyncDisposable
             return agent.Chats.Get(id) is { } c
                 ? Results.Json(new
                 {
-                    id = c.Id, title = c.Title, created = c.Created, updated = c.Updated, local = c.Local,
+                    id = c.Id, title = c.Title, created = c.Created, updated = c.Updated, local = c.Local, source = c.Source,
                     lines = c.Lines.Select(l => new { role = l.Role, text = l.Text, at = l.At, model = l.Model, attachments = l.Attachments }),
                 })
                 : Results.NotFound();
@@ -887,10 +887,12 @@ public sealed partial class Gateway : IAsyncDisposable
             {
                 await agent.EnsureStartedAsync();
                 var (message, said) = Share is { } share && attachments.Count > 0 ? await share.ComposeAsync(text, attachments) : (text, text);
-                // A queued message from a saved chat goes back into that chat (Cloud: it was sent while away).
+                // A queued message from a saved chat goes back into that chat (Cloud: it was sent while away). Car mode and
+                // the watch send their own conversation plus "source" ("car" / "watch"), so they're saved and in History too.
                 var conversation = ChatStore.IsValidId((string?)b["conversation"]) ? (string?)b["conversation"] : null;
+                var source = conversation is null ? null : ChatStore.CleanSource(b["source"] is JsonValue sv && sv.TryGetValue<string>(out var src) ? src : null);
                 var reply = await agent.AskAsync(message, "phone-", TimeSpan.FromMinutes(4), fromUser: true, userText: said,
-                    conversation: conversation, attachments: attachments);
+                    conversation: conversation, attachments: attachments, source: source);
                 return Results.Json(new { reply });
             }
             catch (Exception ex) { return Results.Json(new { error = ex.Message }, statusCode: 503); }
@@ -1185,6 +1187,7 @@ public sealed partial class Gateway : IAsyncDisposable
                     // A saved chat (its own session, kept in Chats) and Local / Cloud; older apps send neither.
                     var conversation = ChatStore.IsValidId((string?)msg?["conversation"]) ? (string?)msg?["conversation"] : null;
                     var local = conversation is not null && (string?)msg?["model"] == "local";
+                    var source = conversation is null ? null : ChatStore.CleanSource(msg?["source"] is JsonValue sv && sv.TryGetValue<string>(out var src) ? src : null);
                     try
                     {
                         // Register the id before sending so no early reply chunk is missed.
@@ -1198,9 +1201,9 @@ public sealed partial class Gateway : IAsyncDisposable
                             // Look at the pictures first (a few seconds); the chip shows it's happening.
                             outbox.Writer.TryWrite(JsonSerializer.Serialize(new { type = "tool", id, name = "look_at_image" }));
                             var (message, said) = await share.ComposeAsync(text, attachments, ct);
-                            await agent.SendChatAsync(message, ct, id, userText: said, conversation: conversation, local: local, attachments: attachments);
+                            await agent.SendChatAsync(message, ct, id, userText: said, conversation: conversation, local: local, attachments: attachments, source: source);
                         }
-                        else await agent.SendChatAsync(text, ct, id, conversation: conversation, local: local);
+                        else await agent.SendChatAsync(text, ct, id, conversation: conversation, local: local, source: source);
                     }
                     catch (Exception ex)
                     {
