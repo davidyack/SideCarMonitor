@@ -456,7 +456,10 @@ public sealed class WeeklyPitch
         try { weekly = (await _stocks.BarsAsync(c.Symbol, "5y")).Select(b => (b.Date, b.Close)).ToList(); } catch (Tradier.TradierException) { }
         var vol = OptionsMath.HistoricalVol(daily.Select(d => d.Item2).ToList(), 250) * 100;
         var (size, starter) = PitchRules.Size(Math.Max(0, ctx.Gaps.EquityPct > 0 ? gap * ctx.Gaps.EquityPct / 100 : gap), vol, single);
-        var (fundFrom, fundText) = PitchRules.Funding(ctx.Holdings, ctx.Gaps, size);
+        // Cash the retirement plan keeps for its cash bucket is never spent on a pitch (same rule as Concerns).
+        var plan = _insights.PlanAllocation();
+        var reserved = ctx.Gaps.CashPct - (double)AllocationTargets.SpendableCash((decimal)ctx.Gaps.CashPct, ctx.Account.TaxType, plan);
+        var (fundFrom, fundText) = PitchRules.Funding(ctx.Holdings, ctx.Gaps, size, reserved, AllocationTargets.ReserveNote(plan));
         var amount = Math.Round(ctx.AccountValue * (decimal)size / 100m, 0);
         var price = c.Price ?? 0;
         PositionScenarioResult? scn = null;

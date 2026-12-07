@@ -114,7 +114,7 @@ public sealed partial class StocksPage
         if (v.Concerns is { } concerns) _body.Children.Add(ConcernsPanel(snap, concerns, v.Story));
         if (Drilldowns is { } dd) _body.Children.Add(RiskPanel(dd));
         _body.Children.Add(Caption($"Source: {v.Source}{(snap.AsOf is { } at ? " · prices as of " + at.ToString(at.Date == DateTime.Today ? "h:mm tt" : "ddd MMM d h:mm tt", Us) : "")}. " +
-                                   "Periods use today's holdings at past closing prices (no deposits, withdrawals or trades). Not investment advice; SideCar never trades.", "MutedText"));
+                                   "Periods use today's holdings at past closing prices (no deposits, withdrawals or trades). SideCar never trades.", "MutedText"));
     }
 
     private static TextBlock PanelTitle(string text) => new()
@@ -217,8 +217,11 @@ public sealed partial class StocksPage
         var counts = PortfolioConcerns.Severities.Select(s => (s, n: c.Items.Count(i => i.Severity == s))).Where(x => x.n > 0).Select(x => $"{x.n} {x.s}");
         head.Children.Add(Caption(
             (c.Items.Count == 0 ? "Nothing needs attention right now." : string.Join(" · ", counts)) +
-            $" · stocks {PctPlain(c.StockPct, "0")} vs ~{c.TargetStockPct:0}% target{(c.TargetFromPlan ? " (your plan)" : " (default: set yours in Retirement)")}" +
             (c.Dismissed > 0 ? $" · {c.Dismissed} dismissed" : ""), "MutedText"));
+        // The same allocation lines as Retirement: the household mix (as the plan counts it) and the plan's three-way target.
+        head.Children.Add(Caption($"Now: {AllocationTargets.Line(new AllocationMix((double)c.StockPct, (double)c.BondPct, (double)c.CashPct))}" +
+            (c.MixFromPlan ? " (household)" : " (in Stocks)") + " · " + (c.TargetLine ?? $"Target: stocks ~{c.TargetStockPct:0}%") +
+            (c.MixFromPlan && c.StocksOnly is { } so ? $" · in Stocks alone: {AllocationTargets.Line(so)}" : c.TargetFromPlan ? "" : " · set yours in Retirement"), "MutedText"));
         p.Children.Add(head);
 
         if (c.Verdict is { Length: > 0 } verdict)
@@ -246,7 +249,6 @@ public sealed partial class StocksPage
                 row.Children.Add(tg);
                 if (ch.Why.Length > 0) row.Children.Add(Text(ch.Why, "FontCaption", "MutedText"));
                 if (ch.Tradeoff.Length > 0) row.Children.Add(Caption("Trade-off: " + ch.Tradeoff, "MutedText"));
-                if (ch.Ask.Length > 0) row.Children.Add(Caption("Ask your CPA / advisor: " + ch.Ask, "MutedText"));
                 if (ch.ChangeMyMind.Length > 0) row.Children.Add(Caption("What would change my mind: " + ch.ChangeMyMind, "MutedText"));
                 if (Drilldowns is not null && c.ChangeDrills is { } cds && cds.Count >= n && cds[n - 1].Count > 0)
                 {
@@ -269,7 +271,7 @@ public sealed partial class StocksPage
                 p.Children.Add(Btn(_concernsAll ? "" : "", _concernsAll ? "Show top 3" : $"Show all ({c.Items.Count})", "PanelBorder", () => { _concernsAll = !_concernsAll; Render(top: false); }));
         }
         if (_concernNote is { } note) { p.Children.Add(Caption(note, "AccentText")); _concernNote = null; }
-        p.Children.Add(Caption($"Recommendations from rules and SideCar's analysis, not personal tax or investment advice; check tax moves with your CPA. Cash yield used: ~{c.CashYield:0.0}%{(c.CashYieldMeasured ? " (T-bills now)" : " (assumed)")}. SideCar never trades: Workstream only records your decision.", "MutedText"));
+        p.Children.Add(Caption($"Recommendations from rules and SideCar's analysis; you decide. Cash yield used: ~{c.CashYield:0.0}%{(c.CashYieldMeasured ? " (T-bills now)" : " (assumed)")}. SideCar never trades: Workstream only records your decision.", "MutedText"));
         var panel = Panel(p);
         panel.BorderBrush = Res<Brush>("AccentText");
         panel.BorderThickness = new Thickness(2);
@@ -303,7 +305,7 @@ public sealed partial class StocksPage
         }
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         if (c.SentAt is { } sent)
-            actions.Children.Add(Btn("", "In Workstream · " + sent.ToString(sent.Date == DateTime.Today ? "h:mm tt" : "MMM d", Us), "PanelBorder", () => WorkStreamRequested?.Invoke()));
+            actions.Children.Add(Btn("", (c.SentBy is { } by ? $"Already in Workstream from the {by} · " : "In Workstream · ") + sent.ToString(sent.Date == DateTime.Today ? "h:mm tt" : "MMM d", Us), "PanelBorder", () => WorkStreamRequested?.Invoke()));
         else
         {
             var sending = _concernSending.Contains(c.Id);

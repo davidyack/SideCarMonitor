@@ -1,7 +1,11 @@
 namespace SideCarTasks.Retirement;
 
-/// <summary>One position inside a linked account (for tax-loss harvesting and asset location).</summary>
-public sealed record HoldingLot(string Symbol, string? Name, string Kind, double Value, double? Cost, string AssetClass);
+/// <summary>One position inside a linked account (for tax-loss harvesting, the cash bucket and asset location).
+/// <paramref name="Shares"/>, <paramref name="Acquired"/> and <paramref name="Lots"/> feed the tax-loss harvest (the same
+/// <see cref="SideCarTasks.TaxHarvest"/> rules the Stocks page uses); <paramref name="Maturity"/> decides whether a CD
+/// counts toward the cash bucket.</summary>
+public sealed record HoldingLot(string Symbol, string? Name, string Kind, double Value, double? Cost, string AssetClass,
+    double? Shares = null, DateOnly? Acquired = null, IReadOnlyList<SideCarTasks.TaxLot>? Lots = null, DateOnly? Maturity = null);
 
 /// <summary>An account's balance as the plan sees it: a linked Stocks portfolio or an outside asset.</summary>
 public sealed record AccountBalance(

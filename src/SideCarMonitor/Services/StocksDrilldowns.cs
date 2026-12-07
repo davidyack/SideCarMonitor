@@ -345,7 +345,7 @@ public sealed partial class StocksDrilldowns
     private static string P(double v, string f = "0.#") => v.ToString(f, Us) + "%";
     private static string Px(decimal v) => "$" + v.ToString(v >= 100 ? "#,0.00" : "0.00", Us);
 
-    private const string Disclaimer = "Planning analysis from rules, SideCar's models and research, not personal tax or investment advice; check tax moves with your CPA. SideCar never trades: Workstream only records your decision.";
+    private const string Disclaimer = "Estimates from rules, SideCar's models and research; tax rules simplified. SideCar never trades: Workstream only records your decision.";
 
     private List<decimal> Sensitive() => _insights.SensitiveAmounts();
     private string Clean(string s) => MonitorPrivacy.Redact(s, Sensitive());

@@ -372,20 +372,24 @@ public class PortfolioConcernsTests
         {
             holdings = new[] { new ConcernRef("LMT", "p1") },
             options = new[] { new ConcernOption("a", "Trim LMT to 7%", "Sell half") },
-            changes = new[] { new InsightChange("t", "w", "o", "a", "high", "m") },
+            changes = new[] { new InsightChange("t", "w", "o", "high", "m") },
         }, web);
         var o = System.Text.Json.Nodes.JsonNode.Parse(json)!;
         Assert.Equal("LMT", (string?)o["holdings"]![0]!["symbol"]);
         Assert.Equal("p1", (string?)o["holdings"]![0]!["portfolioId"]);
         Assert.Equal("Trim LMT to 7%", (string?)o["options"]![0]!["label"]);
         Assert.Equal("Sell half", (string?)o["options"]![0]!["description"]);
-        foreach (var k in new[] { "title", "why", "tradeoff", "ask", "confidence", "changeMyMind" }) Assert.NotNull(o["changes"]![0]![k]);
+        foreach (var k in new[] { "title", "why", "tradeoff", "confidence", "changeMyMind" }) Assert.NotNull(o["changes"]![0]![k]);
+        Assert.Null(o["changes"]![0]!["ask"]); // the user is the advisor: no "ask a CPA" field
         // Marks round-trip in the insights cache.
         var mark = System.Text.Json.JsonSerializer.Deserialize<ConcernMark>(System.Text.Json.JsonSerializer.Serialize(new ConcernMark { DismissedAt = new DateTime(2026, 12, 1), DismissedMagnitude = 14m }, web), web)!;
         Assert.Equal(14m, mark.DismissedMagnitude);
         // Stored changes come back (positional record).
-        var ch = System.Text.Json.JsonSerializer.Deserialize<InsightChange>(System.Text.Json.JsonSerializer.Serialize(new InsightChange("t", "w", "o", "a", "low", "m"), web), web)!;
+        var ch = System.Text.Json.JsonSerializer.Deserialize<InsightChange>(System.Text.Json.JsonSerializer.Serialize(new InsightChange("t", "w", "o", "low", "m"), web), web)!;
         Assert.Equal("low", ch.Confidence);
+        // An older cached change with "ask" still reads.
+        var old = System.Text.Json.JsonSerializer.Deserialize<InsightChange>("""{"title":"t","why":"w","tradeoff":"o","ask":"a CPA","confidence":"high","changeMyMind":"m"}""", web)!;
+        Assert.Equal("high", old.Confidence);
     }
 
     [Fact]

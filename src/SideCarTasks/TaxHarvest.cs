@@ -79,7 +79,7 @@ public sealed record HarvestResult(bool NeedsTagging, IReadOnlyList<string> Taxa
 /// Year-end tax harvesting (pure, unit tested). Only accounts tagged taxable in the retirement profile count (Roth /
 /// IRA / HSA never); losses per position (per lot when lots are known) split short / long term (unknown term counts as
 /// long, the conservative choice); a replacement that keeps the exposure without being substantially identical (a
-/// small documented map; not tax advice); wash-sale flags for buys of the same or a same-index security within 30 days
+/// small documented map); wash-sale flags for buys of the same or a same-index security within 30 days
 /// in ANY account (IRAs and Roths included) and for dividends that may reinvest, with the earliest buy-back date;
 /// IRS netting (short and long net separately, then against each other, then up to $3,000 of ordinary income, the rest
 /// carried forward); 0% gain harvesting up to the plan's room; four plans compared and a year-end checklist.
@@ -96,7 +96,7 @@ public static class TaxHarvest
         ["DIA"], ["GLD", "IAU", "GLDM"],
     ];
 
-    /// <summary>Replacements that keep the exposure on a different index (documented, approximate; not tax advice):
+    /// <summary>Replacements that keep the exposure on a different index (documented, approximate):
     /// symbol → (replacement, note, tracking-error risk).</summary>
     public static readonly Dictionary<string, (string With, string Note, string Risk)> Replacements = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -132,7 +132,7 @@ public static class TaxHarvest
         ["XLU"] = ("VPU", "MSCI utilities vs S&P utilities.", "low"),
         ["AMLP"] = ("MLPX", "Midstream C-corps + MLPs vs MLP-only index.", "medium"),
         ["MLPX"] = ("AMLP", "MLP-only vs midstream index.", "medium"),
-        ["GLD"] = ("SGOL", "Another physically-backed gold trust (some see all gold trusts as alike: ask your CPA).", "low"),
+        ["GLD"] = ("SGOL", "Another physically-backed gold trust (some see all gold trusts as alike).", "low"),
     };
 
     public static string SectorEtf(string sector) => sector switch
@@ -180,16 +180,25 @@ public static class TaxHarvest
         return new TaxEffect(Math.Round(tax, 0), deduct, loss - deduct, st, lt);
     }
 
-    public static HarvestResult Evaluate(HarvestInput input)
+    /// <summary>A loss worth raising outside the year-end view (a Stocks concern, the plan's recommendation and its
+    /// Workstream card): at least $1,000 and 10% of what it cost. The year-end view itself lists every candidate.</summary>
+    public const decimal WorthLoss = 1_000m;
+    public const decimal WorthLossShare = 0.10m;
+
+    public static bool WorthRaising(HarvestCandidate c) => c.Loss >= WorthLoss && c.Loss >= (c.Value + c.Loss) * WorthLossShare;
+
+    /// <summary>
+    /// The loss candidates (the one rule the year-end view, Stocks Concerns and the retirement plan all use): positions in
+    /// the accounts <paramref name="harvestable"/> picks (default: tagged taxable), losses per lot when lots are known,
+    /// short / long term, tax saved at <paramref name="rates"/>, a replacement and the wash-sale flags against every
+    /// account in <paramref name="all"/>. Largest loss first.
+    /// </summary>
+    public static List<HarvestCandidate> Candidates(IReadOnlyList<HarvestPosition> all, DateOnly today, TaxRates rates, decimal minLoss = 100,
+        Func<HarvestPosition, bool>? harvestable = null)
     {
-        var today = input.Today;
-        var notes = new List<string>();
-        var daysLeft = Math.Max(0, new DateOnly(today.Year, 12, 31).DayNumber - today.DayNumber);
-        var taxable = input.Positions.Where(p => p.TaxType == "taxable").ToList();
-        var taxableNames = taxable.Select(p => p.Account).Distinct().ToList();
-        var needsTagging = !input.AnyTagged;
+        harvestable ??= p => p.TaxType == "taxable";
         var candidates = new List<HarvestCandidate>();
-        foreach (var p in taxable.Where(p => p.Kind is HoldingKinds.Stock or HoldingKinds.Other && p.Price > 0 && p.Shares > 0))
+        foreach (var p in all.Where(harvestable).Where(p => p.Kind is HoldingKinds.Stock or HoldingKinds.Other && p.Price > 0 && p.Shares > 0))
         {
             var lots = new List<HarvestLot>();
             decimal st = 0, lt = 0;
@@ -211,17 +220,28 @@ public static class TaxHarvest
                 if (loss > 0) { if (term == "short") st += loss; else lt += loss; lots.Add(new HarvestLot(p.Acquired, p.Shares, Math.Round(loss, 0), term)); }
             }
             var total = st + lt;
-            if (total < input.MinLoss) continue;
+            if (total < minLoss) continue;
             var terms = lots.Select(l => l.Term).Distinct().ToList();
             var termText = terms.Count == 1 ? terms[0] : terms.Count == 0 ? "unknown" : "mixed";
             var (with, note, risk) = ReplacementFor(p);
-            var flags = WashFlags(p, input.Positions, today);
+            var flags = WashFlags(p, all, today);
             if (FamilyOf(p.Symbol).Contains(StockMath.NormalizeSymbol(with))) flags.Add($"{with} tracks the same index: not a safe replacement.");
-            var saved = st * (decimal)input.Rates.ShortTerm + lt * (decimal)input.Rates.LongTerm;
+            var saved = st * (decimal)rates.ShortTerm + lt * (decimal)rates.LongTerm;
             candidates.Add(new HarvestCandidate(StockMath.NormalizeSymbol(p.Symbol), p.Name, p.AccountId, p.Account, Math.Round(p.Shares * p.Price, 0), Math.Round(total, 0),
                 Math.Round(st, 0), Math.Round(lt, 0), termText, Math.Round(saved, 0), with, note, risk, flags, today.AddDays(31), lots, fromLots));
         }
-        candidates = candidates.OrderByDescending(c => c.Loss).ToList();
+        return candidates.OrderByDescending(c => c.Loss).ToList();
+    }
+
+    public static HarvestResult Evaluate(HarvestInput input)
+    {
+        var today = input.Today;
+        var notes = new List<string>();
+        var daysLeft = Math.Max(0, new DateOnly(today.Year, 12, 31).DayNumber - today.DayNumber);
+        var taxable = input.Positions.Where(p => p.TaxType == "taxable").ToList();
+        var taxableNames = taxable.Select(p => p.Account).Distinct().ToList();
+        var needsTagging = !input.AnyTagged;
+        var candidates = Candidates(input.Positions, today, input.Rates, input.MinLoss);
         if (candidates.Any(c => c.Term is "unknown" or "mixed" && !c.TermFromLots))
             notes.Add("Positions without an acquired date are counted as long-term (the conservative choice); import lots to be exact.");
 

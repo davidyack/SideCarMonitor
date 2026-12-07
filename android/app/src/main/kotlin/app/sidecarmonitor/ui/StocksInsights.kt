@@ -208,8 +208,12 @@ private fun ConcernsCard(c: StConcerns, storyStatus: String?, actions: ConcernAc
     Column(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Concerns & recommended actions", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Caption((if (c.items.isEmpty()) "Nothing needs attention right now" else counts.joinToString(" · ")) +
-            " · stocks ${"%.0f".format(c.stockPct)}% vs ~${"%.0f".format(c.targetStockPct)}% target" + (if (c.targetFromPlan) " (your plan)" else " (default: set yours in Retirement)") +
             (if (c.dismissed > 0) " · ${c.dismissed} dismissed" else ""))
+        // The same allocation lines as Retirement: the household mix (as the plan counts it) and the plan's three-way target.
+        Caption("Now: stocks ${"%.0f".format(c.stockPct)}% · bonds ${"%.0f".format(c.bondPct)}% · cash ${"%.0f".format(c.cashPct)}%" +
+            (if (c.mixFromPlan) " (household)" else " (in Stocks)") + " · " + (c.targetLine ?: "Target: stocks ~${"%.0f".format(c.targetStockPct)}%") +
+            (c.stocksOnly?.takeIf { c.mixFromPlan }?.let { " · in Stocks alone: stocks ${"%.0f".format(it.stocks)}% · bonds ${"%.0f".format(it.bonds)}% · cash ${"%.0f".format(it.cash)}%" }
+                ?: if (c.targetFromPlan) "" else " · set yours in Retirement"))
         c.verdict?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, lineHeight = 23.sp) }
         if (c.changes.isNotEmpty()) {
             Text("What I'd change" + (asOf(c.changesAsOf)?.let { " · ${it.removePrefix("as of ")}" } ?: ""), fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
@@ -222,7 +226,6 @@ private fun ConcernsCard(c: StConcerns, storyStatus: String?, actions: ConcernAc
                     }
                     if (ch.why.isNotBlank()) Text(ch.why, fontSize = 14.sp, lineHeight = 19.sp)
                     if (ch.tradeoff.isNotBlank()) Caption("Trade-off: ${ch.tradeoff}")
-                    if (ch.ask.isNotBlank()) Caption("Ask your CPA / advisor: ${ch.ask}")
                     if (ch.changeMyMind.isNotBlank()) Caption("What would change my mind: ${ch.changeMyMind}")
                     c.changeDrills?.getOrNull(i)?.takeIf { it.isNotEmpty() }?.let { links ->
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -238,7 +241,7 @@ private fun ConcernsCard(c: StConcerns, storyStatus: String?, actions: ConcernAc
             if (c.items.size > 3) Chip(if (all) "Show top 3" else "Show all (${c.items.size})") { all = !all; ConcernsMemory.all = all }
         }
         actions.note?.let { Text(it, fontSize = 13.sp, color = SideCarColors.Amber) }
-        Caption("Recommendations, not personal tax or investment advice; check tax moves with your CPA. Cash yield used ~${"%.1f".format(c.cashYield)}%" +
+        Caption("Recommendations from rules and SideCar's analysis; you decide. Cash yield used ~${"%.1f".format(c.cashYield)}%" +
             (if (c.cashYieldMeasured) " (T-bills now)" else " (assumed)") + ". SideCar never trades: Workstream only records your decision.")
     }
 }
@@ -261,7 +264,7 @@ private fun ConcernItem(c: StConcern, canSend: Boolean, actions: ConcernActions)
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 c.drills.orEmpty().forEach { l -> Chip(l.label, color = SideCarColors.Cobalt) { actions.drill(l.path) } }
-                if (c.sentAt != null) Chip("In Workstream · ${asOf(c.sentAt)?.removePrefix("as of ") ?: ""}", enabled = false) {}
+                if (c.sentAt != null) Chip((c.sentBy?.let { "Already in Workstream from the $it · " } ?: "In Workstream · ") + (asOf(c.sentAt)?.removePrefix("as of ") ?: ""), enabled = false) {}
                 else Chip(if (c.id in actions.sending) "Sending…" else "Send to Workstream", color = SideCarColors.Cobalt,
                     enabled = canSend && c.id !in actions.sending) { actions.send(c.id) }
                 Chip("Dismiss 30 days") { actions.dismiss(c.id) }
@@ -434,7 +437,7 @@ private fun PitchesCard(p: app.sidecarmonitor.data.StPitches, actions: PitchActi
         }
         if (p.enabled && eligible.isEmpty()) Caption("No account can be pitched right now (tag accounts in Retirement; 401(k)-style and empty accounts are skipped).")
         actions.note?.let { Text(it, fontSize = 13.sp, color = SideCarColors.Amber) }
-        Caption("Ideas to research, not personal investment advice. SideCar never trades: Workstream only records your decision.")
+        Caption("Ideas to research; you decide. SideCar never trades: Workstream only records your decision.")
     }
     if (picking) androidx.compose.material3.AlertDialog(
         onDismissRequest = { picking = false },

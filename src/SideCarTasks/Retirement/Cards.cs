@@ -30,7 +30,7 @@ public static class RetirementCards
         var q4 = m >= 10;
         var yearEnd = m >= 11;
         var thisRow = r.Years.FirstOrDefault(x => x.Year == y);
-        const string footer = "\n\n_Recommendation only: nothing is done for you. Confirm tax moves with your CPA._";
+        const string footer = "\n\n_Recommendation only: nothing is done for you._";
 
         if (q4 && r.Roth.ThisYearAmount >= 1000)
             list.Add(new($"roth-{y}", 1, "info", $"Roth conversion window: about {M(r.Roth.ThisYearAmount)} before Dec 31",
@@ -133,17 +133,19 @@ public static class RetirementCards
             list.Add(new($"bucket-{y}-{m}", 2, "info", "Top up the cash bucket",
                 $"Cash and CDs cover about {r.Bucket.CoveredYears:0.#} years of the essential-spending gap vs the {r.Bucket.Years:0.#} you planned. " + r.Bucket.RefillRule + footer));
 
+        // The same numbers Stocks Concerns show: the household mix vs the plan's three-way target.
         var stocks = r.Allocation.Us + r.Allocation.Intl;
-        var target = r.Allocation.Glide.FirstOrDefault()?.StockPct ?? stocks;
+        var target = r.Allocation.TargetStocks > 0 ? r.Allocation.TargetStocks : r.Allocation.Glide.FirstOrDefault()?.StockPct ?? stocks;
         if (Math.Abs(stocks - target) >= 10)
             list.Add(new($"drift-{y}-q{(m - 1) / 3 + 1}", 3, "info", $"Allocation drift: stocks {stocks:0}% vs {target:0}% target",
-                r.Allocation.Note + " Rebalance inside IRAs first to avoid capital-gains tax; in taxable, direct new money and withdrawals toward what's underweight." + footer));
+                r.Allocation.Note + (r.Allocation.TargetLine.Length > 0 ? $"\n\n{r.Allocation.CurrentLine}\n{r.Allocation.TargetLine}" : "") +
+                "\n\nRebalance inside IRAs first to avoid capital-gains tax; in taxable, direct new money and withdrawals toward what's underweight." + footer));
 
         var reviewed = p.Estate.BeneficiariesReviewed;
         if (reviewed is null || reviewed < today.AddYears(-1))
             list.Add(new($"beneficiaries-{y}", 3, "info", "Annual beneficiary review",
                 "Check primary and contingent beneficiaries on every IRA, 401(k), HSA, annuity and life policy (they override your will), then mark it reviewed in the retirement profile." +
-                "\n\n_Recommendation only. An estate attorney can confirm designations fit your will or trust._"));
+                "\n\n_Recommendation only: nothing is done for you._"));
 
         return list.OrderBy(c => c.Priority).ToList();
     }
@@ -151,4 +153,22 @@ public static class RetirementCards
     /// <summary>The cards to send now, given what was already sent (key → date) and this month's count.</summary>
     public static List<RetirementCard> ToSend(IEnumerable<RetirementCard> due, IReadOnlySet<string> sent, int sentThisMonth) =>
         due.Where(c => !sent.Contains(c.Key)).Take(Math.Max(0, MaxPerMonth - sentThisMonth)).ToList();
+}
+
+/// <summary>The plan's allocation as Stocks Concerns, pitches and options ideas read it (<see cref="SideCarTasks.PlanAllocation"/>).</summary>
+public static class PlanAllocations
+{
+    /// <summary>Null when the plan isn't ready or was computed before the three-way target existed (recomputed soon).</summary>
+    public static SideCarTasks.PlanAllocation? From(PlanResult? r)
+    {
+        if (r is not { Ready: true } || r.Allocation.TargetLine.Length == 0) return null;
+        var a = r.Allocation;
+        return new SideCarTasks.PlanAllocation
+        {
+            Target = new SideCarTasks.AllocationMix(a.TargetStocks, a.TargetBonds, a.TargetCash),
+            Current = new SideCarTasks.AllocationMix(Math.Round(a.Us + a.Intl, 1), a.Bonds, a.Cash),
+            CashBasis = a.CashBasis, BucketYears = r.Bucket.Years, BucketActive = r.Bucket.Active, BucketCoveredYears = r.Bucket.CoveredYears,
+            BucketStartYear = r.Bucket.Active ? null : r.Bucket.StartYear, ReservedShare = a.ReservedShare, TargetLine = a.TargetLine,
+        };
+    }
 }

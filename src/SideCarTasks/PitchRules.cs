@@ -232,19 +232,24 @@ public static class PitchRules
     }
 
     /// <summary>Where the money comes from: cash when it covers the size and leaves a 2% reserve, else a trim of the
-    /// biggest position in an overweight sector (or the biggest single stock); (source symbol or "cash", description).</summary>
-    public static (string Source, string Text) Funding(IReadOnlyList<PitchHolding> holdings, AccountGaps g, double sizePct)
+    /// biggest position in an overweight sector (or the biggest single stock); (source symbol or "cash", description).
+    /// <paramref name="reservedPct"/> (percent of the account) is cash the retirement plan keeps for its cash bucket
+    /// (<see cref="AllocationTargets.SpendableCash"/>): it's never spent on a pitch, and the text says why.</summary>
+    public static (string Source, string Text) Funding(IReadOnlyList<PitchHolding> holdings, AccountGaps g, double sizePct, double reservedPct = 0, string? reserveNote = null)
     {
-        if (g.CashPct >= sizePct + 2) return ("cash", $"cash ({g.CashPct:0.#}% of the account now, {g.CashPct - sizePct:0.#}% after)");
+        var reserved = Math.Clamp(reservedPct, 0, g.CashPct);
+        var free = g.CashPct - reserved;
+        var why0 = reserved >= 0.5 ? $" ({reserved:0.#}% of the account is held back: {(string.IsNullOrWhiteSpace(reserveNote) ? "your plan's cash bucket" : reserveNote)})" : "";
+        if (free >= sizePct + 2) return ("cash", $"cash ({free:0.#}% of the account free now, {free - sizePct:0.#}% after){why0}");
         var total = holdings.Sum(h => Math.Max(0, h.Value));
-        if (total <= 0) return ("cash", "new money");
+        if (total <= 0) return ("cash", "new money" + why0);
         var trim = holdings.Where(h => h.Kind == HoldingKinds.Stock && h.Value > 0 && g.Overweight.Contains(h.Sector)).OrderByDescending(h => h.Value).FirstOrDefault()
                    ?? holdings.Where(h => h.Kind == HoldingKinds.Stock && h.Single && h.Value > 0).OrderByDescending(h => h.Value).FirstOrDefault();
-        if (trim is null) return ("cash", g.CashPct > 0 ? $"cash ({g.CashPct:0.#}%) plus new money" : "new money");
+        if (trim is null) return ("cash", (free > 0 ? $"cash ({free:0.#}%) plus new money" : "new money") + why0);
         var w = (double)(trim.Value / total * 100m);
         var why = g.Overweight.Contains(trim.Sector) ? $"overweight {trim.Sector}" : "the biggest single stock";
         var lossNote = trim.GainPct < 0 ? " (at a loss, so the trim also harvests it in a taxable account)" : "";
-        return (trim.Symbol, $"{(g.CashPct >= 1 ? $"cash ({g.CashPct:0.#}%) and " : "")}a trim of {trim.Symbol} ({w:0.#}% of the account, {why}){lossNote}");
+        return (trim.Symbol, $"{(free >= 1 ? $"cash ({free:0.#}%) and " : "")}a trim of {trim.Symbol} ({w:0.#}% of the account, {why}){lossNote}{why0}");
     }
 
     // ---- Risk before / after ----

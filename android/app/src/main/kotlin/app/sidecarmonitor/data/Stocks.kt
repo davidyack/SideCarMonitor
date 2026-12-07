@@ -180,7 +180,7 @@ data class StConcernOption(val id: String = "", val label: String = "", val desc
 data class StConcern(
     val id: String = "", val severity: String = "info", val category: String = "", val title: String = "", val detail: String = "",
     val recommendation: String = "", val holdings: List<StConcernRef> = emptyList(), val accounts: List<String> = emptyList(),
-    val confidence: String = "", val options: List<StConcernOption> = emptyList(), val recommended: String = "", val sentAt: String? = null,
+    val confidence: String = "", val options: List<StConcernOption> = emptyList(), val recommended: String = "", val sentAt: String? = null, val sentBy: String? = null,
     // "See options" / "Scenarios: X": drill-down documents this concern opens (path = GET on the kiosk).
     val drills: List<StDrillLink>? = null,
 )
@@ -191,7 +191,7 @@ data class StDrillLink(val label: String = "", val path: String = "")
 
 /** One "What I'd change" recommendation from the advisor (in priority order). */
 @Serializable
-data class StChange(val title: String = "", val why: String = "", val tradeoff: String = "", val ask: String = "",
+data class StChange(val title: String = "", val why: String = "", val tradeoff: String = "",
                     val confidence: String = "medium", val changeMyMind: String = "")
 
 @Serializable
@@ -201,7 +201,14 @@ data class StConcerns(
     val targetStockPct: Double = 60.0, val targetFromPlan: Boolean = false, val age: Int? = null, val cashYield: Double = 0.0,
     val cashYieldMeasured: Boolean = false, val canSend: Boolean = false,
     val changeDrills: List<List<StDrillLink>>? = null,
+    // The plan's three-way target and whether the mix above is the household's (as the plan counts it) or Stocks only.
+    val targetBondPct: Double = 0.0, val targetCashPct: Double = 0.0, val targetLine: String? = null, val mixFromPlan: Boolean = false,
+    val stocksOnly: StMix? = null, val bucketYears: Double? = null,
 )
+
+/** A stocks / bonds / cash split in percent. */
+@Serializable
+data class StMix(val stocks: Double = 0.0, val bonds: Double = 0.0, val cash: Double = 0.0)
 
 // ---- Insights (percentages for account totals; $ only for moves, gains and income) ----
 

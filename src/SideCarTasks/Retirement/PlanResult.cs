@@ -344,6 +344,10 @@ public sealed class BucketPlan
     public string RefillRule { get; set; } = "";
     public double SuccessWith { get; set; }
     public double SuccessWithout { get; set; }
+    /// <summary>Retired or retiring within 3 years: the bucket applies now (before that the cash target is a 5% reserve).</summary>
+    public bool Active { get; set; }
+    /// <summary>The year the bucket starts applying.</summary>
+    public int StartYear { get; set; }
 }
 
 public sealed class CdOut { public string Name { get; set; } = ""; public string? Date { get; set; } public double Value { get; set; } }
@@ -371,6 +375,22 @@ public sealed class AllocationOut
     public List<TypeMix> ByType { get; set; } = [];
     public List<GlidePoint> Glide { get; set; } = [];
     public string Note { get; set; } = "";
+    /// <summary>Stocks now (Us + Intl), percent of investable money; Bonds and Cash above are on the same base, with cash
+    /// counted as the bucket counts it (cash plus T-bill funds and short CDs in taxable accounts).</summary>
+    public double Stocks { get; set; }
+    /// <summary>The three-way target (AllocationTargets.TargetFor): stocks from the glide path, cash = the bucket's target
+    /// as a share of investable money while it applies (else a 5% reserve), bonds the rest. Stocks Concerns use exactly these.</summary>
+    public double TargetStocks { get; set; }
+    public double TargetBonds { get; set; }
+    public double TargetCash { get; set; }
+    /// <summary>"bucket" or "reserve".</summary>
+    public string CashBasis { get; set; } = "reserve";
+    /// <summary>Share (0-1) of the bucket-eligible money the plan keeps for the bucket.</summary>
+    public double ReservedShare { get; set; }
+    /// <summary>"Target: stocks 55% · bonds 30% · cash 15%" (the same line on Stocks and Retirement).</summary>
+    public string TargetLine { get; set; } = "";
+    /// <summary>"Now: stocks 62% · bonds 25% · cash 13%".</summary>
+    public string CurrentLine { get; set; } = "";
 }
 
 public sealed class TypeMix { public string Type { get; set; } = ""; public double Us { get; set; } public double Intl { get; set; } public double Bonds { get; set; } public double Cash { get; set; } }
@@ -471,7 +491,8 @@ public sealed class Recommendation
     public string Detail { get; set; } = "";
     public double Impact { get; set; }            // dollars (a line item, never a wealth total)
     public string ImpactLabel { get; set; } = "";
-    public string? Consult { get; set; }          // CPA, attorney, fiduciary, insurance agent
+    /// <summary>No longer set (the user is the advisor); kept so older cached results still read.</summary>
+    public string? Consult { get; set; }
     public string? Deadline { get; set; }
 }
 

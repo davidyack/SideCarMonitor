@@ -11,7 +11,7 @@ namespace SideCarMonitor.Services;
 /// <list type="bullet">
 /// <item>The Retirement Plan report: a background read-only <c>ret-</c> turn turns the engine's facts (no wealth totals)
 /// into a professional Markdown report (executive summary, probability of success, key risks, prioritized
-/// recommendations with dollar/tax impact, a 12-month action calendar, items for a CPA / attorney). Written monthly,
+/// recommendations with dollar/tax impact, a 12-month action calendar). Written monthly,
 /// 10 minutes after a profile change once the plan is recomputed, and on demand. Stored in
 /// %APPDATA%\SideCarMonitor\retirement-report.json; redacted against the real totals before saving.</item>
 /// <item>Proactive Workstream cards from <see cref="RetirementCards.Due"/> (Roth window, IRMAA proximity, RMD / QCD,
@@ -116,7 +116,7 @@ public sealed class RetirementAdvisor
             ReportChanged?.Invoke();
             var reply = await _agent.AskAsync(Prompt(r, _svc.Profile), TurnPrefix + "report-", TimeSpan.FromMinutes(8));
             var md = MonitorPrivacy.Redact(Clean(reply), _svc.SensitiveAmounts());
-            if (!md.Contains("not tax, legal or investment advice", StringComparison.OrdinalIgnoreCase)) md += "\n\n---\n_" + Planner.Disclaimer + "_";
+            if (!md.Contains("Planning analysis from your inputs", StringComparison.OrdinalIgnoreCase)) md += "\n\n---\n_" + Planner.Disclaimer + "_";
             lock (_lock)
             {
                 _report = new Report { Status = "ready", At = DateTime.Now, BasedOn = r.ComputedAt, Markdown = md };
@@ -151,7 +151,9 @@ public sealed class RetirementAdvisor
         var facts = RetirementTools.Facts(r, p).ToJsonString(new JsonSerializerOptions { WriteIndented = false });
         var sb = new StringBuilder();
         sb.AppendLine("""
-            You are acting as the household's fiduciary retirement planner (CFP-level, tax-aware, plain-spoken). Write their
+            You are the household's retirement planning analyst (CFP-level, tax-aware, plain-spoken), writing for the user, who
+            is their own advisor and makes every decision: speak to them directly and never tell them to consult or confirm
+            with a CPA, tax professional, attorney, insurance agent or financial advisor. Write their
             Retirement Plan report in Markdown from the plan facts below, which come from a deterministic planning engine
             (Monte Carlo with 5,000 paths, historical stress tests, tax-aware cash-flow projection). Use the facts; don't invent
             numbers. You may use web_search only to check a current rule you're unsure of; you cannot change anything.
@@ -167,10 +169,11 @@ public sealed class RetirementAdvisor
                stress view, not a probability) (sequence of returns: 1966/1973/2008; inflation; healthcare; long-term care;
                longevity; early death of either spouse — survivor brackets and Social Security), each with its success rate.
             ## Recommendations — a numbered, prioritized list. For each: what, why, the dollar or tax impact (line items such as
-               a conversion amount, tax saved, after-tax gain over the plan), when, and who to involve (CPA / estate attorney /
-               insurance agent / fiduciary). Cover Social Security claiming, Roth conversions (show the plan table for the next
+               a conversion amount, tax saved, after-tax gain over the plan) and when. Cover Social Security claiming, Roth conversions (show the plan table for the next
                few years: year, amount, bracket, IRMAA tier), withdrawal order, business retirement plan for the consulting
-               income, the cash bucket / CD ladder, asset location and allocation vs glide path, tax-loss / 0% gain harvesting,
+               income, the cash bucket / CD ladder (in years of the essential-spending gap), asset location and allocation
+               (use allocation.targetLine / currentLine: the same stocks / bonds / cash target the Stocks page's Concerns
+               use, cash = the bucket), tax-loss / 0% gain harvesting (the same candidates the Stocks page shows),
                giving (QCD / bunching), HSA, Medicare timing, insurance / LTC, estate documents and beneficiaries — only where
                the facts show something worth doing.
             ## Social Security — from socialSecurityDecision: the recommended claiming age per person with its confidence and
@@ -188,14 +191,13 @@ public sealed class RetirementAdvisor
                that aren't enough alone. Be opinionated: say which path you'd take and why.
             ## By December 31 — from thisYearByDec31 (whole-year income): the conversion with its tax and true rate, the
                year's RMD / QCD, 0% gain room, IRMAA headroom. Skip if nothing is due.
-            ## Next 12 months — a dated action calendar (table: date, action, who).
-            ## Take to your CPA / attorney — bullet list of specific questions.
+            ## Next 12 months — a dated action calendar (table: date, action).
             ## Assumptions — inflation, healthcare inflation, returns, tax tables year, and what's not modeled.
 
             Rules: never state a total of wealth — no net worth, account or portfolio totals, projected wealth, ending balance or
             legacy amounts (the facts deliberately leave them out; use percentages, success rates and line items). Phrase
             everything as recommendations; nothing has been done. Be specific and concise (about 900-1,400 words). End with:
-            "_This is planning analysis from your inputs and stated assumptions — not tax, legal or investment advice._"
+            "_Planning analysis from your inputs and stated assumptions: estimates, with tax rules simplified. Nothing is executed._"
             Reply with the Markdown only.
             """);
         sb.AppendLine("Today: " + DateTime.Now.ToString("dddd, MMMM d, yyyy"));
@@ -205,6 +207,16 @@ public sealed class RetirementAdvisor
     }
 
     // ---- Workstream cards ----
+
+    /// <summary>Stocks concern sends (concern id → when), for <see cref="AdviceOverlap"/>.</summary>
+    public Func<IReadOnlyDictionary<string, DateTime>>? ConcernSends { get; set; }
+
+    /// <summary>The cards sent so far (key → when), for Stocks Concerns' overlap check.</summary>
+    public IReadOnlyDictionary<string, DateTime> SentCards()
+    {
+        try { return Load<CardState>(CardsPath)?.Sent ?? []; }
+        catch (Exception ex) when (ex is IOException or JsonException) { return new Dictionary<string, DateTime>(); }
+    }
 
     public async Task CheckCardsAsync(PlanResult r)
     {
@@ -217,7 +229,13 @@ public sealed class RetirementAdvisor
             if (state.Month != month) { state.Month = month; state.MonthCount = 0; }
             // Forget keys older than 400 days so yearly ones can come back next year with a new key anyway.
             foreach (var k in state.Sent.Where(kv => kv.Value < DateTime.Now.AddDays(-400)).Select(kv => kv.Key).ToList()) state.Sent.Remove(k);
-            var send = RetirementCards.ToSend(RetirementCards.Due(r, _svc.Profile, today), state.Sent.Keys.ToHashSet(), state.MonthCount);
+            // Stocks Concerns already sent the same advice (tax-loss, allocation, cash bucket) within 30 days: skip it here.
+            List<AdviceSent> concernSends = [];
+            try { if (ConcernSends?.Invoke() is { } cs) concernSends = AdviceOverlap.FromConcerns(cs).ToList(); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }
+            var due = RetirementCards.Due(r, _svc.Profile, today)
+                .Where(c => AdviceOverlap.CoveredBy(AdviceOverlap.KindOfCard(c.Key), AdviceOverlap.ByPlanner, concernSends, DateTime.Now) is null).ToList();
+            var send = RetirementCards.ToSend(due, state.Sent.Keys.ToHashSet(), state.MonthCount);
             if (send.Count == 0) return;
             var sensitive = _svc.SensitiveAmounts();
             foreach (var c in send)

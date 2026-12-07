@@ -112,12 +112,12 @@ public sealed partial class StocksDrilldowns
             "Netting: short and long net separately, then against each other, then up to $3,000 of ordinary income; the rest carries forward. Realized gains so far: " +
             (rs == 0 && rl == 0 ? "none entered (enter them above for an exact offset plan)." : $"short {MS(rs)}, long {MS(rl)}.")));
         b.Add(Table($"Year-end checklist · {r.DaysLeft} days to Dec 31", ["Item", "What", "Deadline"], r.Checklist.Select(i => Row([i.Title, i.Detail, i.Deadline], i.Kind == "april" ? "muted" : null))));
-        b.Add(Text(null, "Rates: " + r.RatesNote + ". " + string.Join(" ", r.Notes) + " Replacement ideas come from a small documented map and are not tax advice; whether two funds are \"substantially identical\" is debated — confirm with your CPA.", "muted"));
+        b.Add(Text(null, "Rates: " + r.RatesNote + ". " + string.Join(" ", r.Notes) + " Replacement ideas come from a small documented map; whether two funds are \"substantially identical\" is debated, so funds on a different index are used.", "muted"));
         var acts = Actions(doc);
         acts.Add(Post(WasSent($"harvest-{DateTime.Today.Year}-{r.Recommended}", TimeSpan.FromDays(7)) ? "In Workstream" : "Send to Workstream", "/api/stocks/taxharvest/send", primary: true));
         acts.Add(Ask("Ask", $"About my year-end tax moves ({r.DaysLeft} days left): you recommend \"{r.Headline}\". {r.Why} Walk me through exactly what to sell, what to buy instead, the wash-sale traps and what else I should do before Dec 31."));
         if (r.NeedsTagging) acts.Add(new JsonObject { ["label"] = "Tag accounts in Retirement", ["kind"] = "retirement" });
-        doc["disclaimer"] = "Planning analysis, not tax advice: confirm lots, wash sales and replacements with your CPA. SideCar never trades.";
+        doc["disclaimer"] = "Estimates at the rates shown; check lots and wash-sale flags before you trade. SideCar never trades.";
         return Ok(doc);
     }
 
@@ -130,7 +130,7 @@ public sealed partial class StocksDrilldowns
         foreach (var c in r.Candidates.Take(10))
             why.AppendLine($"- {c.Symbol} ({c.Account}): {M(c.Loss)} {c.Term}-term loss → {c.Replacement}; buy back after {c.BuyBackOn:MMM d}" + (c.WashFlags.Count > 0 ? " ⚠ wash-sale check" : ""));
         if (r.Gains.Count > 0) why.AppendLine().AppendLine($"0% gain room {M(r.GainRoom ?? 0)}: " + string.Join(", ", r.Gains.Select(g => $"{g.Symbol} {M(g.Realize)}")));
-        why.AppendLine().AppendLine($"{r.DaysLeft} days left. Not tax advice; confirm with your CPA.");
+        why.AppendLine().AppendLine($"{r.DaysLeft} days left. Check lots and wash-sale flags before you trade.");
         return await SendDecisionAsync($"harvest-{DateTime.Today.Year}-{r.Recommended}", $"Year-end tax: {r.Plans.First(p => p.Id == r.Recommended).Label}", options, r.Recommended,
             why.ToString(), r.DaysLeft <= 14 ? "high" : "medium", HarvestAttribution, TimeSpan.FromDays(7));
     }

@@ -314,7 +314,6 @@ public sealed partial class StocksPage
                 row.Children.Add(head);
                 if (Str(ch, "why") is { Length: > 0 } why) row.Children.Add(Body(why, 13));
                 if (Str(ch, "tradeoff") is { Length: > 0 } to) row.Children.Add(Muted("Trade-off: " + to, 12));
-                if (Str(ch, "ask") is { Length: > 0 } ask) row.Children.Add(Muted("Ask your CPA / advisor: " + ask, 12));
                 if (Str(ch, "changeMyMind") is { Length: > 0 } cm) row.Children.Add(Muted("What would change my mind: " + cm, 12));
                 if ((c["changeDrills"] as JsonArray)?.ElementAtOrDefault(n - 1) is JsonArray links && links.Count > 0)
                 {
@@ -335,12 +334,17 @@ public sealed partial class StocksPage
         }
         else sp.Children.Add(Muted("Nothing needs attention right now.", 13));
         var yieldNote = $"cash yield used ~{Dbl(c, "cashYield").ToString("0.0", Us)}%{(Flag(c, "cashYieldMeasured") ? " (T-bills now)" : " (assumed)")}";
-        sp.Children.Add(Muted($"Recommendations, not personal tax or investment advice; check tax moves with your CPA · {yieldNote} · SideCar never trades: Workstream only records your decision.", 12));
+        sp.Children.Add(Muted($"Recommendations from rules and SideCar's analysis; you decide · {yieldNote} · SideCar never trades: Workstream only records your decision.", 12));
 
         var counts = new[] { "high", "medium", "low", "info" }.Select(s => (s, k: items.Count(i => Str(i, "severity") == s))).Where(x => x.k > 0).Select(x => $"{x.k} {x.s}");
         var subtitle = (items.Count == 0 ? "All clear" : string.Join(" · ", counts)) +
-                       $" · stocks {P1(D(c, "stockPct"))} vs ~{Dbl(c, "targetStockPct"):0}% target{(Flag(c, "targetFromPlan") ? " (your plan)" : " (default: set yours in Retirement)")}" +
                        (Int(c, "dismissed") > 0 ? $" · {Int(c, "dismissed")} dismissed" : "");
+        // The same allocation lines as Retirement: the household mix (as the plan counts it) and the plan's three-way target.
+        var fromPlan = Flag(c, "mixFromPlan");
+        var stocksOnly = c["stocksOnly"] as JsonObject;
+        sp.Children.Insert(0, Muted($"Now: stocks {Dbl(c, "stockPct"):0}% · bonds {Dbl(c, "bondPct"):0}% · cash {Dbl(c, "cashPct"):0}%" + (fromPlan ? " (household)" : " (in Stocks)") +
+            " · " + (Str(c, "targetLine") ?? $"Target: stocks ~{Dbl(c, "targetStockPct"):0}%") +
+            (fromPlan && stocksOnly is not null ? $" · in Stocks alone: stocks {Dbl(stocksOnly, "stocks"):0}% · bonds {Dbl(stocksOnly, "bonds"):0}% · cash {Dbl(stocksOnly, "cash"):0}%" : Flag(c, "targetFromPlan") ? "" : " · set yours in Retirement"), 12));
         var card = Panel("Concerns & recommended actions", sp, subtitle);
         card.BorderBrush = Res("AccentText");
         card.BorderThickness = new Thickness(2);
@@ -391,7 +395,7 @@ public sealed partial class StocksPage
             actions.Children.Add(b);
         }
         if (When(c, "sentAt") is { } sent)
-            actions.Children.Add(Btn("In Workstream · " + (sent.Date == DateTime.Today ? sent.ToString("h:mm tt", Us) : sent.ToString("MMM d", Us)), () => Desk.Open("Workstream"), ""));
+            actions.Children.Add(Btn((Str(c, "sentBy") is { Length: > 0 } by ? $"Already in Workstream from the {by} · " : "In Workstream · ") + (sent.Date == DateTime.Today ? sent.ToString("h:mm tt", Us) : sent.ToString("MMM d", Us)), () => Desk.Open("Workstream"), ""));
         else
         {
             var send = Btn(_concernBusy.Contains(id) ? "Sending…" : "Send to Workstream", () => SendConcernAsync(id), "", accent: true);
@@ -474,7 +478,7 @@ public sealed partial class StocksPage
         if (When(s, "asOf") is { } at) meta.Add("Written " + (at.Date == DateTime.Today ? at.ToString("h:mm tt", Us) : at.ToString("ddd MMM d, h:mm tt", Us)));
         if (Str(s, "nextSlot") is { } next) meta.Add("next update " + next);
         if (Int(s, "dailyTurns") > 0) meta.Add($"{Int(s, "turnsToday")} of {Int(s, "dailyTurns")} refreshes used today");
-        meta.Add("by SideCar from market data and news; not advice");
+        meta.Add("by SideCar from market data and news");
         sp.Children.Add(Muted(string.Join(" · ", meta), 12));
 
         var refresh = Btn("Refresh insights", RefreshInsightsAsync, "\uE72C");

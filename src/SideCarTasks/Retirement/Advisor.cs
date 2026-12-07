@@ -25,9 +25,9 @@ public static class Advisor
         var marginal = thisRow.Fed is { } tf ? Math.Clamp(Tax.MarginalRateOn(thisRow.TaxIn, tf, h.Co[0]), 0, 0.6) : thisRow.Bracket + (h.Co[0]?.Rate ?? 0);
 
         res.Bucket = BucketPlanFor(p, accounts, today, h, rows, paths, seed);
-        res.Allocation = AllocationFor(p, accounts, h);
+        res.Allocation = AllocationFor(p, accounts, h, res.Bucket, today);
         res.Location = LocationFor(accounts, h, marginal);
-        res.TaxLoss = TaxLossFor(accounts, thisRow, h);
+        res.TaxLoss = TaxLossFor(accounts, today, TaxRates.FromMarginal(marginal, thisRow.Bracket, h.Co[0]?.Rate ?? 0));
         res.GainHarvest = rows.Where(r => r.Year >= today.Year && r.Year < today.Year + 15 && r.Alive.Any(a => a) && r.Fed is not null).Select(r =>
         {
             var room = GainHarvestRoom(r.TaxIn, r.Fed!, h.Co[r.Year - h.StartYear]);
@@ -63,9 +63,12 @@ public static class Advisor
 
     private static BucketPlan BucketPlanFor(RetirementProfile p, IReadOnlyList<AccountBalance> accounts, DateOnly today, Household h, List<YearRow> rows, int paths, ulong seed)
     {
-        var b = new BucketPlan { Years = p.Strategy.BucketYears, CashNow = Math.Round(h.Cash) };
+        // What the bucket holds: cash (cash accounts, outside cash, taxable accounts' cash) plus the T-bill funds and CDs /
+        // bonds maturing within 5 years in taxable accounts (AllocationTargets.Counts, the rule Stocks Concerns use).
+        var held = h.Cash + ShortTermInTaxable(accounts, today);
+        var b = new BucketPlan { Years = p.Strategy.BucketYears, CashNow = Math.Round(held) };
         var retireYear = Math.Max(today.Year, h.LastRetireYear);
-        var cashLeft = h.Cash;
+        var cashLeft = held;
         foreach (var r in rows.Where(r => r.Year >= retireYear).Take(Math.Max(3, (int)Math.Ceiling(p.Strategy.BucketYears) + 3)))
         {
             var need = (r.Essential + r.Healthcare + r.Debt) / r.Index;
@@ -81,7 +84,9 @@ public static class Advisor
         }
         var firstGap = b.Ladder.FirstOrDefault()?.Gap ?? 0;
         b.Target = Math.Round(p.Strategy.BucketYears * firstGap);
-        b.CoveredYears = firstGap > 0 ? Math.Round(h.Cash / firstGap, 1) : 0;
+        b.CoveredYears = firstGap > 0 ? Math.Round(held / firstGap, 1) : 0;
+        b.Active = h.LastRetireYear - today.Year <= AllocationTargets.BucketLeadYears;
+        b.StartYear = Math.Max(today.Year, h.LastRetireYear - AllocationTargets.BucketLeadYears);
         foreach (var a in accounts)
             foreach (var l in a.Holdings.Where(l => HoldingKinds.Normalize(l.Kind) == HoldingKinds.Fixed))
                 b.Maturities.Add(new CdOut { Name = l.Name ?? l.Symbol, Value = Math.Round(l.Value) });
@@ -95,14 +100,40 @@ public static class Advisor
         static DateOnly? a0(IReadOnlyList<AccountBalance> acc) => acc.Select(a => a.EarliestMaturity).Where(d => d is not null).Min();
     }
 
+    /// <summary>Short-term holdings the bucket counts beyond what the household already holds as cash: T-bill funds and
+    /// CDs / bonds maturing within 5 years in taxable accounts (their cash-class holdings are already in <c>h.Cash</c>,
+    /// and a cash-type account is cash in full).</summary>
+    public static double ShortTermInTaxable(IReadOnlyList<AccountBalance> accounts, DateOnly today) =>
+        accounts.Where(a => a.TaxType == TaxTypes.Taxable)
+            .SelectMany(a => a.Holdings)
+            .Where(l => l.AssetClass != "cash" && AllocationTargets.Counts(l.Kind, l.Symbol, l.Name, l.Maturity, TaxTypes.Taxable, today))
+            .Sum(l => Math.Max(0, l.Value));
+
     // ---- Allocation / glide path / location ----
 
-    private static AllocationOut AllocationFor(RetirementProfile p, IReadOnlyList<AccountBalance> accounts, Household h)
+    /// <summary>
+    /// The current mix and the three-way target, on the household's investable money (taxable, IRAs, Roth, HSA, cash;
+    /// outside accounts included). Cash is counted as the bucket counts it: T-bill funds and short CDs in taxable
+    /// accounts move from their asset class into cash. Stocks Concerns read these numbers as they are.
+    /// </summary>
+    public static AllocationOut AllocationFor(RetirementProfile p, IReadOnlyList<AccountBalance> accounts, Household h, BucketPlan bucket, DateOnly today)
     {
         var a = new AllocationOut();
         double us = 0, intl = 0, bonds = 0, cash = 0;
         void Add(double v, double[] w) { us += v * w[0]; intl += v * w[1]; bonds += v * w[2]; cash += v * w[3]; }
         Add(h.Taxable, h.WTaxable); Add(h.PreTax[0] + h.PreTax[1], h.WPreTax); Add(h.Roth[0] + h.Roth[1], h.WRoth); Add(h.Hsa, h.WHsa); cash += h.Cash;
+        // Short-term holdings in taxable accounts are the bucket's: take them out of the class they were mixed into.
+        foreach (var l in accounts.Where(x => x.TaxType == TaxTypes.Taxable).SelectMany(x => x.Holdings)
+                     .Where(l => l.AssetClass != "cash" && AllocationTargets.Counts(l.Kind, l.Symbol, l.Name, l.Maturity, TaxTypes.Taxable, today)))
+        {
+            var v = Math.Max(0, l.Value);
+            switch (l.AssetClass)
+            {
+                case "intl": var di = Math.Min(v, intl); intl -= di; cash += di; break;
+                case "bonds": var db = Math.Min(v, bonds); bonds -= db; cash += db; break;
+                default: var du = Math.Min(v, us); us -= du; cash += du; break;
+            }
+        }
         var t = us + intl + bonds + cash;
         if (t > 0) { a.Us = Math.Round(us / t * 100, 1); a.Intl = Math.Round(intl / t * 100, 1); a.Bonds = Math.Round(bonds / t * 100, 1); a.Cash = Math.Round(cash / t * 100, 1); }
         TypeMix Mix(string type, double[] w) => new() { Type = type, Us = Math.Round(w[0] * 100, 1), Intl = Math.Round(w[1] * 100, 1), Bonds = Math.Round(w[2] * 100, 1), Cash = Math.Round(w[3] * 100, 1) };
@@ -124,11 +155,22 @@ public static class Advisor
             else s = Math.Clamp(110 - age, 30, 80);
             a.Glide.Add(new GlidePoint { Age = age, StockPct = Math.Round(s, 1) });
         }
-        var stocksNow = a.Us + a.Intl;
-        var target = a.Glide.FirstOrDefault()?.StockPct ?? stocksNow;
-        a.Note = Math.Abs(stocksNow - target) >= 10
-            ? $"Stocks are {stocksNow:0}% of your investments vs about {target:0}% on the glide path; consider rebalancing over time (inside IRAs first to avoid capital-gains tax)."
-            : $"Stocks are {stocksNow:0}% of your investments, close to the glide path ({target:0}%).";
+        var stocksNow = Math.Round(a.Us + a.Intl, 1);
+        a.Stocks = stocksNow;
+        var glide = a.Glide.FirstOrDefault()?.StockPct ?? stocksNow;
+        var bucketPct = t > 0 && bucket.Years > 0 ? bucket.Target / t * 100 : 0;
+        var useBucket = bucket.Active && bucket.Years > 0 && bucket.Target > 0;
+        var target = AllocationTargets.TargetFor(glide, bucketPct, useBucket);
+        a.TargetStocks = target.Stocks; a.TargetBonds = target.Bonds; a.TargetCash = target.Cash;
+        a.CashBasis = useBucket ? "bucket" : "reserve";
+        a.ReservedShare = Math.Round(AllocationTargets.ReservedShare(bucket.Target, bucket.CashNow, useBucket), 3);
+        a.TargetLine = "Target: " + AllocationTargets.Line(target) +
+                       (useBucket ? $" (cash = your {bucket.Years:0.#}-year bucket)" : bucket.Years > 0 && bucket.StartYear > today.Year ? $" (5% cash reserve until the bucket starts in {bucket.StartYear})" : " (5% cash reserve)");
+        a.CurrentLine = "Now: " + AllocationTargets.Line(new AllocationMix(stocksNow, a.Bonds, a.Cash));
+        var target0 = target.Stocks;
+        a.Note = Math.Abs(stocksNow - target0) >= 10
+            ? $"Stocks are {stocksNow:0}% of your investments vs about {target0:0}% on the glide path; rebalance over time (inside IRAs first to avoid capital-gains tax)."
+            : $"Stocks are {stocksNow:0}% of your investments, close to the glide path ({target0:0}%).";
         return a;
     }
 
@@ -162,32 +204,29 @@ public static class Advisor
 
     // ---- Tax-loss harvesting ----
 
-    private static List<TlhOut> TaxLossFor(IReadOnlyList<AccountBalance> accounts, YearRow year, Household h)
-    {
-        var list = new List<TlhOut>();
-        var taxAdvantaged = accounts.Where(a => a.TaxType is not TaxTypes.Taxable).SelectMany(a => a.Holdings.Select(x => x.Symbol)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var ordRate = year.Bracket + (h.Co[0]?.Rate ?? 0);
-        var gainRate = (year.TaxableIncome > h.Fed[0].Ltcg(h.Married)[0] ? 0.15 : 0) + (h.Co[0]?.Rate ?? 0);
-        var budget3k = 3000.0;
-        foreach (var a in accounts.Where(a => a.TaxType == TaxTypes.Taxable))
-            foreach (var x in a.Holdings)
+    /// <summary>The plan's accounts as tax-harvest positions (every account: tax-advantaged buys matter for wash sales).</summary>
+    public static List<HarvestPosition> HarvestPositions(IReadOnlyList<AccountBalance> accounts) =>
+        accounts.SelectMany(a => a.Holdings.Select(x =>
+        {
+            var shares = x.Shares is > 0 ? (decimal)x.Shares.Value : 1m;
+            return new HarvestPosition
             {
-                if (x.Cost is not { } cost || cost <= 0 || x.Value >= cost * 0.95 || cost - x.Value < 500) continue;
-                var loss = cost - x.Value;
-                // Losses offset gains first; up to $3,000 a year offsets ordinary income, the rest carries forward.
-                var ordinaryPart = Math.Min(loss, budget3k);
-                budget3k -= ordinaryPart;
-                var value = ordinaryPart * ordRate + (loss - ordinaryPart) * Math.Max(gainRate, 0.15);
-                var wash = taxAdvantaged.Contains(x.Symbol);
-                list.Add(new TlhOut
-                {
-                    Symbol = x.Symbol, Account = a.Name, Loss = Math.Round(loss), Value = Math.Round(x.Value), TaxValue = Math.Round(value), WashSaleRisk = wash,
-                    Note = (wash ? $"You also hold {x.Symbol} in a tax-advantaged account: buying it there within 30 days (or reinvested dividends) would be a wash sale. " : "") +
-                           "Sell, then buy a similar but not substantially identical fund (or wait 31 days). Losses beyond gains offset $3,000 of income a year and carry forward.",
-                });
-            }
-        return list.OrderByDescending(t => t.Loss).Take(15).ToList();
-    }
+                Symbol = x.Symbol, Name = x.Name, AccountId = a.Id, Account = a.Name, TaxType = a.TaxType, Kind = HoldingKinds.Normalize(x.Kind),
+                Class = SectorMap.ConcentrationOf(x.Symbol, HoldingKinds.Normalize(x.Kind)), Sector = SectorMap.SectorFor(x.Symbol, HoldingKinds.Normalize(x.Kind), null, x.Name),
+                Shares = shares, Price = x.Value > 0 ? (decimal)x.Value / shares : 0, Cost = x.Cost is { } c ? (decimal)c : null,
+                Acquired = x.Acquired, Lots = x.Lots ?? [],
+            };
+        })).ToList();
+
+    /// <summary>Tax-loss candidates from the same rules as the Stocks page's year-end view and its concern
+    /// (<see cref="TaxHarvest.Candidates"/>, worth raising per <see cref="TaxHarvest.WorthRaising"/>), at the plan's rates.</summary>
+    public static List<TlhOut> TaxLossFor(IReadOnlyList<AccountBalance> accounts, DateOnly today, TaxRates rates) =>
+        TaxHarvest.Candidates(HarvestPositions(accounts), today, rates).Where(TaxHarvest.WorthRaising).Take(15).Select(c => new TlhOut
+        {
+            Symbol = c.Symbol, Account = c.Account, Loss = (double)c.Loss, Value = (double)c.Value, TaxValue = (double)c.TaxSaved, WashSaleRisk = c.WashFlags.Count > 0,
+            Note = string.Join(" ", c.WashFlags) + (c.WashFlags.Count > 0 ? " " : "") +
+                   $"Sell, then buy {c.Replacement} ({c.TrackingRisk} tracking risk) or wait 31 days. Losses beyond gains offset $3,000 of income a year and carry forward.",
+        }).ToList();
 
     // ---- Giving: QCDs, bunching, donor-advised fund ----
 
@@ -359,7 +398,7 @@ public static class Advisor
             ? $"Your plan absorbs three years of Colorado nursing-home care ({M(ins.LtcThreeYearCost)} in today's dollars) and still succeeds {ins.LtcSuccess:P0} of the time: self-insuring is reasonable; a hybrid life/LTC policy is optional."
             : $"Three years of Colorado nursing-home care ({M(ins.LtcThreeYearCost)} in today's dollars) drops success to {ins.LtcSuccess:P0}: get quotes for long-term-care coverage (traditional or hybrid) while you're healthy, ideally in your 50s or early 60s.");
         if (ins.LifeNeed > ins.LifeHave + 50_000)
-            ins.Notes.Add($"If one of you died early, the survivor's plan weakens noticeably. Term life coverage of roughly {M(ins.LifeNeed - ins.LifeHave)} more until retirement would close most of that gap (an insurance agent or fee-only planner can size it precisely).");
+            ins.Notes.Add($"If one of you died early, the survivor's plan weakens noticeably. Term life coverage of roughly {M(ins.LifeNeed - ins.LifeHave)} more until retirement would close most of that gap.");
         else if (h.Married) ins.Notes.Add("The survivor scenarios hold up without additional life insurance.");
         ins.Notes.Add("Assumptions: LTC cost from the CareScout/Genworth 2025 Colorado median for a private nursing-home room, growing 3% a year; life-insurance need is a rough estimate, not an underwriting analysis.");
         return ins;
@@ -383,7 +422,7 @@ public static class Advisor
         e.Checklist =
         [
             new() { Item = "Beneficiaries on every IRA, 401(k), HSA and insurance policy", Done = reviewed is { } r && r > today.AddYears(-1), Note = reviewed is { } rv ? $"Last reviewed {rv:MMM yyyy}" : "Review yearly and after any life event; beneficiary forms override the will." },
-            new() { Item = "Will (and pour-over will if you have a trust)", Done = raw.Estate.WillReviewed is { } w && w > today.AddYears(-5), Note = raw.Estate.WillReviewed is { } wr ? $"Last reviewed {wr:MMM yyyy}" : "Review every 3-5 years with an estate attorney." },
+            new() { Item = "Will (and pour-over will if you have a trust)", Done = raw.Estate.WillReviewed is { } w && w > today.AddYears(-5), Note = raw.Estate.WillReviewed is { } wr ? $"Last reviewed {wr:MMM yyyy}" : "Review every 3-5 years and after any life event." },
             new() { Item = "Revocable living trust (avoids probate, privacy)", Done = raw.Estate.HasTrust, Note = "Retitle taxable accounts and real estate into it." },
             new() { Item = "Durable financial power of attorney", Done = raw.Estate.HasPoa, Note = "" },
             new() { Item = "Healthcare directive / medical power of attorney", Done = raw.Estate.HasHealthcareDirective, Note = "" },
@@ -410,7 +449,7 @@ public static class Advisor
             e.Checklist.Add(new() { Item = $"Joint accounts ({string.Join(", ", joint.Take(5))}): transfer-on-death for the second death", Done = raw.Estate.HasTrust, Note = "Joint with right of survivorship passes to the survivor without probate; TOD (or the trust) covers what happens after." });
         e.Notes.Add(e.BelowExemption
             ? $"Below the federal estate-tax exemption ({M(fed.EstateExclusion)} per person in {fed.Year}, made permanent and indexed by the 2025 tax law); Colorado has no estate tax."
-            : "Above the federal estate-tax exemption: talk to an estate attorney about lifetime gifting, trusts and portability.");
+            : "Above the federal estate-tax exemption: lifetime gifting, trusts and portability are the levers to work through.");
         if (preEnd > 0) e.Notes.Add($"Heirs who inherit pre-tax IRAs must empty them within 10 years and pay income tax on them (about {M(e.InheritedIraTax)} at a {h.HeirsRate:P0} rate in today's dollars); Roth money passes tax-free, which is why conversions can make sense even when they don't lower your own taxes.");
         if (e.StepUpGains > 0) e.Notes.Add($"Taxable holdings with gains (about {M(e.StepUpGains)} unrealized) get a step-up in basis at death: hold appreciated shares for heirs and spend or give from other money first.");
         if (h.Married) e.Notes.Add("A surviving spouse can roll an inherited IRA into their own and elect portability of the unused estate exemption by filing an estate-tax return.");
@@ -436,22 +475,22 @@ public static class Advisor
                          (spendCut > 0 ? $"spend about {M(spendCut)} less a year (sustainable at 80% confidence: {M(hl.SustainableSpending80)}); " : "") +
                          (res.Guardrails.GuardrailsSuccess > res.Guardrails.FixedSuccess + 0.03 ? $"adopt spending guardrails (success {res.Guardrails.GuardrailsSuccess:P0}); " : "") +
                          "delay Social Security.",
-                Impact = spendCut, ImpactLabel = spendCut > 0 ? "a year less spending" : "", Consult = hl.Success < 0.7 ? "fiduciary" : null,
+                Impact = spendCut, ImpactLabel = spendCut > 0 ? "a year less spending" : "",
             });
         }
         if (res.Roth.ThisYearAmount > 1000)
             list.Add(new Recommendation
             {
                 Id = "roth-this-year", Priority = 1, Category = "tax", Title = $"Convert about {M(res.Roth.ThisYearAmount)} to Roth by Dec 31",
-                Detail = $"{RothName(res.Roth.Recommended)} this year costs about {M(res.Roth.ThisYearTax)} in federal and state tax now ({res.Roth.ThisYearRate:P0} of the amount, counting Social Security taxation and phase-outs); over the plan the strategy leaves heirs about {M(res.Roth.Strategies.FirstOrDefault(s => s.Id == res.Roth.Recommended)?.LegacyDelta ?? 0)} more after tax than not converting. Pay the tax from taxable money, not the IRA. Conversions can't be undone, so confirm the amount with your CPA after year-end income is known.",
-                Impact = res.Roth.ThisYearAmount, ImpactLabel = "convert", Consult = "CPA", Deadline = yearEnd,
+                Detail = $"{RothName(res.Roth.Recommended)} this year costs about {M(res.Roth.ThisYearTax)} in federal and state tax now ({res.Roth.ThisYearRate:P0} of the amount, counting Social Security taxation and phase-outs); over the plan the strategy leaves heirs about {M(res.Roth.Strategies.FirstOrDefault(s => s.Id == res.Roth.Recommended)?.LegacyDelta ?? 0)} more after tax than not converting. Pay the tax from taxable money, not the IRA. Conversions can't be undone, so set the final amount once year-end income is known.",
+                Impact = res.Roth.ThisYearAmount, ImpactLabel = "convert", Deadline = yearEnd,
             });
         else if (res.Roth.Recommended != "none" && res.Roth.Plan.Count > 0)
             list.Add(new Recommendation
             {
                 Id = "roth-window", Priority = 2, Category = "tax", Title = $"Plan Roth conversions {res.Roth.Window}",
                 Detail = $"{RothName(res.Roth.Recommended)} (starting {res.Roth.Plan[0].Year}, about {M(res.Roth.Plan[0].Amount)} that year for about {M(res.Roth.Plan[0].Tax)} of tax, {res.Roth.Plan[0].Rate:P0}).",
-                Impact = res.Roth.Strategies.FirstOrDefault(s => s.Id == res.Roth.Recommended)?.LegacyDelta ?? 0, ImpactLabel = "more for heirs after tax", Consult = "CPA",
+                Impact = res.Roth.Strategies.FirstOrDefault(s => s.Id == res.Roth.Recommended)?.LegacyDelta ?? 0, ImpactLabel = "more for heirs after tax",
             });
         var ss = res.SocialSecurity;
         if (ss.BestGain > 10_000 && (Math.Abs(ss.BestPrimary - ss.CurrentPrimary) >= 1 || (h.Married && Math.Abs(ss.BestSpouse - ss.CurrentSpouse) >= 1)))
@@ -480,7 +519,7 @@ public static class Advisor
                 {
                     Id = "biz-plan", Priority = 1, Category = "tax", Title = $"Shelter business income: {bp.Name}",
                     Detail = $"Up to {M(bp.MaxContribution)} a year, saving about {M(bp.TaxSaved)} in federal and Colorado tax at your marginal rate. " + bp.Notes,
-                    Impact = bp.TaxSaved, ImpactLabel = "tax saved a year", Consult = "CPA", Deadline = yearEnd,
+                    Impact = bp.TaxSaved, ImpactLabel = "tax saved a year", Deadline = yearEnd,
                 });
         if (res.Hsa.Eligible && res.Hsa.Contributing < res.Hsa.Limit)
             list.Add(new Recommendation
@@ -509,7 +548,7 @@ public static class Advisor
             list.Add(new Recommendation
             {
                 Id = "qcd", Priority = 2, Category = "tax", Title = "Give through QCDs from your IRA",
-                Detail = res.Giving.Note, Impact = res.Giving.QcdTaxSaved, ImpactLabel = "tax saved a year", Consult = "CPA",
+                Detail = res.Giving.Note, Impact = res.Giving.QcdTaxSaved, ImpactLabel = "tax saved a year",
             });
         else if (res.Giving.BunchYears > 0 && res.Giving.BunchingTaxSaved > 300)
             list.Add(new Recommendation
@@ -531,19 +570,19 @@ public static class Advisor
                 Impact = res.Bucket.Target - res.Bucket.CashNow, ImpactLabel = "to move into cash / CDs",
             });
         if (!res.Insurance.SelfInsureLtc)
-            list.Add(new Recommendation { Id = "ltc", Priority = 3, Category = "insurance", Title = "Get long-term-care quotes", Detail = res.Insurance.Notes[0], Consult = "insurance agent" });
+            list.Add(new Recommendation { Id = "ltc", Priority = 3, Category = "insurance", Title = "Get long-term-care quotes", Detail = res.Insurance.Notes[0] });
         if (res.Insurance.LifeNeed > res.Insurance.LifeHave + 50_000)
-            list.Add(new Recommendation { Id = "life", Priority = 2, Category = "insurance", Title = "Review life insurance for the survivor", Detail = res.Insurance.Notes[1], Impact = res.Insurance.LifeNeed - res.Insurance.LifeHave, ImpactLabel = "more coverage", Consult = "insurance agent" });
+            list.Add(new Recommendation { Id = "life", Priority = 2, Category = "insurance", Title = "Review life insurance for the survivor", Detail = res.Insurance.Notes[1], Impact = res.Insurance.LifeNeed - res.Insurance.LifeHave, ImpactLabel = "more coverage" });
         foreach (var m in res.Medicare)
             if (DateOnly.Parse(m.IepStart, CultureInfo.InvariantCulture) is var s && s <= today.AddMonths(15) && DateOnly.Parse(m.IepEnd, CultureInfo.InvariantCulture) >= today)
                 list.Add(new Recommendation { Id = "medicare-" + m.Person, Priority = 1, Category = "healthcare", Title = $"{m.Person}: Medicare enrollment window opens {s:MMM d, yyyy}", Detail = m.Note, Deadline = m.IepEnd });
         if (!res.Estate.Checklist[0].Done)
-            list.Add(new Recommendation { Id = "beneficiaries", Priority = 2, Category = "estate", Title = "Review beneficiary designations", Detail = "Check primary and contingent beneficiaries on every IRA, 401(k), HSA, annuity and life policy; they override your will. Mark it reviewed in the profile.", Consult = "attorney" });
+            list.Add(new Recommendation { Id = "beneficiaries", Priority = 2, Category = "estate", Title = "Review beneficiary designations", Detail = "Check primary and contingent beneficiaries on every IRA, 401(k), HSA, annuity and life policy; they override your will. Mark it reviewed in the profile." });
         if (res.Estate.Checklist.Skip(1).Any(c => !c.Done))
-            list.Add(new Recommendation { Id = "estate-docs", Priority = 3, Category = "estate", Title = "Complete your estate documents", Detail = "Missing or stale: " + string.Join(", ", res.Estate.Checklist.Skip(1).Where(c => !c.Done).Select(c => c.Item.Split(" (")[0].ToLowerInvariant())) + ".", Consult = "attorney" });
+            list.Add(new Recommendation { Id = "estate-docs", Priority = 3, Category = "estate", Title = "Complete your estate documents", Detail = "Missing or stale: " + string.Join(", ", res.Estate.Checklist.Skip(1).Where(c => !c.Done).Select(c => c.Item.Split(" (")[0].ToLowerInvariant())) + "." });
         var pre65Gap = rows.Where(r => r.Ages.Any(a => a < 65) && r.Wages + r.Business == 0 && r.Healthcare > 0).Take(1).ToList();
         if (pre65Gap.Count > 0)
-            list.Add(new Recommendation { Id = "aca", Priority = 3, Category = "healthcare", Title = "Plan pre-Medicare health coverage", Detail = $"From {pre65Gap[0].Year} you'll need individual coverage until 65 (Connect for Health Colorado). ACA premium credits depend on income, which competes with Roth conversions in those years: model both with your CPA." });
+            list.Add(new Recommendation { Id = "aca", Priority = 3, Category = "healthcare", Title = "Plan pre-Medicare health coverage", Detail = $"From {pre65Gap[0].Year} you'll need individual coverage until 65 (Connect for Health Colorado). ACA premium credits depend on income, which competes with Roth conversions in those years: model both before choosing." });
         return list.OrderBy(r => r.Priority).ThenByDescending(r => r.Impact).ToList();
     }
 
@@ -557,17 +596,17 @@ public static class Advisor
     private static List<ActionItem> ActionsFor(PlanResult res, RetirementProfile p, RetirementProfile raw, DateOnly today, Household h)
     {
         var list = new List<ActionItem>();
-        void Add(DateOnly d, string title, string detail, string cat, string? consult = null)
+        void Add(DateOnly d, string title, string detail, string cat)
         {
             if (d < today || d > today.AddMonths(12)) return;
-            list.Add(new ActionItem { Date = d.ToString("yyyy-MM-dd"), Title = title, Detail = detail, Category = cat, Consult = consult });
+            list.Add(new ActionItem { Date = d.ToString("yyyy-MM-dd"), Title = title, Detail = detail, Category = cat });
         }
         var dec31 = new DateOnly(today.Year, 12, 31);
         if (dec31 < today.AddDays(1)) dec31 = new DateOnly(today.Year + 1, 12, 31);
         var nextDec = new DateOnly(today.Year + 1, 12, 31);
-        if (res.Roth.ThisYearAmount > 0) Add(dec31, $"Roth conversion (~{M(res.Roth.ThisYearAmount)})", "Complete before Dec 31; confirm with your CPA once year-end income is known.", "tax", "CPA");
+        if (res.Roth.ThisYearAmount > 0) Add(dec31, $"Roth conversion (~{M(res.Roth.ThisYearAmount)})", "Complete before Dec 31; set the final amount once year-end income is known.", "tax");
         if (res.TaxLoss.Count > 0) Add(dec31.AddDays(-10), "Harvest tax losses", $"Candidates: {string.Join(", ", res.TaxLoss.Take(5).Select(t => t.Symbol))}. Settle by Dec 31; avoid buying the same fund for 30 days.", "tax");
-        foreach (var bp in res.BusinessPlans.Where(b => b.Id == "solo401k").Take(1)) Add(dec31.AddDays(-15), "Open / fund a Solo 401(k) for this year", "Employee deferrals must be elected by Dec 31; the employer part can wait until you file.", "tax", "CPA");
+        foreach (var bp in res.BusinessPlans.Where(b => b.Id == "solo401k").Take(1)) Add(dec31.AddDays(-15), "Open / fund a Solo 401(k) for this year", "Employee deferrals must be elected by Dec 31; the employer part can wait until you file.", "tax");
         var rmdThisYear = res.Rmds.FirstOrDefault(r => r.Year == today.Year);
         if (rmdThisYear is not null) Add(dec31.AddDays(-14), $"Take this year's RMD (~{M(rmdThisYear.Amount + rmdThisYear.Qcd)})", "Missing it costs a 25% excise tax (10% if fixed quickly). QCDs count toward it.", "tax");
         if (res.Giving.QcdFromYear is { } qy && qy <= today.Year) Add(dec31.AddDays(-20), "Send this year's charitable gifts as QCDs", "Directly from the IRA to the charity; get the charity's acknowledgment.", "tax");
@@ -591,11 +630,11 @@ public static class Advisor
             var claim = bd.AddMonths((int)Math.Round(person.SsClaimAge * 12));
             Add(claim.AddMonths(-4), $"{(string.IsNullOrWhiteSpace(person.Name) ? "You" : person.Name)}: apply for Social Security", $"Benefits are planned from age {person.SsClaimAge:0.#}; apply up to 4 months ahead at ssa.gov.", "income");
             var retire = bd.AddMonths((int)Math.Round(person.RetireAge * 12));
-            Add(retire.AddMonths(-6), $"{(string.IsNullOrWhiteSpace(person.Name) ? "You" : person.Name)}: retirement in 6 months", "Line up health coverage, the cash bucket, and the first year's withdrawals; review the plan.", "planning", "fiduciary");
+            Add(retire.AddMonths(-6), $"{(string.IsNullOrWhiteSpace(person.Name) ? "You" : person.Name)}: retirement in 6 months", "Line up health coverage, the cash bucket, and the first year's withdrawals; review the plan.", "planning");
         }
         var bReview = raw.Estate.BeneficiariesReviewed is { } br ? br.AddYears(1) : today.AddMonths(1);
-        Add(bReview < today ? today.AddDays(14) : bReview, "Annual beneficiary review", "Every IRA, 401(k), HSA, annuity and life policy: primary and contingent.", "estate", "attorney");
-        Add(new DateOnly(today.Year + (today.Month >= 11 ? 1 : 0), 11, 1), "Year-end tax planning check", "Estimate this year's income; set the Roth conversion, gains/loss harvesting, giving and contributions before December.", "tax", "CPA");
+        Add(bReview < today ? today.AddDays(14) : bReview, "Annual beneficiary review", "Every IRA, 401(k), HSA, annuity and life policy: primary and contingent.", "estate");
+        Add(new DateOnly(today.Year + (today.Month >= 11 ? 1 : 0), 11, 1), "Year-end tax planning check", "Estimate this year's income; set the Roth conversion, gains/loss harvesting, giving and contributions before December.", "tax");
         Add(new DateOnly(today.Year + (today.Month > 10 || (today.Month == 10 && today.Day > 15) ? 1 : 0), 10, 15), "Medicare open enrollment (Oct 15 - Dec 7)", "Compare Part D and Advantage/Medigap plans if either of you is on Medicare.", "healthcare");
         Add(today.AddMonths(1).AddDays(1 - today.AddMonths(1).Day), "Rebalance check", res.Allocation.Note, "investing");
         return list.OrderBy(a => a.Date, StringComparer.Ordinal).ToList();

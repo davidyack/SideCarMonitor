@@ -687,7 +687,6 @@ public sealed partial class RetirementView
         var head = new WrapPanel { Gap = 8 };
         head.Children.Add(new TextBlock { Text = rec.Title, FontSize = 16, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
         if (rec.Category is { Length: > 0 } cat) head.Children.Add(Badge(char.ToUpperInvariant(cat[0]) + cat[1..]));
-        if (rec.Consult is { Length: > 0 } who) head.Children.Add(Badge("Consult a " + who, Fluent.OnAccent, Fluent.Accent));
         if (rec.Deadline is { Length: > 0 } dl) head.Children.Add(Badge("⏰ " + (DateTime.TryParse(dl, Us, DateTimeStyles.None, out var dd) ? "By " + dd.ToString("MMM d, yyyy", Us) : dl), Fluent.Hex(0xFF1F1500), RetCharts.Warning));
         sp.Children.Add(head);
         sp.Children.Add(new TextBlock { Text = rec.Detail, FontSize = 14, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, MaxLines = compact ? 3 : 0, TextTrimming = TextTrimming.WordEllipsis });
@@ -946,6 +945,8 @@ public sealed partial class RetirementView
             allocContent.Children.Add(g);
         }
         if (a.Note.Length > 0) allocContent.Children.Add(Muted(a.Note, 13));
+        // The same lines as Stocks > Insights > Concerns (one shared three-way target, cash = the bucket).
+        if (a.TargetLine.Length > 0) allocContent.Children.Add(new TextBlock { Text = a.CurrentLine + " (household) · " + a.TargetLine, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
 
         // Glide path vs projected.
         if (a.Glide.Count > 1)
@@ -1103,7 +1104,7 @@ public sealed partial class RetirementView
             est.Children.Add(Actions(SQuiet("Update in the profile (Estate)", () => { _open.Add("Estate"); Go("profile"); }, "")));
         }
         est.Children.Add(Bullets(e.Notes));
-        _body.Children.Add(Sec("Estate", "Confirm documents and titling with an estate attorney.", est));
+        _body.Children.Add(Sec("Estate", "Documents, beneficiaries and titling.", est));
     }
 
     private Border StressCard(StressOut s)
@@ -1166,7 +1167,6 @@ public sealed partial class RetirementView
                     if (a.Detail.Length > 0) text.Children.Add(Muted(a.Detail, 12));
                     var tags = new WrapPanel { Gap = 6 };
                     if (a.Category.Length > 0) tags.Children.Add(Badge(a.Category));
-                    if (a.Consult is { Length: > 0 } c) tags.Children.Add(Badge(c, Fluent.OnAccent, Fluent.Accent));
                     if (tags.Children.Count > 0) text.Children.Add(tags);
                     Grid.SetColumn(text, 1);
                     item.Children.Add(text);

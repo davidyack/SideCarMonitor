@@ -53,6 +53,7 @@ public sealed partial class MainWindow
         _stocksInsights = new StocksInsights(stocks, _settings.Stocks)
         {
             Agent = () => _agent, Monitor = () => _positionMonitor, Retirement = () => _retirement, WorkStream = () => _workStream,
+            RetirementCardsSent = () => _retirementAdvisor?.SentCards() ?? new Dictionary<string, DateTime>(),
         };
         _stocksInsights.Changed += () => DispatcherQueue.TryEnqueue(() =>
         {

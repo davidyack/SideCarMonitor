@@ -202,14 +202,14 @@ public static class RetirementWorkbook
         s.Blocks.Add(new XlBlock
         {
             Title = "Top recommendations",
-            Columns = [Int("Priority"), Text("Category"), Text("Recommendation"), Text("Detail"), Money("Impact"), Text("Impact is"), Text("Consult"), Text("Deadline")],
-            Rows = r.Recommendations.OrderBy(x => x.Priority).Take(12).Select(x => new object?[] { x.Priority, x.Category, x.Title, x.Detail, Math.Round(x.Impact), x.ImpactLabel, x.Consult, x.Deadline }).ToList(),
+            Columns = [Int("Priority"), Text("Category"), Text("Recommendation"), Text("Detail"), Money("Impact"), Text("Impact is"), Text("Deadline")],
+            Rows = r.Recommendations.OrderBy(x => x.Priority).Take(12).Select(x => new object?[] { x.Priority, x.Category, x.Title, x.Detail, Math.Round(x.Impact), x.ImpactLabel, x.Deadline }).ToList(),
         });
         s.Blocks.Add(new XlBlock
         {
             Title = "Next 12 months",
-            Columns = [Text("Date"), Text("Action"), Text("Detail"), Text("Category"), Text("Consult")],
-            Rows = r.Actions.Select(a => new object?[] { a.Date, a.Title, a.Detail, a.Category, a.Consult }).ToList(),
+            Columns = [Text("Date"), Text("Action"), Text("Detail"), Text("Category")],
+            Rows = r.Actions.Select(a => new object?[] { a.Date, a.Title, a.Detail, a.Category }).ToList(),
         });
         return s;
     }

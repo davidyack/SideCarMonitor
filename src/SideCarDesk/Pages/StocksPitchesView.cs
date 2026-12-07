@@ -221,7 +221,7 @@ public sealed partial class StocksPage
             }
             sp.Children.Add(table);
         }
-        sp.Children.Add(Muted("A pitch is research for one account, not advice; check it before you act. SideCar never trades: Workstream only records your decision.", 12));
+        sp.Children.Add(Muted("A pitch is research for one account; you decide. SideCar never trades: Workstream only records your decision.", 12));
 
         // Pitch now: a menu of the accounts that can get one.
         var eligible = accounts.Where(a => Str(a, "eligibility") == "eligible").ToList();
@@ -400,7 +400,7 @@ public sealed partial class StocksPage
             }
             sp.Children.Add(table);
         }
-        sp.Children.Add(Muted("Ideas use live option quotes at the time they're built; prices move. Not advice. SideCar never trades: Workstream only records your decision.", 12));
+        sp.Children.Add(Muted("Ideas use live option quotes at the time they're built; prices move. SideCar never trades: Workstream only records your decision.", 12));
 
         var actions = new List<UIElement>();
         if (!Flag(o, "thisWeekDone") && accounts.Count > 0)

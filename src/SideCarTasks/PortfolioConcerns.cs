@@ -30,6 +30,9 @@ public sealed record ConcernHolding
     public IReadOnlyList<DividendRecord> Dividends { get; init; } = [];
     public DateOnly? NextEarnings { get; init; }
     public DateOnly? NextExDate { get; init; }
+    /// <summary>When bought and the tax lots (for the tax-loss rule, which is <see cref="TaxHarvest.Candidates"/>).</summary>
+    public DateOnly? Acquired { get; init; }
+    public IReadOnlyList<TaxLot> Lots { get; init; } = [];
 }
 
 /// <summary>One account (a Stocks portfolio). <see cref="TaxType"/>: a <c>TaxTypes</c> value (taxable, pretax, roth, hsa,
@@ -60,6 +63,19 @@ public sealed record ConcernInput
     /// <summary>The risk model (<see cref="RiskBudget"/>) and its target band, when computed: the second lens beside stock %.</summary>
     public RiskResult? Risk { get; init; }
     public RiskTarget? RiskTarget { get; init; }
+    /// <summary>The retirement plan's three-way target and household mix (<see cref="PlanAllocation"/>): when set, the
+    /// allocation and cash rules compare these (the same numbers the plan shows), with the Stocks-only mix as a second line.</summary>
+    public PlanAllocation? Plan { get; init; }
+    /// <summary>Tax rates for the tax-loss rule: the plan's (<see cref="TaxRates.FromMarginal"/>), else assumed (null).</summary>
+    public TaxRates? Rates { get; init; }
+}
+
+/// <summary>The allocation the concerns compare: the target, the current mix on the same base, the Stocks-only mix, and
+/// whether it came from the retirement plan (the household as the plan counts it) or the default (what's in Stocks).</summary>
+public sealed record ConcernMix(AllocationMix Target, AllocationMix Current, AllocationMix StocksOnly, bool FromPlan, string CashBasis, double BucketYears, string? PlanLine = null)
+{
+    public string TargetLine => PlanLine is { Length: > 0 } pl ? pl : "Target: " + AllocationTargets.Line(Target) +
+        (FromPlan ? CashBasis == "bucket" ? $" (your plan; cash = your {BucketYears.ToString("0.#", CultureInfo.InvariantCulture)}-year bucket)" : " (your plan; 5% cash reserve)" : " (default: no retirement plan yet)");
 }
 
 public sealed record ConcernOption(string Id, string Label, string Description);
@@ -168,17 +184,6 @@ public static partial class PortfolioConcerns
         ["TLT"] = 16.3m, ["VGLT"] = 14.5m, ["SPTL"] = 14.5m, ["EDV"] = 23m, ["ZROZ"] = 26m,
     };
 
-    /// <summary>Tax-loss swap ideas: similar exposure, not the same fund (check with a CPA what counts as substantially identical).</summary>
-    private static readonly Dictionary<string, string> Swaps = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["VOO"] = "VTI or SCHX", ["SPY"] = "VTI or SCHX", ["IVV"] = "VTI or SCHX", ["SPLG"] = "VTI or SCHX", ["VTI"] = "SCHX or ITOT", ["ITOT"] = "VTI", ["SCHB"] = "VTI",
-        ["QQQ"] = "VUG or SCHG", ["QQQM"] = "VUG or SCHG", ["VUG"] = "SCHG or IWF", ["SCHG"] = "VUG or IWF", ["IWF"] = "VUG",
-        ["VXUS"] = "IXUS or VEU", ["VEA"] = "IEFA or SCHF", ["IEFA"] = "VEA", ["VWO"] = "IEMG or SCHE", ["IEMG"] = "VWO",
-        ["BND"] = "AGG or SCHZ", ["AGG"] = "BND or SCHZ", ["TLT"] = "VGLT or SPTL", ["VGLT"] = "TLT", ["IEF"] = "VGIT or SCHR",
-        ["XLE"] = "VDE", ["VDE"] = "XLE", ["XLK"] = "VGT", ["VGT"] = "XLK", ["SMH"] = "SOXX", ["SOXX"] = "SMH", ["AMLP"] = "MLPA or EMLP",
-        ["SCHD"] = "VYM or DGRO", ["VYM"] = "SCHD", ["VNQ"] = "SCHH", ["SCHH"] = "VNQ",
-    };
-
     [GeneratedRegex(@"[^A-Za-z0-9._-]")]
     private static partial Regex IdUnsafe();
 
@@ -236,6 +241,24 @@ public static partial class PortfolioConcerns
         if (n.Contains("long") || n.Contains("20+") || n.Contains("25+")) return 15m;
         if (n.Contains("short") || n.Contains("ultra") || n.Contains("0-") || n.Contains("1-3")) return 2m;
         return 6m;
+    }
+
+    /// <summary>
+    /// The allocation the concerns compare, the same numbers the retirement plan shows: with a plan, its three-way
+    /// target and the household's current mix (<see cref="ConcernInput.Plan"/>); without one, the default target
+    /// (60% stocks, 5% cash) against what's in Stocks. Cash / short-term is counted as the cash bucket counts it
+    /// (<see cref="AllocationTargets.Counts"/>) plus idle cash anywhere. The Stocks-only mix is always returned too.
+    /// </summary>
+    public static ConcernMix Mix(ConcernInput input)
+    {
+        var held = input.Accounts.SelectMany(a => a.Holdings.Where(h => h.Value is > 0).Select(h => (A: a, H: h))).ToList();
+        var total = held.Sum(x => x.H.Value!.Value);
+        bool Short(ConcernAccount a, ConcernHolding h) => IsCashLike(h) || AllocationTargets.Counts(h.Kind, h.Symbol, h.Name, h.Maturity, a.TaxType, input.Today);
+        double P(Func<(ConcernAccount A, ConcernHolding H), bool> f) => total > 0 ? Math.Round((double)(held.Where(f).Sum(x => x.H.Value!.Value) / total * 100m), 1) : 0;
+        var stocksOnly = new AllocationMix(P(x => !Short(x.A, x.H) && IsEquity(x.H)), P(x => !Short(x.A, x.H) && IsBond(x.H)), P(x => Short(x.A, x.H)));
+        if (input.Plan is { } p) return new ConcernMix(p.Target, p.Current, stocksOnly, true, p.CashBasis, p.BucketYears, p.TargetLine);
+        var target = input.TargetStockPct is { } t ? AllocationTargets.TargetFor(t, 0, false) : AllocationTargets.DefaultTarget;
+        return new ConcernMix(target, stocksOnly, stocksOnly, input.TargetFromPlan && input.TargetStockPct is not null, "reserve", 0);
     }
 
     private sealed record Pos(ConcernAccount Account, ConcernHolding H, decimal Value, decimal WAccount, decimal WTotal);
@@ -296,11 +319,17 @@ public static partial class PortfolioConcerns
         public decimal WTotal(string symbol) => Positions.Where(p => Same(p.H.Symbol, symbol)).Sum(p => p.WTotal);
 
         public decimal Pct(Func<ConcernHolding, bool> f) => Positions.Where(p => f(p.H)).Sum(p => p.WTotal);
+        /// <summary>Stocks as a share of what's in Stocks (sector and risk rules work on these holdings).</summary>
         public decimal StockPct => Pct(IsEquity);
-        public double Target => Input.TargetStockPct ?? DefaultTargetStockPct;
+        /// <summary>The allocation compared with the target: the plan's household mix when there's a plan.</summary>
+        public ConcernMix Mix { get; } = PortfolioConcerns.Mix(input);
+        public double Target => Mix.Target.Stocks;
+        public decimal PrimaryStockPct => (decimal)Mix.Current.Stocks;
+        public string BucketYears => Mix.BucketYears.ToString("0.#", Us);
+        public bool BucketActive => Input.Plan is { CashBasis: "bucket", BucketActive: true, BucketYears: > 0 };
 
         /// <summary>Where trim proceeds should go: bonds when stocks are over target, a broad index otherwise.</summary>
-        public string ProceedsTo => (double)StockPct > Target + 5
+        public string ProceedsTo => (double)PrimaryStockPct > Target + 5
             ? "short Treasuries (SGOV / VGSH) — you're over your stock target anyway"
             : "a broad index fund (VTI or VOO), so you keep the market exposure without the single-name risk";
 
@@ -345,7 +374,7 @@ public static partial class PortfolioConcerns
             var tax = shelteredCopy is not null
                 ? $" Do the trimming in {shelteredCopy.Account.Name} first ({TaxLabel(shelteredCopy.Account.TaxType)}: no tax on the sale)."
                 : taxableGain > 0
-                    ? $" In a taxable account that's an embedded gain of {M(taxableGain)}: sell the highest-cost lots first and split it across two tax years (this December and January); a CPA can size it against your bracket."
+                    ? $" In a taxable account that's an embedded gain of {M(taxableGain)}: sell the highest-cost lots first and split it across two tax years (this December and January) so less of it lands in a higher bracket."
                     : gain < 0 ? " It's below cost, so trimming also banks a loss." : "";
             var rec = $"Trim {sym} from {P(current)} to about {P(target)} {where} — sell roughly {P(trimShare * 100m)} of the position — and put the proceeds in {c.ProceedsTo}.{tax} " +
                       $"Keep a 7% core position if you still like the story; that's plenty to matter if it works.";
@@ -508,27 +537,54 @@ public static partial class PortfolioConcerns
             yield return new Concern("cash-drag", gain >= 1_000m ? "medium" : "low", "cash",
                 $"{M(sweep)} of cash is earning next to nothing",
                 $"{List(sweeps.Select(p => $"{M(p.Value)} in {p.H.Name ?? p.H.Symbol} ({p.Account.Name})"))} sits in a bank sweep (about {(sweeps[0].H.Rate ?? 0.5m).ToString("0.0#", Us)}%) while money-market funds and T-bills pay {rateNote}. That's roughly {M(gain)} a year left on the table.",
-                $"Move all but a month or two of spending into a Treasury money-market fund or SGOV / BIL (same liquidity, ~{y.ToString("0.0", Us)}%); anything you won't need for a year or more goes in a T-bill or CD ladder. This is the easiest win on the page.",
+                (c.BucketActive
+                    ? $"Keep the cash — it's part of your plan's {c.BucketYears}-year cash bucket — but hold it in a Treasury money-market fund or SGOV / BIL (same liquidity, ~{y.ToString("0.0", Us)}%) instead of the sweep; the part you won't touch for a year or more goes in T-bill / CD rungs inside the bucket. This is the easiest win on the page."
+                    : $"Move all but a month or two of spending into a Treasury money-market fund or SGOV / BIL (same liquidity, ~{y.ToString("0.0", Us)}%); anything you won't need for a year or more goes in a T-bill or CD ladder. This is the easiest win on the page."),
                 sweeps.Select(p => new ConcernRef(Sym(p.H), p.Account.Id)).ToList(), sweeps.Select(p => p.Account.Name).Distinct().ToList(),
                 c.Input.CashYieldMeasured ? "high" : "medium", Math.Round(gain),
                 [O("a", $"Move the sweep cash to SGOV / a Treasury MMF", $"~{M(gain)} a year more"), O("b", "Move half now", "Keep more at hand"), O("c", "Leave it", "I need it liquid in the sweep")], "a",
                 (double)Math.Min(100m, gain / 50m));
         }
-        var cashPct = c.Pct(IsCashLike);
-        if (cashPct >= CashReservePct + 10m)
+        // Cash against the target: the plan's bucket (years of the essential-spending gap) or the 5% reserve.
+        var mix = c.Mix;
+        var cashNow = (decimal)mix.Current.Cash;
+        var cashTarget = (decimal)mix.Target.Cash;
+        var basis = mix.FromPlan ? "of your investments (household, as your retirement plan counts them)" : "of what's in Stocks";
+        var stocksLine = mix.FromPlan ? $" In Stocks alone cash and short-term are {P((decimal)mix.StocksOnly.Cash)}." : "";
+        var cashRefs = c.Positions.Where(p => IsCashLike(p.H) || AllocationTargets.Counts(p.H.Kind, p.H.Symbol, p.H.Name, p.H.Maturity, p.Account.TaxType, c.Today))
+            .Select(p => new ConcernRef(Sym(p.H), p.Account.Id)).DistinctBy(r => r.Symbol).ToList();
+        if (c.Input.Plan is { BucketShort: true } plan)
         {
-            var excess = cashPct - CashReservePct;
-            var under = (double)c.StockPct < c.Target - 5;
-            yield return new Concern("cash-excess", cashPct >= 30m ? "high" : "medium", "cash",
-                $"Too much cash: {P(cashPct)} of everything",
-                $"Cash, sweeps and T-bill funds are {P(cashPct)} of your holdings vs the ~{P(CashReservePct)} reserve I'd hold in invested accounts. Over 10 years, cash has trailed a balanced portfolio by several points a year." +
-                (c.Input.TargetFromPlan ? "" : " (Your retirement plan's bucket may justify more: set it in Retirement.)"),
-                $"Keep ~{P(CashReservePct)} and put the other {P(excess)} to work: money you'll spend within 2 years into a 6-24-month T-bill / CD ladder, the rest " +
-                (under ? "into stocks per your target (VTI, plus VXUS for ~25% international), in 3-4 monthly steps if a lump sum makes you nervous." : "into an intermediate bond fund (VGIT / BND) to lock today's yields."),
-                c.Positions.Where(p => IsCashLike(p.H)).Select(p => new ConcernRef(Sym(p.H), p.Account.Id)).DistinctBy(r => r.Symbol).ToList(), [], "medium", Math.Round(cashPct, 1),
-                [O("a", $"Invest the excess {P(excess)}", under ? "Into stocks over 3-4 months" : "Ladder + bonds"), O("b", "Ladder it in T-bills / CDs", "Stay safe, earn more"), O("c", "Keep the cash", "I have a near-term use")], "a",
-                (double)Math.Min(100m, excess * 3m));
+            // Agree with the plan: the bucket is under 75% of its target.
+            var need = cashTarget - cashNow;
+            yield return new Concern("cash-bucket", need >= 10m ? "high" : "medium", "cash",
+                $"Build the cash bucket: {plan.BucketCoveredYears.ToString("0.#", Us)} of {c.BucketYears} years covered",
+                $"Your plan keeps {c.BucketYears} years of the essential-spending gap (spending Social Security and pensions don't cover) in cash and a T-bill / CD ladder, " +
+                $"so a bad year for stocks never forces a sale. Cash and short-term holdings are {P(cashNow)} {basis} vs the {P(cashTarget)} target: about {plan.BucketCoveredYears.ToString("0.#", Us)} years.{stocksLine} {mix.TargetLine}.",
+                $"Move about {P(need)} of your investments into the bucket — a Treasury money-market fund or SGOV for the first year, T-bill / CD rungs maturing in each of the next {c.BucketYears} years for the rest — " +
+                $"from bonds first, then by trimming stocks above the {P((decimal)mix.Target.Stocks)} target. Keep it in a taxable or cash account so you can spend it without tax. Refill it after up years; spend from it after down years.",
+                cashRefs, [], "high", Math.Round(need, 1),
+                [O("a", $"Build the bucket (~{P(need)} of investments)", "Bonds first, then trims"), O("b", "Build half now", "The rest over the next year"), O("c", "Not now", "I have other money for it")], "a",
+                (double)Math.Min(100m, need * 4m));
+            yield break;
         }
+        if (!AllocationTargets.TooMuchCash(c.Input.Plan, mix.Current, mix.Target)) yield break;
+        var excess = (decimal)(mix.Current.Cash - mix.Target.Cash);
+        var under = (double)c.PrimaryStockPct < c.Target - 5;
+        var bucket = c.BucketActive;
+        var keep = bucket ? $"your {c.BucketYears}-year cash bucket ({P(cashTarget)}) plus a small reserve" : $"~{P(cashTarget)} as a reserve";
+        yield return new Concern("cash-excess", cashNow >= 30m ? "high" : "medium", "cash",
+            $"Too much cash: {P(cashNow)} vs a {P(cashTarget)} target",
+            $"Cash, sweeps, T-bill funds and short CDs are {P(cashNow)} {basis} vs {(bucket ? $"the {P(cashTarget)} your plan's {c.BucketYears}-year bucket needs" : $"the ~{P(cashTarget)} reserve")}.{stocksLine} " +
+            $"{mix.TargetLine}. Over 10 years, cash has trailed a balanced portfolio by several points a year." +
+            (mix.FromPlan ? c.Input.Plan is { CashBasis: "reserve", BucketStartYear: { } sy } ? $" Your plan's cash bucket starts in {sy}; until then a 5% reserve is enough." : ""
+                          : " Set up your retirement plan and the target becomes your own (its cash bucket may justify more)."),
+            $"Keep {keep} and put the other {P(excess)} to work: " +
+            (under ? "into stocks per your target (VTI, plus VXUS for ~25% international), in 3-4 monthly steps if a lump sum makes you nervous." : "into an intermediate bond fund (VGIT / BND) to lock today's yields.") +
+            (bucket ? " Take it from what sits beyond the bucket; the bucket itself stays in T-bills / CDs." : ""),
+            cashRefs, [], mix.FromPlan ? "high" : "medium", Math.Round(cashNow, 1),
+            [O("a", $"Invest the excess {P(excess)}", under ? "Into stocks over 3-4 months" : "Into bonds"), O("b", "Ladder it in T-bills / CDs", "Stay safe, earn more"), O("c", "Keep the cash", "I have a near-term use")], "a",
+            (double)Math.Min(100m, excess * 3m));
     }
 
     // CD ladder: maturities in the next 30 / 90 days, gaps and lumps, reinvestment-rate risk.
@@ -539,7 +595,9 @@ public static partial class PortfolioConcerns
         var today = c.Today;
         var future = cds.Where(p => p.H.Maturity!.Value >= today).ToList();
         var years = future.GroupBy(p => p.H.Maturity!.Value.Year).ToDictionary(g => g.Key, g => g.Sum(p => p.H.Shares > 0 ? p.H.Shares : p.Value));
-        var thinnest = Enumerable.Range(today.Year + 1, 4).OrderBy(yr => years.GetValueOrDefault(yr)).ThenBy(yr => yr).First();
+        // With the plan's bucket on, maturing CDs stay in the bucket: roll into its thinnest year, never out of it.
+        var horizon = c.BucketActive ? Math.Clamp((int)Math.Ceiling(c.Mix.BucketYears), 1, 4) : 4;
+        var thinnest = Enumerable.Range(today.Year + 1, horizon).OrderBy(yr => years.GetValueOrDefault(yr)).ThenBy(yr => yr).First();
         var y = c.Input.CashYield;
         foreach (var (key, from, to, sev) in new[] { ("30", 0, 30, "medium"), ("90", 31, 90, "low") })
         {
@@ -554,9 +612,12 @@ public static partial class PortfolioConcerns
                 $"{M(face)} of CDs mature {(key == "30" ? "within 30 days" : "in 31–90 days")} — first on {D(first)}",
                 $"{List(due.Select(p => $"{p.H.Name ?? p.H.Symbol} {M(p.H.Shares)}{(p.H.Rate is { } r ? $" at {r.ToString("0.##", Us)}%" : "")} on {D(p.H.Maturity!.Value)}"))}." +
                 (drop > 0 ? $" Renewing at today's ~{y.ToString("0.0", Us)}% instead of {avgRate!.Value.ToString("0.0#", Us)}% means about {M(drop)} a year less income: plan for it." : ""),
-                $"Decide before {D(first)} or it lands in the sweep at near zero. My pick: roll it into a new 2-3-year rung maturing in {thinnest} (your thinnest year), which locks today's rate for longer. If you'll spend it within a year, park it in SGOV / T-bills instead.",
+                c.BucketActive
+                    ? $"Decide before {D(first)} or it lands in the sweep at near zero. This money is part of your plan's {c.BucketYears}-year cash bucket{(c.Input.Plan is { BucketShort: true } ? ", which is already short" : "")}: roll it into a CD / T-bill rung maturing in {thinnest} (the bucket's thinnest year), or park it in SGOV / T-bills if you'll spend it within a year. Don't move it into stocks or long bonds."
+                    : $"Decide before {D(first)} or it lands in the sweep at near zero. My pick: roll it into a new 2-3-year rung maturing in {thinnest} (your thinnest year), which locks today's rate for longer. If you'll spend it within a year, park it in SGOV / T-bills instead.",
                 due.Select(p => new ConcernRef(Sym(p.H), p.Account.Id)).ToList(), due.Select(p => p.Account.Name).Distinct().ToList(), "high", Math.Round(face),
-                [O("a", $"Roll into a {thinnest} rung", "2-3-year CD or Treasury"), O("b", "Park in SGOV / T-bills", "Keep it liquid"), O("c", "Spend / move it", "I have a use for it")], "a",
+                [O("a", $"Roll into a {thinnest} rung", c.BucketActive ? "CD or Treasury inside the bucket" : "2-3-year CD or Treasury"), O("b", "Park in SGOV / T-bills", "Keep it liquid"),
+                 O("c", c.BucketActive ? "Spend it" : "Spend / move it", c.BucketActive ? "It's what the bucket is for" : "I have a use for it")], "a",
                 key == "30" ? 70 : 40);
         }
         // Ladder shape: gaps between the first and last year, or one year holding most of it.
@@ -601,7 +662,9 @@ public static partial class PortfolioConcerns
             yield return new Concern("bonds-short", "low", "bonds",
                 $"All your bond money is short-term (~{dur.ToString("0.#", Us)} years)",
                 $"Bonds and CDs are {P(sleeve)} of everything but average only ~{dur.ToString("0.#", Us)} years: when rates fall, this income resets lower within months.",
-                "Extend about a third of it to 3-7 years (VGIT / SCHR, or CD rungs out to 2029-2031) to lock today's yields; keep the rest short for flexibility.",
+                c.BucketActive
+                    ? $"Keep your {c.BucketYears}-year cash bucket short (that's its job); extend about a third of what's beyond it to 3-7 years (VGIT / SCHR, or CD rungs past the bucket) to lock today's yields."
+                    : "Extend about a third of it to 3-7 years (VGIT / SCHR, or CD rungs out to 2029-2031) to lock today's yields; keep the rest short for flexibility.",
                 bonds.Select(p => new ConcernRef(Sym(p.H), p.Account.Id)).DistinctBy(r => r.Symbol).Take(10).ToList(), [], "medium", Math.Round(dur, 1),
                 [O("a", "Extend a third to 3-7 years", ""), O("b", "Stay short", "I want flexibility")], "a", 15);
         }
@@ -618,13 +681,16 @@ public static partial class PortfolioConcerns
     // Stocks vs the target for your age (retirement glide path) or a stated default.
     private static IEnumerable<Concern> AllocationVsTarget(Ctx c)
     {
-        var stocks = c.StockPct;
-        var bonds = c.Pct(IsBond);
-        var cash = c.Pct(IsCashLike);
-        var target = (decimal)c.Target;
+        // The plan's household mix against its three-way target (the numbers the Retirement tab shows); the
+        // Stocks-only mix is the second line.
+        var mix = c.Mix;
+        var stocks = (decimal)mix.Current.Stocks;
+        var bonds = (decimal)mix.Current.Bonds;
+        var cash = (decimal)mix.Current.Cash;
+        var target = (decimal)mix.Target.Stocks;
         var gap = stocks - target;
         if (Math.Abs(gap) < 10m) yield break;
-        var fromPlan = c.Input.TargetFromPlan && c.Input.TargetStockPct is not null;
+        var fromPlan = mix.FromPlan;
         var high = fromPlan && Math.Abs(gap) >= 20m;
         var sev = fromPlan ? Sev(high, true) : Math.Abs(gap) >= 20m ? "medium" : "low";
         var age = c.Input.Age is { } a ? $" at {a}" : "";
@@ -633,11 +699,14 @@ public static partial class PortfolioConcerns
         var title = gap < 0
             ? $"Too defensive{age}: {P(stocks)} stocks vs ~{P(target)} {(fromPlan ? "on your plan's glide path" : "I'd target")}"
             : $"More stock risk than {(fromPlan ? "your plan calls for" : "a typical target")}: {P(stocks)} vs ~{P(target)}";
-        var detail = $"Stocks {P(stocks)}, bonds and CDs {P(bonds)}, cash {P(cash)} of what's in Stocks." +
-                     (fromPlan ? " The target is your retirement plan's glide path for this year (it covers the whole household, so outside accounts can shift it)." : " No retirement plan target yet, so this uses a plain 60/40 default.");
+        var detail = c.Input.Plan is not null
+            ? $"Stocks {P(stocks)}, bonds {P(bonds)}, cash and short-term {P(cash)} of your investments (the whole household, outside accounts included, as your retirement plan counts them). {mix.TargetLine}: stocks from the plan's glide path for this year." +
+              $" In Stocks alone: {AllocationTargets.Line(mix.StocksOnly)}."
+            : $"Stocks {P(stocks)}, bonds and CDs {P(bonds)}, cash and short-term {P(cash)} of what's in Stocks. {mix.TargetLine}" +
+              (fromPlan ? " (the target is your retirement plan's glide path for this year)." : ": no retirement plan target yet, so this uses a plain 60/40 default.");
         if (RiskLens(c, gap) is { } lens) detail += " " + lens;
         var rec = gap < 0
-            ? $"Move about {P(-gap)} of the portfolio from {(cash > bonds ? "cash" : "bonds and cash")} into stocks — VTI with ~25% in VXUS — in 3-4 monthly steps. {where}"
+            ? $"Move about {P(-gap)} of the portfolio from {(c.BucketActive ? $"bonds and any cash beyond your {c.BucketYears}-year bucket (leave the bucket alone)" : cash > bonds ? "cash" : "bonds and cash")} into stocks — VTI with ~25% in VXUS — in 3-4 monthly steps. {where}"
             : $"Move about {P(gap)} of the portfolio from stocks into bonds — trim the most overweight positions first, into VGIT / BND. {where}";
         if (!fromPlan) rec += " Set your real target in Retirement so this is about you, not a default.";
         if (c.Input.Risk is { } rk && RiskBudget.RiskHogs(rk).Take(3).ToList() is { Count: > 0 } hogs && gap < 0)
@@ -766,25 +835,39 @@ public static partial class PortfolioConcerns
         }
     }
 
-    // Tax-loss harvesting in taxable (or unknown) accounts.
+    /// <summary>Every holding as a tax-harvest position (all accounts: tax-advantaged buys matter for wash sales).</summary>
+    public static List<HarvestPosition> HarvestPositions(IReadOnlyList<ConcernAccount> accounts) =>
+        accounts.SelectMany(a => a.Holdings.Where(h => h.Shares > 0).Select(h => new HarvestPosition
+        {
+            Symbol = Sym(h), Name = h.Name, AccountId = a.Id, Account = a.Name, TaxType = a.TaxType, Kind = h.Kind, Class = h.Class, Sector = h.Sector,
+            Shares = h.Shares, Price = h.Price ?? (h.Value is { } v && h.Shares > 0 ? v / h.Shares : 0), Cost = h.Cost, Acquired = h.Acquired, Lots = h.Lots,
+        })).ToList();
+
+    // Tax-loss harvesting in taxable (or untagged) accounts: the year-end view's candidates (TaxHarvest), the ones worth raising.
     private static IEnumerable<Concern> TaxLosses(Ctx c)
     {
+        var rates = c.Input.Rates ?? TaxRates.Assumed;
+        var all = TaxHarvest.Candidates(HarvestPositions(c.Accounts), c.Today, rates, harvestable: p => p.TaxType is "taxable" or null)
+            .Where(TaxHarvest.WorthRaising).ToList();
         foreach (var a in c.Accounts.Where(a => a.TaxType is "taxable" or null))
         {
-            var cands = a.Holdings.Where(h => h.Kind is HoldingKinds.Stock or HoldingKinds.Other && h.Value is > 0 && h.Cost is > 0 && h.Cost - h.Value >= 1_000m && (h.Cost - h.Value) / h.Cost >= 0.10m)
-                .OrderByDescending(h => h.Cost - h.Value).ToList();
+            var cands = all.Where(x => x.AccountId == a.Id).ToList();
             if (cands.Count == 0) continue;
-            var loss = cands.Sum(h => h.Cost!.Value - h.Value!.Value);
+            var loss = cands.Sum(x => x.Loss);
+            var saved = cands.Sum(x => x.TaxSaved);
             var december = c.Today.Month == 12;
             var known = a.TaxType == "taxable";
-            string Swap(ConcernHolding h) => Swaps.TryGetValue(Sym(h), out var s) ? s : h.Class == ConcentrationClass.Single ? $"its sector ETF ({SectorEtf(h.Sector)})" : "a similar (not identical) fund";
+            var washed = cands.Where(x => x.WashFlags.Count > 0).Select(x => x.Symbol).ToList();
             yield return new Concern(Id("tlh", a.Id), Sev(false, loss >= 3_000m || december), "tax",
                 $"Harvest {M(loss)} of losses in {a.Name}" + (known ? "" : " (if taxable)") + (december ? " before Dec 31" : ""),
-                $"{List(cands.Take(5).Select(h => $"{Sym(h)} {M(h.Cost!.Value - h.Value!.Value)} below cost ({P((h.Value!.Value - h.Cost!.Value) / h.Cost!.Value * 100m)})"))}." +
-                " Realized losses offset gains, then up to $3,000 a year of ordinary income, and carry forward." + (known ? "" : $" {a.Name}'s tax type isn't set in Retirement: this only applies if it's a taxable account."),
-                $"Sell {List(cands.Take(3).Select(Sym))} and buy {List(cands.Take(3).Select(h => $"{Swap(h)} for {Sym(h)}"))} the same day so you stay invested. Wash-sale rule: don't buy the same (or a substantially identical) security back in any account — IRAs included — for 31 days, and turn off dividend reinvestment on it. Confirm the swap and lots with your CPA.",
-                cands.Select(h => new ConcernRef(Sym(h), a.Id)).ToList(), [a.Name], known ? "high" : "low", Math.Round(loss),
-                [O("a", $"Harvest all {cands.Count}", $"~{M(loss)} of losses"), O("b", $"Harvest only {Sym(cands[0])}", "The biggest one"), O("c", "Not now", "")], "a",
+                $"{List(cands.Take(5).Select(x => $"{x.Symbol} {M(x.Loss)} below cost ({P(-x.Loss / (x.Value + x.Loss) * 100m)}{(x.Term is "short" or "long" ? $", {x.Term}-term" : "")})"))}." +
+                $" Worth about {M(saved)} in tax at {(rates.FromPlan ? "your plan's rates" : "assumed rates (set up Retirement for yours)")}." +
+                " Realized losses offset gains, then up to $3,000 a year of ordinary income, and carry forward." +
+                (washed.Count > 0 ? $" Wash-sale check on {List(washed)}: see the year-end view." : "") +
+                (known ? "" : $" {a.Name}'s tax type isn't set in Retirement: this only applies if it's a taxable account."),
+                $"Sell {List(cands.Take(3).Select(x => x.Symbol))} and buy {List(cands.Take(3).Select(x => $"{x.Replacement} for {x.Symbol}"))} the same day so you stay invested. Wash-sale rule: don't buy the same (or a substantially identical) security back in any account — IRAs included — for 31 days, and turn off dividend reinvestment on it.",
+                cands.Select(x => new ConcernRef(x.Symbol, a.Id)).ToList(), [a.Name], known ? "high" : "low", Math.Round(loss),
+                [O("a", $"Harvest all {cands.Count}", $"~{M(loss)} of losses"), O("b", $"Harvest only {cands[0].Symbol}", "The biggest one"), O("c", "Not now", "")], "a",
                 (double)Math.Min(100m, loss / 200m + (december ? 20 : 0)));
         }
     }
@@ -810,7 +893,7 @@ public static partial class PortfolioConcerns
             yield return new Concern(Id("gain", p.Account.Id, sym), p.WTotal >= 10m ? "medium" : "low", "tax",
                 $"{sym}: {M(gain)} embedded gain in {p.Account.Name}" + (p.Account.TaxType is null ? " (if taxable)" : ""),
                 $"{sym} is up {P(pct)} on cost. Selling it all at once could cost 15-24% of the gain in federal tax (plus state), which is why big winners quietly become oversized.",
-                $"Don't let the tax tail wag the dog, but be smart about it: trim in two tax years (this December and January), give appreciated {sym} shares instead of cash for any charity (a donor-advised fund works), and never sell lots held under a year. If you're older and it's estate money, holding for the step-up is a legitimate choice — talk it through with a CPA.",
+                $"Don't let the tax tail wag the dog, but be smart about it: trim in two tax years (this December and January), give appreciated {sym} shares instead of cash for any charity (a donor-advised fund works), and never sell lots held under a year. If you're older and it's estate money, holding for the step-up is a legitimate choice.",
                 [new ConcernRef(sym, p.Account.Id)], [p.Account.Name], p.Account.TaxType is null ? "low" : "medium", Math.Round(pct),
                 [O("a", "Trim over two tax years", "Dec + Jan"), O("b", "Give shares to charity / DAF", ""), O("c", "Hold for now", "")], "a", (double)Math.Min(60m, pct / 5m));
         }

@@ -284,20 +284,27 @@ public sealed class OptionsIdeas
 
     // ---- Accounts and universe ----
 
-    public sealed record OptAccount(string Id, string Name, int Level, string? TaxType, decimal Value, decimal Cash, StocksService.PortfolioView View);
+    /// <summary>An option-enabled account; <see cref="Cash"/> is what puts and spreads may use (the plan's cash-bucket share
+    /// of it, <see cref="HeldBack"/>, is set aside: <see cref="AllocationTargets.SpendableCash"/>).</summary>
+    public sealed record OptAccount(string Id, string Name, int Level, string? TaxType, decimal Value, decimal Cash, StocksService.PortfolioView View, decimal HeldBack = 0);
 
     public IReadOnlyList<OptAccount> EnabledAccounts()
     {
         var ret = Retirement?.Invoke();
         var profile = ret is { HasProfile: true } ? ret.Profile : null;
+        var plan = _insights.PlanAllocation();
         var snap = _stocks.Snapshot();
         return snap.Portfolios.Where(v => v.Portfolio.Options).Select(v =>
         {
             var link = profile?.Accounts.FirstOrDefault(a => a.PortfolioId == v.Portfolio.Id);
-            return new OptAccount(v.Portfolio.Id, v.Portfolio.Name, v.Portfolio.Level, link is null ? null : TaxTypes.Normalize(link.TaxType),
-                v.Figures.Value, v.Allocation.Cash, v);
+            var tax = link is null ? null : TaxTypes.Normalize(link.TaxType);
+            var spendable = AllocationTargets.SpendableCash(v.Allocation.Cash, tax, plan);
+            return new OptAccount(v.Portfolio.Id, v.Portfolio.Name, v.Portfolio.Level, tax, v.Figures.Value, spendable, v, v.Allocation.Cash - spendable);
         }).ToList();
     }
+
+    /// <summary>Why cash-funded ideas were skipped or smaller this run ("" when nothing was held back).</summary>
+    private string _bucketNote = "";
 
     /// <summary>Symbols whose IV is snapshotted daily: stocks held ≥ 100 shares anywhere, names you'd like to own
     /// (pitched / watchlisted) and monitored names; at most 30.</summary>
@@ -364,6 +371,10 @@ public sealed class OptionsIdeas
         var watch = (Pitches?.Invoke()?.WatchSymbols() ?? []).Concat(_stocks.MonitoredHoldings().Where(m => m.Holding.KindOrStock == HoldingKinds.Stock).Select(m => StockMath.NormalizeSymbol(m.Holding.Symbol)))
             .Distinct().ToList();
         var plans = new List<(OptAccount A, string Symbol, string Strategy, decimal Shares, decimal? Cost)>();
+        var held = accounts.Where(a => a.HeldBack > 0 && watch.Count > 0).Select(a => a.Name).ToList();
+        _bucketNote = held.Count == 0 ? ""
+            : $"Cash-secured puts and spreads in {string.Join(", ", held)} use only cash beyond the plan's cash bucket ({AllocationTargets.ReserveNote(_insights.PlanAllocation())})" +
+              (accounts.Any(a => a.HeldBack > 0 && a.Cash < 1000) ? "; where nothing is left over they're skipped." : ".");
         foreach (var a in accounts)
         {
             var allowed = OptionsIdeaRules.Allowed(a.Level, a.TaxType);
@@ -490,9 +501,10 @@ public sealed class OptionsIdeas
             lock (_lock) recent = _state.Ideas.Where(i => i.Created > DateTime.Now.AddDays(-6)).Select(i => $"{i.PortfolioId}|{i.Symbol}|{i.Strategy}").ToList();
             all = all.Where(b => !recent.Contains($"{b.Account.Id}|{b.Idea.Symbol}|{b.Idea.Strategy}")).ToList();
             var top = OptionsIdeaRules.PickTop(all, b => (b.Account.Id, b.Idea.Symbol, b.Idea.Strategy, b.Idea.Score), Math.Clamp(_settings.OptionsIdeasPerWeek, 1, 6));
+            if (_bucketNote.Length > 0) lock (_lock) _state.LastNote = _bucketNote;
             if (top.Count == 0)
             {
-                lock (_lock) _state.LastNote = "No idea passed the liquidity and level checks this week";
+                lock (_lock) _state.LastNote = "No idea passed the liquidity and level checks this week" + (_bucketNote.Length > 0 ? ". " + _bucketNote : "");
                 Log($"{week} none");
                 return;
             }

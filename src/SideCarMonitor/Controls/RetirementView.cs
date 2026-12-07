@@ -341,7 +341,6 @@ public sealed partial class RetirementView : UserControl
         var sub = new List<string>();
         if (x.Impact > 0 && x.ImpactLabel.Length > 0) sub.Add($"{M(x.Impact)} {x.ImpactLabel}");
         if (x.Deadline is { } d && DateOnly.TryParse(d, CultureInfo.InvariantCulture, out var dd)) sub.Add($"by {dd:MMM d}");
-        if (x.Consult is { } c) sub.Add($"with your {c}");
         if (sub.Count > 0) s.Children.Add(Muted(string.Join(" · ", sub)));
         return s;
     }
@@ -565,6 +564,8 @@ public sealed partial class RetirementView : UserControl
         var mix = Stack(Txt("Allocation", "FontTitle", bold: true),
             ShareBar([("US stocks", SsPrimary, a.Us, ""), ("International", SsSpouse, a.Intl, ""), ("Bonds", Rmd, a.Bonds, ""), ("Cash", Cash, a.Cash, "")], 18 * s),
             Txt(a.Note));
+        // The same lines as Stocks > Insights > Concerns (one shared three-way target, cash = the bucket).
+        if (a.TargetLine.Length > 0) mix.Children.Add(Txt(a.CurrentLine + " (household) · " + a.TargetLine, bold: true));
         foreach (var t in a.ByType) mix.Children.Add(Muted($"{TaxTypes.Label(t.Type)}: stocks {t.Us + t.Intl:0}% · bonds {t.Bonds:0}% · cash {t.Cash:0}%", "FontBody"));
         var stocksNow = a.Us + a.Intl;
         var glide = Stack(Txt("Glide path (stock share by age)", "FontTitle", bold: true),
@@ -591,7 +592,7 @@ public sealed partial class RetirementView : UserControl
         }
         var cal = Stack(Txt("Next 12 months", "FontTitle", bold: true));
         foreach (var a in r.Actions)
-            cal.Children.Add(Stack(Txt($"{Date(a.Date)} — {a.Title}", bold: true), Muted(a.Detail + (a.Consult is { } c ? $" (with your {c})" : ""))));
+            cal.Children.Add(Stack(Txt($"{Date(a.Date)} — {a.Title}", bold: true), Muted(a.Detail)));
         _body.Children.Add(Columns(Card(recs), Card(cal)));
         _body.Children.Add(Muted(Planner.Disclaimer, "FontBody"));
     }

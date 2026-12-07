@@ -242,7 +242,7 @@ public sealed class RetirementTools(RetirementService svc)
     private static JsonArray Recs(PlanResult r) => new(r.Recommendations.Select(x => (JsonNode)new JsonObject
     {
         ["priority"] = x.Priority, ["category"] = x.Category, ["title"] = x.Title, ["detail"] = x.Detail,
-        ["impact"] = x.Impact, ["impactLabel"] = x.ImpactLabel, ["consult"] = x.Consult, ["deadline"] = x.Deadline,
+        ["impact"] = x.Impact, ["impactLabel"] = x.ImpactLabel, ["deadline"] = x.Deadline,
     }).ToArray());
 
     /// <summary>The plan's facts with no wealth totals (for the summary tool and the advisor report).</summary>
@@ -291,7 +291,9 @@ public sealed class RetirementTools(RetirementService svc)
                 ["note"] = r.Rolling.Note,
             },
             ["accountMix"] = new JsonArray(r.Buckets.Select(b => (JsonNode)new JsonObject { ["type"] = b.Label, ["pctOfInvestable"] = b.Pct }).ToArray()),
-            ["allocation"] = JsonSerializer.SerializeToNode(new { r.Allocation.Us, r.Allocation.Intl, r.Allocation.Bonds, r.Allocation.Cash, r.Allocation.Note }, RetirementProfile.Json),
+            ["allocation"] = JsonSerializer.SerializeToNode(new { r.Allocation.Us, r.Allocation.Intl, r.Allocation.Bonds, r.Allocation.Cash, r.Allocation.Note,
+                r.Allocation.TargetStocks, r.Allocation.TargetBonds, r.Allocation.TargetCash, r.Allocation.TargetLine, r.Allocation.CurrentLine,
+                sharedWith = "Stocks Concerns use this same target and household mix; the tax-loss candidates are the same rules too." }, RetirementProfile.Json),
             ["firstRetiredYear"] = firstRetired is null ? null : JsonSerializer.SerializeToNode(new
             {
                 firstRetired.Year, firstRetired.SsPrimary, firstRetired.SsSpouse, firstRetired.Pensions, firstRetired.Rmd, firstRetired.WdTaxable, firstRetired.WdPretax,
@@ -319,7 +321,8 @@ public sealed class RetirementTools(RetirementService svc)
             ["withdrawalOrder"] = new JsonArray(r.Withdrawal.Select(w => (JsonNode)new JsonObject { ["id"] = w.Id, ["name"] = w.Name, ["success"] = w.Success, ["lifetimeTax"] = w.LifetimeTax, ["afterTaxLegacyDelta"] = w.LegacyDelta }).ToArray()),
             ["withdrawalRecommended"] = r.WithdrawalRecommended,
             ["guardrails"] = JsonSerializer.SerializeToNode(r.Guardrails, RetirementProfile.Json),
-            ["bucket"] = new JsonObject { ["years"] = r.Bucket.Years, ["coveredYearsNow"] = r.Bucket.CoveredYears, ["successWith"] = r.Bucket.SuccessWith, ["successWithout"] = r.Bucket.SuccessWithout, ["rule"] = r.Bucket.RefillRule },
+            ["bucket"] = new JsonObject { ["years"] = r.Bucket.Years, ["coveredYearsNow"] = r.Bucket.CoveredYears, ["appliesNow"] = r.Bucket.Active, ["startsYear"] = r.Bucket.StartYear,
+                ["targetPctOfInvestable"] = r.Allocation.CashBasis == "bucket" ? r.Allocation.TargetCash : null, ["successWith"] = r.Bucket.SuccessWith, ["successWithout"] = r.Bucket.SuccessWithout, ["rule"] = r.Bucket.RefillRule },
             ["stressTests"] = new JsonArray(r.Stress.Select(s => (JsonNode)new JsonObject { ["name"] = s.Name, ["success"] = s.Success, ["survivesDeterministic"] = s.Survives, ["runsOutAtAge"] = s.RuinAge }).ToArray()),
             ["rmds"] = JsonSerializer.SerializeToNode(r.Rmds.Take(6), RetirementProfile.Json),
             ["taxLossHarvest"] = JsonSerializer.SerializeToNode(r.TaxLoss.Take(8).Select(t => new { t.Symbol, t.Account, t.Loss, t.TaxValue, t.WashSaleRisk }), RetirementProfile.Json),

@@ -33,6 +33,8 @@ public sealed partial class MainWindow
             WorkStream = () => _workStream,
             AddActivity = (what, detail) => DispatcherQueue.TryEnqueue(() =>
                 AddFeedEvent(MotionEvent.House("sidecar", "Retirement planner", what, "", DateTime.Now, detail, alert: false))),
+            // Stocks Concerns and the planner skip advice the other already sent to Workstream (AdviceOverlap).
+            ConcernSends = () => _stocksInsights?.ConcernSends() ?? new Dictionary<string, DateTime>(),
         };
         _retirementTools = new RetirementTools(_retirement);
         _retirement.Changed += () => DispatcherQueue.TryEnqueue(RetirementPanel.Refresh);

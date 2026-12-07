@@ -55,7 +55,7 @@ public sealed record InsightStory(string Story, IReadOnlyList<string> Watch, IRe
             if (n is not JsonObject c || S(c, "title") is not { } t0 || Clean(t0) is not { Length: > 0 } title) continue;
             string F(string key, int max) => S(c, key) is { } v ? ScheduledJobRules.Short(Clean(v), max) : "";
             var conf = (S(c, "confidence") ?? "").Trim().ToLowerInvariant();
-            changes.Add(new InsightChange(ScheduledJobRules.Short(title, 200), F("why", 700), F("tradeoff", 400), F("ask", 300),
+            changes.Add(new InsightChange(ScheduledJobRules.Short(title, 200), F("why", 700), F("tradeoff", 400),
                 conf is "high" or "medium" or "low" ? conf : "medium", F("changeMyMind", 300)));
             if (changes.Count == 6) break;
         }
@@ -109,5 +109,5 @@ public sealed record InsightStory(string Story, IReadOnlyList<string> Watch, IRe
 }
 
 /// <summary>One "What I'd change" recommendation (in priority order): the action, why (with the numbers), the trade-off,
-/// what to ask a CPA / advisor, confidence (high, medium, low) and what would change the view.</summary>
-public sealed record InsightChange(string Title, string Why, string Tradeoff, string Ask, string Confidence, string ChangeMyMind);
+/// confidence (high, medium, low) and what would change the view. (An older "ask" field in cached replies is ignored.)</summary>
+public sealed record InsightChange(string Title, string Why, string Tradeoff, string Confidence, string ChangeMyMind);

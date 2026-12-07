@@ -98,7 +98,7 @@ public sealed partial class StocksPage
         if (JS(j, "lastError") is { } err) p.Children.Add(Caption(err, "TileAmber"));
         if (_pitchNote is { } note) { p.Children.Add(Caption(note, "AccentText")); _pitchNote = null; }
         var b = j["budget"];
-        p.Children.Add(Caption($"{JD(b, "used") ?? 0:0} of {JD(b, "max") ?? 0:0} pitch turns used this week. Picks are checked for quotes, liquidity, overlap, wash sales, past passes and tax location. Not investment advice; SideCar never trades.", "MutedText"));
+        p.Children.Add(Caption($"{JD(b, "used") ?? 0:0} of {JD(b, "max") ?? 0:0} pitch turns used this week. Picks are checked for quotes, liquidity, overlap, wash sales, past passes and tax location. SideCar never trades.", "MutedText"));
         return Panel(p);
     }
 

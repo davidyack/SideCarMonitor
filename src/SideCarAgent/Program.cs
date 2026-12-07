@@ -343,7 +343,7 @@ var retirementTools = new[]
         async ([Description("JSON object of changes; any of retireAge, spouseRetireAge, spendingDelta, essential, discretionary, ssAge, spouseSsAge, returnAdjust, inflation, convertThisYear, convertEachYear, conversionStrategy (none|bracket|irmaa|fixed|auto), conversionBracket, withdrawal (conventional|proportional|bracket), guardrails, bucketYears, oneTimeExpense, oneTimeYear, lifeExpectancy, stockPctAtRetirement, extraSavings, partTimeIncome, partTimeYears, sellHomeYear, downsizePct, annuityAmount, disabledAge (you), spouseDisabledAge, disabilityInsuranceMonthly / spouseDisabilityInsuranceMonthly (private LTD a month, today's $, taxable, until 65), homeCare {person: 0 you | 1 spouse | 2 both, startAge, years 1-10, hoursPerWeek (44), hourlyCost (today's $; default Colorado median), homeMods (one-time $), policyDaily (overrides the profile's LTC policy)}")] string changes) =>
             await AskHostAsync("retirement_scenario", new { changes }, 90)),
     HostTool("retirement_actions",
-        [Description("The retirement plan's prioritized recommendations (with dollar/tax impact and who to consult) and the dated action calendar for the next 12 months.")]
+        [Description("The retirement plan's prioritized recommendations (with dollar/tax impact) and the dated action calendar for the next 12 months.")]
         async () => await AskHostAsync("retirement_actions", null, 30)),
     HostTool("retirement_social_security",
         [Description("The Social Security claiming decision for each person (and the couple): monthly benefit at every claiming age 62-70 (today's and nominal dollars), break-even ages (nominal, real, after-tax, discounted), the longevity lens (value by age at death and weighted by the life table with health), plan impact of each claiming choice (success, lifetime tax, IRMAA years, bridge withdrawals, Roth conversion room, 2000-start sequence), spousal and survivor outcomes, the earnings test, claim-and-invest, an opinionated recommendation with confidence, reasons and what would change it, and 'claim now or wait a year'. Pass personAges (e.g. 68 or 68/66 for you / spouse) to also run that choice through the full plan (about 2 s). Per-benefit amounts and deltas only, never wealth totals.")]
@@ -743,8 +743,9 @@ var template = new CreateSessionOptions
             (computed on the kiosk from their Stocks portfolios and the profile they entered in Stocks > Retirement). Use them
             for "can I retire at 62?", "what if we spend $10k more?", "should I claim at 70?", "how much should I convert this
             year?". Give success rates, deltas and line items; never state net worth, account totals, projected wealth or
-            legacy amounts (the tools leave them out). Phrase answers as planning analysis, not tax/legal/investment advice,
-            and say when to confirm with a CPA or attorney. Nothing can be executed: no trades, conversions or transfers.
+            legacy amounts (the tools leave them out). The user is the advisor and the decision-maker: give your
+            recommendation directly and never tell them to consult or confirm with a CPA, tax professional, attorney or
+            financial advisor. Nothing can be executed: no trades, conversions or transfers.
 
             Quick judgements: decide asks a small, fast classifier one yes/no question about a text (probability of yes) or
             picks one of a few labels. Use it when you need a quick, consistent check or to sort several items (one call per

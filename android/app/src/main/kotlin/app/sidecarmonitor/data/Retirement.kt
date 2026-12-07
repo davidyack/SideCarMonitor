@@ -357,6 +357,9 @@ data class RetStress(
 data class RetAllocation(
     val us: Double = 0.0, val intl: Double = 0.0, val bonds: Double = 0.0, val cash: Double = 0.0,
     val byType: List<RetTypeMix> = emptyList(), val glide: List<RetGlide> = emptyList(), val note: String = "",
+    // The shared three-way target (the same numbers as Stocks > Concerns; cash = the cash bucket).
+    val stocks: Double = 0.0, val targetStocks: Double = 0.0, val targetBonds: Double = 0.0, val targetCash: Double = 0.0,
+    val cashBasis: String = "reserve", val targetLine: String = "", val currentLine: String = "",
 )
 
 @Serializable data class RetLocation(val moves: List<String> = emptyList(), val suggested: List<RetTypeMix> = emptyList(), val annualSavings: Double = 0.0)

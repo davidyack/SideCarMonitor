@@ -746,7 +746,7 @@ public static class OnTrack
                         l.Amount = premium;
                         var helps = sa > baseS + 0.005;
                         l.Summary = helps ? $"Buy an inflation-adjusted income annuity: about {M(premium)} for {M(premium * rate)} a year from {start}" : "An annuity floor doesn't help here";
-                        l.Detail = $"Covers {(premium * rate >= gap - 1 ? "the" : "part of the")} {M(gap)} a year gap between essential spending (incl. healthcare) and Social Security / pensions, for life. Payout of about {rate * 100:0.0}% a year is illustrative (real quotes vary); a TIPS ladder for the years before Social Security is the do-it-yourself alternative. Get quotes through a fee-only advisor.";
+                        l.Detail = $"Covers {(premium * rate >= gap - 1 ? "the" : "part of the")} {M(gap)} a year gap between essential spending (incl. healthcare) and Social Security / pensions, for life. Payout of about {rate * 100:0.0}% a year is illustrative (real quotes vary); a TIPS ladder for the years before Social Security is the do-it-yourself alternative. Compare quotes from several insurers.";
                         l.Changes = c;
                         l.Pain = 3;
                         l.CanAdopt = false;

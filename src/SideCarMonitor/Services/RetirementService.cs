@@ -259,7 +259,8 @@ public sealed class RetirementService
                 var h = byKey.GetValueOrDefault(hf.Symbol);
                 var name = h?.Name ?? snap.Quotes.GetValueOrDefault(hf.Symbol)?.Description;
                 var cls = AssetClassifier.Classify(hf.Symbol, name, hf.Kind);
-                lots.Add(new HoldingLot(hf.Symbol, name, hf.Kind, (double)v, hf.Cost is { } c ? (double)c : null, cls));
+                lots.Add(new HoldingLot(hf.Symbol, name, hf.Kind, (double)v, hf.Cost is { } c ? (double)c : null, cls,
+                    h is null ? null : (double)h.Shares, h?.Acquired, h?.Lots, h?.Maturity));
                 value += (double)v;
                 if (hf.Cost is { } cc) cost += (double)cc; else { costKnown = false; cost += (double)v; }
                 if (h?.Maturity is { } m && (earliest is null || m < earliest)) earliest = m;

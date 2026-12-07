@@ -586,8 +586,12 @@ public sealed class StocksInsights
             trade-off, say your confidence and what would change your mind. Use the rule-based concerns as input
             (agree, sharpen, or overrule them with a reason) and the research tools when they strengthen the argument.
             Stay honest: no invented facts or numbers. Taxable-only moves (tax-loss harvesting, gains) apply only to
-            taxable accounts; say so. One short "ask your CPA/advisor" line for tax-sensitive moves, without hedging
-            everything into mush.
+            taxable accounts; say so. The user is the advisor and makes the decisions: speak to them directly as the
+            decision-maker, never tell them to consult or ask a CPA, tax professional, attorney or financial advisor, and
+            don't hedge everything into mush.
+            The rule-based concerns and the retirement plan share one allocation target (stocks / bonds / cash, cash =
+            the plan's cash bucket) and the same tax-loss rules: don't contradict them. Never recommend spending the cash
+            bucket on stocks or new positions; take money from what's beyond it.
             """);
         sb.AppendLine();
         // Privacy: no fact here may let the total be worked out. The portfolio's $ day change next to its % would (total =
@@ -615,7 +619,12 @@ public sealed class StocksInsights
         foreach (var f in v.Monitor.Items.Take(4)) sb.AppendLine($"- Monitor finding {f.At:MMM d h:mm tt}: {f.Title}");
         if (v.Concerns is { } cs)
         {
-            sb.AppendLine($"- Allocation: stocks {cs.StockPct:0}% · bonds/CDs {cs.BondPct:0}% · cash {cs.CashPct:0}% of what's in Stocks; target stocks ~{cs.TargetStockPct:0}% ({(cs.TargetFromPlan ? "retirement plan glide path" : "default 60/40, no plan target")}){(cs.Age is { } age ? $"; age {age}" : "")}.");
+            sb.AppendLine($"- Allocation: stocks {cs.StockPct:0}% · bonds {cs.BondPct:0}% · cash and short-term {cs.CashPct:0}% " +
+                          (cs.MixFromPlan ? "of the household's investments as the retirement plan counts them" : "of what's in Stocks") +
+                          $"; {cs.TargetLine ?? $"target stocks ~{cs.TargetStockPct:0}%"}{(cs.Age is { } age ? $"; age {age}" : "")}." +
+                          (cs.MixFromPlan && cs.StocksOnly is { } so ? $" In Stocks alone: {AllocationTargets.Line(so)}." : ""));
+            if (cs.BucketYears is > 0 and var by)
+                sb.AppendLine($"- Cash bucket: the plan keeps {by:0.#} years of the essential-spending gap in cash and a T-bill / CD ladder; that money is not available for new positions.");
             if (cs.Accounts.Count > 0) sb.AppendLine("- Accounts (tax type): " + string.Join(", ", cs.Accounts.Select(a => $"{a.Name} ({a.TaxType ?? "not set"})")) + ".");
             if (cs.Retirement is { } rh) sb.AppendLine($"- Retirement plan: {rh}.");
             sb.AppendLine($"- Cash yield now ~{cs.CashYield:0.0}% ({(cs.CashYieldMeasured ? "measured from BIL" : "assumed")}).");
@@ -650,7 +659,7 @@ public sealed class StocksInsights
             Reply with ONLY one JSON object:
             {"story":"<2-4 sentences>","watch":["<short item: what and when>", "..."],"sources":[{"title":"...","url":"https://..."}],
              "verdict":"<one line, e.g. Overall: solid but too conservative and too much cash — fix those two first.>",
-             "changes":[{"title":"<the specific action with target and size>","why":"<reasoning with the numbers; why it ranks here>","tradeoff":"<what you give up>","ask":"<what to ask a CPA/advisor, or empty>","confidence":"high|medium|low","changeMyMind":"<what would change this view>"}]}
+             "changes":[{"title":"<the specific action with target and size>","why":"<reasoning with the numbers; why it ranks here>","tradeoff":"<what you give up>","confidence":"high|medium|low","changeMyMind":"<what would change this view>"}]}
             watch: 1-3 items (earnings, ex-dates, macro data, levels); sources: the news you relied on; changes: 3-6, most important first.
             """);
         return sb.ToString();
@@ -938,6 +947,7 @@ public sealed class StocksInsights
                     Closes = h.IsManual ? [] : closes.GetValueOrDefault(sym) ?? [], Dividends = divs,
                     NextEarnings = fund?.Events.FirstOrDefault(e => e.Earnings && e.Date >= today)?.Date,
                     NextExDate = PortfolioAnalytics.NextExDividend(divs, today)?.Date,
+                    Acquired = h.Acquired, Lots = h.Lots ?? [],
                 });
             }
             accounts.Add(new ConcernAccount(v.Portfolio.Id, v.Portfolio.Name, TaxOf(v.Portfolio), hs));
@@ -961,10 +971,13 @@ public sealed class StocksInsights
             EquityDetractors1y = eqFigs.Count > 0 ? PortfolioAnalytics.Period(eqFigs, closes, today.AddYears(-1).AddDays(1)).Detractors : [],
             Clusters = clusters,
             Risk = _risk, RiskTarget = _riskTarget,
+            Plan = profile is null ? null : SideCarTasks.Retirement.PlanAllocations.From(results),
+            Rates = results is { ThisYear.MarginalRate: > 0 } ? TaxRates.FromMarginal(results.ThisYear.MarginalRate, results.ThisYear.Bracket) : null,
         };
         var all = PortfolioConcerns.Evaluate(input).ToList();
         if (YearEndConcern(today) is { } ye) all.Insert(0, ye);
         _lastConcerns = all;
+        var mix = PortfolioConcerns.Mix(input);
         var amounts = SensitiveAmounts();
         string Clean(string s) => MonitorPrivacy.Redact(s, amounts);
         Dictionary<string, ConcernMark> marks;
@@ -972,25 +985,53 @@ public sealed class StocksInsights
         var now = DateTime.Now;
         var visible = all.Where(c => !PortfolioConcerns.IsDismissed(c, marks.GetValueOrDefault(c.Id), now)).ToList();
         var heldStocks = accounts.SelectMany(a => a.Holdings.Where(h => h.Kind == HoldingKinds.Stock && h.Price is > 0).Select(h => h.Symbol)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var items = visible.Select(c => new ConcernView(c.Id, c.Severity, c.Category, Clean(c.Title), Clean(c.Detail), Clean(c.Recommendation),
-            c.Holdings, c.Accounts, c.Confidence, c.Options.Select(o => o with { Label = Clean(o.Label), Description = Clean(o.Description) }).ToList(), c.Recommended,
-            PortfolioConcerns.AlreadySent(c, marks.GetValueOrDefault(c.Id)) ? marks[c.Id].SentAt : null, DrillsFor(c, heldStocks))).ToList();
+        // Advice the retirement planner already put in Workstream (same kind, last 30 days) shows as sent from there.
+        var plannerSent = PlannerSends();
+        var items = visible.Select(c =>
+        {
+            var own = PortfolioConcerns.AlreadySent(c, marks.GetValueOrDefault(c.Id)) ? marks[c.Id].SentAt : null;
+            var cover = own is null ? AdviceOverlap.CoveredBy(AdviceOverlap.KindOfConcern(c.Id), AdviceOverlap.ByInsights, plannerSent, now) : null;
+            return new ConcernView(c.Id, c.Severity, c.Category, Clean(c.Title), Clean(c.Detail), Clean(c.Recommendation),
+                c.Holdings, c.Accounts, c.Confidence, c.Options.Select(o => o with { Label = Clean(o.Label), Description = Clean(o.Description) }).ToList(), c.Recommended,
+                own ?? cover?.At, DrillsFor(c, heldStocks), cover is not null ? AdviceOverlap.ByPlanner : null);
+        }).ToList();
 
-        var held = accounts.SelectMany(a => a.Holdings).Where(h => h.Value is > 0).ToList();
-        var total = held.Sum(h => h.Value!.Value);
-        decimal Pct(Func<ConcernHolding, bool> f) => total > 0 ? Math.Round(held.Where(f).Sum(h => h.Value!.Value) / total * 100m, 1) : 0m;
         string? retirement = results is null ? null
             : $"{results.Headline.Verdict} ({results.Headline.Success * 100:0}% success, retiring at {results.Headline.RetireAge:0})" +
-              (results.Allocation.Note.Length > 0 ? "; " + results.Allocation.Note : "");
+              (results.Allocation.Note.Length > 0 ? "; " + results.Allocation.Note : "") +
+              (results.Bucket.Years > 0 ? $"; cash bucket {results.Bucket.Years:0.#} years of the essential-spending gap ({(results.Bucket.Active ? $"{results.Bucket.CoveredYears:0.#} years covered now" : $"starts {results.Bucket.StartYear}")})" : "");
         return new ConcernsView(items, all.Count - visible.Count,
             story?.Verdict is { Length: > 0 } vd ? Clean(vd) : null,
-            (story?.Changes ?? []).Select(ch => ch with { Title = Clean(ch.Title), Why = Clean(ch.Why), Tradeoff = Clean(ch.Tradeoff), Ask = Clean(ch.Ask), ChangeMyMind = Clean(ch.ChangeMyMind) }).ToList(),
+            (story?.Changes ?? []).Select(ch => ch with { Title = Clean(ch.Title), Why = Clean(ch.Why), Tradeoff = Clean(ch.Tradeoff), ChangeMyMind = Clean(ch.ChangeMyMind) }).ToList(),
             story?.Changes is { Count: > 0 } ? story.AsOf : null,
-            Pct(PortfolioConcerns.IsEquity), Pct(PortfolioConcerns.IsBond), Pct(PortfolioConcerns.IsCashLike),
-            target ?? PortfolioConcerns.DefaultTargetStockPct, target is not null, age, cashYield, measured,
+            (decimal)mix.Current.Stocks, (decimal)mix.Current.Bonds, (decimal)mix.Current.Cash,
+            mix.Target.Stocks, mix.FromPlan, age, cashYield, measured,
             accounts.Select(a => new ConcernAccountView(a.Id, a.Name, a.TaxType)).ToList(), retirement is null ? null : Clean(retirement),
             WorkStream?.Invoke() is not null,
-            (story?.Changes ?? []).Select(ch => ChangeDrills(ch.Title, heldStocks, accounts)).ToList());
+            (story?.Changes ?? []).Select(ch => ChangeDrills(ch.Title, heldStocks, accounts)).ToList(),
+            mix.Target.Bonds, mix.Target.Cash, mix.TargetLine, input.Plan is not null, mix.StocksOnly, input.Plan?.BucketYears);
+    }
+
+    /// <summary>The plan's allocation (target, household mix, bucket) as Concerns, pitches and options ideas use it; null without a ready plan.</summary>
+    public PlanAllocation? PlanAllocation()
+    {
+        var ret = Retirement?.Invoke();
+        return ret is { HasProfile: true, Results: { Ready: true } r } ? SideCarTasks.Retirement.PlanAllocations.From(r) : null;
+    }
+
+    /// <summary>Workstream cards the retirement planner sent (key → when), for <see cref="AdviceOverlap"/>.</summary>
+    public Func<IReadOnlyDictionary<string, DateTime>>? RetirementCardsSent { get; set; }
+
+    private List<AdviceSent> PlannerSends()
+    {
+        try { return RetirementCardsSent?.Invoke() is { } m ? AdviceOverlap.FromCards(m).ToList() : []; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return []; }
+    }
+
+    /// <summary>Concern sends (id → when), for the retirement planner's own overlap check.</summary>
+    public IReadOnlyDictionary<string, DateTime> ConcernSends()
+    {
+        lock (_lock) return _state.Concerns.Where(kv => kv.Value.SentAt is not null).ToDictionary(kv => kv.Key, kv => kv.Value.SentAt!.Value);
     }
 
     /// <summary>Drill-downs a concern opens ("See options"): the ladder, year-end tax, risk or missing-basis views by
@@ -1084,6 +1125,9 @@ public sealed class StocksInsights
         var view = Build(force: true).Concerns;
         var raw = _lastConcerns.FirstOrDefault(c => c.Id == id);
         var c = view?.Items.FirstOrDefault(x => x.Id == id);
+        // The retirement planner already sent the same advice to Workstream within 30 days: don't send it twice.
+        if (AdviceOverlap.CoveredBy(AdviceOverlap.KindOfConcern(id), AdviceOverlap.ByInsights, PlannerSends(), DateTime.Now) is { } cover)
+            return new(null, AlreadySent: true, SentAt: cover.At);
         lock (_lock)
         {
             if (raw is not null && PortfolioConcerns.AlreadySent(raw, _state.Concerns.GetValueOrDefault(id))) return new(null, AlreadySent: true, SentAt: _state.Concerns[id].SentAt);
@@ -1295,7 +1339,7 @@ public sealed record InsightsView(StoryView Story, MarketStrip Market, IReadOnly
 /// <summary>One concern as the apps show it (masked text; <see cref="SentAt"/> when it's already in Workstream).</summary>
 public sealed record ConcernView(string Id, string Severity, string Category, string Title, string Detail, string Recommendation,
     IReadOnlyList<ConcernRef> Holdings, IReadOnlyList<string> Accounts, string Confidence, IReadOnlyList<ConcernOption> Options, string Recommended, DateTime? SentAt,
-    IReadOnlyList<DrillLink>? Drills = null);
+    IReadOnlyList<DrillLink>? Drills = null, string? SentBy = null);
 /// <summary>A drill-down a concern or change opens: the button's label and the document path (GET).</summary>
 public sealed record DrillLink(string Label, string Path);
 public sealed record ConcernAccountView(string Id, string Name, string? TaxType);
@@ -1313,7 +1357,8 @@ public sealed record RiskView(double Vol, double Beta, double EquityEquivalentPc
 /// </summary>
 public sealed record ConcernsView(IReadOnlyList<ConcernView> Items, int Dismissed, string? Verdict, IReadOnlyList<InsightChange> Changes, DateTime? ChangesAsOf,
     decimal StockPct, decimal BondPct, decimal CashPct, double TargetStockPct, bool TargetFromPlan, int? Age, decimal CashYield, bool CashYieldMeasured,
-    IReadOnlyList<ConcernAccountView> Accounts, string? Retirement, bool CanSend, IReadOnlyList<IReadOnlyList<DrillLink>>? ChangeDrills = null);
+    IReadOnlyList<ConcernAccountView> Accounts, string? Retirement, bool CanSend, IReadOnlyList<IReadOnlyList<DrillLink>>? ChangeDrills = null,
+    double TargetBondPct = 0, double TargetCashPct = 0, string? TargetLine = null, bool MixFromPlan = false, AllocationMix? StocksOnly = null, double? BucketYears = null);
 /// <summary>One maturity window ("7d" next 7 days, "30d" 8-30 days, "90d" 31-90 days, "later", "matured") and its CDs / bonds.</summary>
 public sealed record MaturityBucketView(string Key, string Label, decimal Face, IReadOnlyList<LadderItem> Items);
 /// <summary>Upcoming CD / bond maturities as one line ("$25K next 7 days · $32K in 8–30 days · $40K later") that expands

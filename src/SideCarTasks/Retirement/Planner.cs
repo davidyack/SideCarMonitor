@@ -22,7 +22,7 @@ public sealed class PlanOptions
 /// </summary>
 public static class Planner
 {
-    public const string Disclaimer = "Planning analysis from your inputs and stated assumptions — not tax, legal or investment advice. Confirm tax moves with a CPA and estate documents with an attorney; consider a fee-only fiduciary for a second opinion.";
+    public const string Disclaimer = "Planning analysis from your inputs and stated assumptions: estimates, with tax rules simplified. Nothing is executed.";
     public const double TargetSuccess = 0.85;
 
     public static PlanResult Run(RetirementProfile profile, IReadOnlyList<AccountBalance> accounts, DateOnly today, PlanOptions? options = null)

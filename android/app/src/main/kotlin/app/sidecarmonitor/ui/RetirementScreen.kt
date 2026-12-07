@@ -849,6 +849,8 @@ private fun InvestingSection(plan: RetPlan) {
             "US ${pct1(a.us)}" to RetColors.Us, "International ${pct1(a.intl)}" to RetColors.Intl,
             "Bonds ${pct1(a.bonds)}" to RetColors.Bonds, "Cash ${pct1(a.cash)}" to RetColors.Cash,
         ))
+        // The same lines as Stocks > Insights > Concerns (one shared three-way target, cash = the bucket).
+        if (a.targetLine.isNotBlank()) Text("${a.currentLine} (household) · ${a.targetLine}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp)
         a.byType.forEach { t ->
             Text(taxTypeLabel(t.type), fontSize = 13.sp, color = SideCarColors.Muted, modifier = Modifier.padding(top = 4.dp))
             RetMixBar(t.us, t.intl, t.bonds, t.cash)
@@ -947,7 +949,6 @@ private fun ActionsSection(plan: RetPlan) {
                     Column(Modifier.padding(start = 10.dp).weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(a.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         if (a.detail.isNotBlank()) Text(a.detail, fontSize = 13.sp, color = SideCarColors.Muted, lineHeight = 18.sp)
-                        a.consult?.let { Badge("Ask your $it", SideCarColors.Mauve) }
                     }
                 }
             }
@@ -965,7 +966,6 @@ private fun RecommendationRow(r: RetRecommendation, compact: Boolean) {
                 else -> Badge("Later", SideCarColors.Steel)
             }
             if (r.category.isNotBlank()) Badge(r.category.replaceFirstChar { it.uppercase() }, categoryColor(r.category).copy(alpha = 0.6f))
-            r.consult?.let { Badge("Ask your $it", SideCarColors.Mauve) }
         }
         Text(r.title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         if (r.impact > 0) Text("≈ ${RetFormat.money(r.impact)} ${r.impactLabel}", fontSize = 14.sp, color = SideCarColors.Ok)
