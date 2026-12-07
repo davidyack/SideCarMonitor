@@ -104,7 +104,7 @@ public sealed partial class StocksPage
         left.Children.Add(CalendarPanel(v.Calendar, v.Maturities));
         right.Children.Add(PerformancePanel(v.Performance));
         right.Children.Add(IncomePanel(v.Income, v.Maturities));
-        right.Children.Add(MonitorInsightPanel(v.Monitor));
+        right.Children.Add(MonitorInsightPanel(v.Monitor, snap));
         Grid.SetColumn(right, 1);
         cols.Children.Add(left);
         cols.Children.Add(right);
@@ -301,7 +301,23 @@ public sealed partial class StocksPage
         {
             var hp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             foreach (var h in syms) hp.Children.Add(Btn("", h.Symbol, "PanelBorder", () => OpenHoldingIn(snap, h.Symbol, h.PortfolioId)));
-            s.Children.Add(HScroll(hp));
+            if (c.SetRates is not { Count: > 0 }) s.Children.Add(HScroll(hp));
+        }
+        // "Set the interest rate on N cash holdings": each one gets its own Set rate right here.
+        foreach (var t in c.SetRates ?? [])
+        {
+            var row = new Grid { ColumnSpacing = 10 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var label = Text($"{t.Name} · {t.Account}" + (t.Rate is { } r ? $" · {r.ToString("0.##", Us)}%" : " · rate unknown"), "FontCaption", "MutedText");
+            label.VerticalAlignment = VerticalAlignment.Center;
+            label.TextWrapping = TextWrapping.Wrap;
+            row.Children.Add(label);
+            Button? set = null;
+            set = Btn("", "Set rate", "TileCobalt", () => ShowSetRate(set!, t));
+            Grid.SetColumn(set, 1);
+            row.Children.Add(set);
+            s.Children.Add(row);
         }
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         if (c.SentAt is { } sent)
@@ -343,6 +359,47 @@ public sealed partial class StocksPage
         };
     }
 
+    /// <summary>A small touch flyout to set a cash holding's interest rate (APY %): saves the holding with the rate as of
+    /// today, and Insights redraws (the finding shrinks or goes).</summary>
+    private void ShowSetRate(FrameworkElement anchor, RateTarget t)
+    {
+        var body = new StackPanel { Spacing = 10, Width = Res<double>("TouchTarget") * 7 };
+        body.Children.Add(Text($"Interest rate for {t.Name}", "FontBody", "MutedText", bold: true));
+        body.Children.Add(Caption($"{t.Account} · the APY on your statement, in percent (e.g. 4.1)", "MutedText"));
+        var box = Box("APY %", t.Rate?.ToString("0.##", Us) ?? "", number: true);
+        FocusLater(box);
+        body.Children.Add(box);
+        var note = Caption("", "TileAmber");
+        body.Children.Add(note);
+        var flyout = new Flyout { Content = body, Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Auto };
+        void Save()
+        {
+            if (!decimal.TryParse(box.Text.Trim().TrimEnd('%'), System.Globalization.NumberStyles.Number, Us, out var rate) || rate < 0 || rate > 25)
+            {
+                note.Text = "Enter the APY in percent, between 0 and 25.";
+                return;
+            }
+            if (_svc?.Find(t.PortfolioId)?.Holdings.FirstOrDefault(h => h.Symbol.Equals(t.Symbol, StringComparison.OrdinalIgnoreCase)) is not { } held)
+            {
+                note.Text = "That holding is gone.";
+                return;
+            }
+            var copy = held.Copy();
+            copy.Rate = rate;
+            copy.RateAsOf = DateOnly.FromDateTime(DateTime.Today);
+            _svc.UpdateHolding(t.PortfolioId, held.Symbol, copy);
+            _concernNote = $"Saved: {t.Name} pays {rate.ToString("0.##", Us)}%.";
+            flyout.Hide();
+            Render(top: false);
+        }
+        box.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) Save(); };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        buttons.Children.Add(Btn("", "Save", "TileCobalt", Save));
+        buttons.Children.Add(Btn("", "Cancel", "PanelBorder", () => flyout.Hide()));
+        body.Children.Add(buttons);
+        flyout.ShowAt(anchor);
+    }
+
     /// <summary>"Risk, position by position": the risk drill-down's blocks inline, with the full view one tap away.</summary>
     private UIElement RiskPanel(StocksDrilldowns dd)
     {
@@ -370,6 +427,48 @@ public sealed partial class StocksPage
         OpenHolding(snap, symbol);
     }
 
+    /// <summary>The story as paragraphs and bullets (<see cref="InsightStory.Blocks"/>), tickers tappable.</summary>
+    private static UIElement StoryText(string text)
+    {
+        var sp = new StackPanel { Spacing = 6 };
+        foreach (var b in InsightStory.Blocks(text))
+        {
+            var tb = Tick(new TextBlock { Text = b.Text, FontSize = Font("FontBody"), TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), LineHeight = Font("FontBody") * 1.35 });
+            if (!b.Bullet) { sp.Children.Add(tb); continue; }
+            var g = new Grid { ColumnSpacing = 10, Margin = new Thickness(8, 0, 0, 0) };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.Children.Add(new TextBlock { Text = "•", FontSize = Font("FontBody"), Foreground = Res<Brush>("AccentText") });
+            Grid.SetColumn(tb, 1);
+            g.Children.Add(tb);
+            sp.Children.Add(g);
+        }
+        return sp;
+    }
+
+    /// <summary>"Moves to consider" on a big day: each action (ticker tappable), size, why and the risk, in its own block.</summary>
+    private static UIElement MovesBlock(IReadOnlyList<InsightMove> moves)
+    {
+        var sp = new StackPanel { Spacing = 8, Padding = new Thickness(14, 10, 14, 12) };
+        sp.Children.Add(Text("Moves to consider today", "FontBody", "TileAmber", bold: true));
+        var n = 0;
+        foreach (var m in moves)
+        {
+            n++;
+            var row = new StackPanel { Spacing = 2 };
+            row.Children.Add(Tick(new TextBlock { Text = $"{n}. {m.Action}" + (m.Size.Length > 0 ? $" ({m.Size})" : ""), FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) }));
+            if (m.Why.Length > 0) row.Children.Add(TText(m.Why, "FontCaption", "MutedText"));
+            if (m.Risk.Length > 0) row.Children.Add(TText("Risk: " + m.Risk, "FontCaption", "MutedText"));
+            sp.Children.Add(row);
+        }
+        sp.Children.Add(Caption("Ideas for you to decide on; SideCar never trades.", "MutedText"));
+        return new Border
+        {
+            Child = sp, BorderBrush = Res<Brush>("TileAmber"), BorderThickness = new Thickness(4, 0, 0, 0), CornerRadius = new CornerRadius(4),
+            Background = Res<Brush>("PanelBorder") is SolidColorBrush pb ? new SolidColorBrush(pb.Color) { Opacity = 0.35 } : null,
+        };
+    }
+
     private UIElement StoryPanel(StoryView s)
     {
         var p = new StackPanel { Spacing = 8 };
@@ -395,8 +494,11 @@ public sealed partial class StocksPage
             head.Children.Add(refresh);
         }
         p.Children.Add(head);
+        if (s.Alerts is { Count: > 0 } alerts)
+            foreach (var a in alerts.TakeLast(4))
+                p.Children.Add(TText("⚡ " + a.Title + (a.Detail.Length > 0 ? " · " + a.Detail : ""), "FontCaption", "TileAmber"));
         if (s.Text is { Length: > 0 } text)
-            p.Children.Add(Tick(new TextBlock { Text = text, FontSize = Font("FontBody"), TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), LineHeight = Font("FontBody") * 1.35 }));
+            p.Children.Add(StoryText(text));
         else
             p.Children.Add(Caption(s.Status switch
             {
@@ -404,6 +506,7 @@ public sealed partial class StocksPage
                 "off" => s.RefreshProblem ?? "Today's story needs the assistant.",
                 _ => "No story yet. It's written after the open, at midday and after the close on trading days, or tap Refresh insights.",
             }, "MutedText"));
+        if (s.Moves is { Count: > 0 } moves) p.Children.Add(MovesBlock(moves));
         if (s.Watch.Count > 0)
         {
             p.Children.Add(Label("Watch next"));
@@ -639,34 +742,98 @@ public sealed partial class StocksPage
             items = items.Where(i => i.Kind != "maturity").ToList();
         }
         if (items.Count == 0) { p.Children.Add(Caption("Nothing in the next 30 days.", "MutedText")); return Panel(p); }
-        // Holidays, earnings and maturities first; estimated ex-dates fill the rest.
-        var shown = items.Where(i => i.Kind != "exdiv" || !i.Text.EndsWith("(est.)", StringComparison.Ordinal)).Take(14).ToList();
+        // Holidays, earnings and maturities; estimated ex-dates are left to Income. The next 7 days show; the rest
+        // folds into "See N more" (open / closed remembered while the app runs).
+        var list = items.Where(i => i.Kind != "exdiv" || !i.Text.EndsWith("(est.)", StringComparison.Ordinal)).ToList();
         var restEst = items.Count(i => i.Kind == "exdiv" && i.Text.EndsWith("(est.)", StringComparison.Ordinal));
-        foreach (var day in shown.GroupBy(i => i.Date))
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var near = list.Where(i => i.Date <= today.AddDays(7)).ToList();
+        var later = list.Where(i => i.Date > today.AddDays(7)).ToList();
+        void Days(IEnumerable<CalendarItem> part)
         {
-            p.Children.Add(Text(day.Key == DateOnly.FromDateTime(DateTime.Today) ? "Today" : day.Key.ToString("ddd MMM d", Us), "FontCaption", "AccentText", bold: true));
-            foreach (var i in day)
+            foreach (var day in part.GroupBy(i => i.Date))
             {
-                var glyph = i.Kind switch { "earnings" => "◆", "exdiv" => "$", "maturity" => "⏳", "holiday" => "⛔", "earlyclose" => "◐", _ => "•" };
-                var brush = i.Kind is "holiday" or "earlyclose" or "maturity" ? "TileAmber" : "MutedText";
-                p.Children.Add(Text($"  {glyph} {i.Text}" + (i.Detail is { Length: > 0 } d && i.Kind == "maturity" ? $" · {d}" : ""), "FontCaption", brush));
+                p.Children.Add(Text(day.Key == today ? "Today" : day.Key.ToString("ddd MMM d", Us), "FontCaption", "AccentText", bold: true));
+                foreach (var i in day)
+                {
+                    var glyph = i.Kind switch { "earnings" => "◆", "exdiv" => "$", "maturity" => "⏳", "holiday" => "⛔", "earlyclose" => "◐", _ => "•" };
+                    var brush = i.Kind is "holiday" or "earlyclose" or "maturity" ? "TileAmber" : "MutedText";
+                    p.Children.Add(Text($"  {glyph} {i.Text}" + (i.Detail is { Length: > 0 } d && i.Kind == "maturity" ? $" · {d}" : ""), "FontCaption", brush));
+                }
             }
+        }
+        if (near.Count == 0) p.Children.Add(Caption("Nothing in the next 7 days.", "MutedText"));
+        Days(near);
+        if (later.Count > 0)
+        {
+            if (_calendarMore) Days(later.Take(40));
+            p.Children.Add(Btn("", _calendarMore ? "See less" : $"See {later.Count} more", "PanelBorder", () => { _calendarMore = !_calendarMore; Render(top: false); }));
         }
         if (restEst > 0) p.Children.Add(Caption($"+{restEst} projected ex-dividend dates (see Income).", "MutedText"));
         return Panel(p);
     }
 
-    private UIElement MonitorInsightPanel(MonitorView m)
+    /// <summary>Calendar items after the next 7 days are shown (remembered while the app runs).</summary>
+    private bool _calendarMore;
+
+    /// <summary>
+    /// "Position monitor": each monitored holding (tap the symbol for the holding: name, last reviewed, next check,
+    /// sensitivity, the last look's reason and outcome), then the recent runs (time, symbols, reason, result, card kind;
+    /// a card-producing one opens Workstream), or why there are none yet.
+    /// </summary>
+    private UIElement MonitorInsightPanel(MonitorView m, StocksService.StocksSnapshot snap)
     {
         var p = new StackPanel { Spacing = 6 };
         p.Children.Add(PanelTitle("Position monitor"));
         p.Children.Add(Text(m.Monitored == 0 ? "No positions monitored yet" : $"{m.Monitored} position{(m.Monitored == 1 ? "" : "s")} monitored", "FontBody", "MutedText", bold: true));
-        if (m.Enabled) p.Children.Add(Caption($"{m.TurnsToday} of {m.DailyTurns} monitor looks used today.", "MutedText"));
-        if (m.Items.Count == 0)
-            p.Children.Add(Caption(m.Monitored == 0 ? "Turn Monitor on for a holding (open it from Accounts) and SideCar watches it like a portfolio manager." : "No findings in the last two weeks: nothing needed your attention.", "MutedText"));
-        foreach (var f in m.Items.Take(5))
-            p.Children.Add(TText($"{f.At.ToString(f.At.Date == DateTime.Today ? "h:mm tt" : "MMM d", Us)} · {f.Title}", "FontCaption", f.Card.StartsWith("decision", StringComparison.Ordinal) ? "TileAmber" : "MutedText"));
-        if (m.Items.Count > 0 && WorkStreamRequested is { } open) p.Children.Add(Btn("", "Open Workstream", "PanelBorder", open));
+        if (m.Enabled) p.Children.Add(Caption($"{m.TurnsToday} of {m.DailyTurns} monitor looks used today" + (m.LastSweep is { } ls ? $" · last sweep {ls}" : "") + ".", "MutedText"));
+        if (m.Monitored == 0)
+            p.Children.Add(Caption("Turn Monitor on for a holding (open it from Accounts) and SideCar watches it like a portfolio manager.", "MutedText"));
+        string When(DateTime t) => t.ToString(t.Date == DateTime.Today ? "h:mm tt" : "MMM d h:mm tt", Us);
+        foreach (var h in m.MonitoredList ?? [])
+        {
+            var row = new StackPanel { Spacing = 2, Padding = new Thickness(0, 4, 0, 4) };
+            var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            head.Children.Add(Btn("", "◉ " + h.Symbol, "TileCobalt", () => OpenHoldingIn(snap, h.Symbol, h.PortfolioId)));
+            var name = h.Name is { Length: > 0 } n && !n.Equals(h.Symbol, StringComparison.OrdinalIgnoreCase) ? n : null;
+            var line = string.Join(" · ", new[] { name, string.Join(", ", h.Accounts) }.Where(x => x is { Length: > 0 }));
+            if (line.Length > 0) { var t = Caption(line, "MutedText"); t.VerticalAlignment = VerticalAlignment.Center; head.Children.Add(t); }
+            row.Children.Add(HScroll(head));
+            var facts = new List<string> { h.LastReviewed is { } lr ? "Reviewed " + When(lr) : h.HasFile ? "Not reviewed yet" : "Setup pending (no position file yet)" };
+            if (h.Sensitivity is { } s) facts.Add($"sensitivity {s.ToString("0.##", Us)}");
+            row.Children.Add(Caption(string.Join(" · ", facts), "MutedText"));
+            if (h.NextCheck is { Length: > 0 } nc) row.Children.Add(TText("Next check: " + nc, "FontCaption", "MutedText"));
+            if (h.LastLook is { } look) row.Children.Add(Caption($"Last look{(h.LastLookAt is { } la ? " " + When(la) : "")}: {look}", "MutedText"));
+            p.Children.Add(row);
+        }
+        var runs = m.Runs ?? [];
+        if (m.Empty is { } why) p.Children.Add(Caption(why, "TileAmber"));
+        if (runs.Count > 0)
+        {
+            p.Children.Add(Label("Recent looks"));
+            foreach (var r in runs.Take(10))
+            {
+                var card = r.Card is "" or "none" ? "nothing published" : r.Card;
+                var text = $"{When(r.At)} · {string.Join(", ", r.Symbols.Take(4))}{(r.Symbols.Count > 4 ? $" +{r.Symbols.Count - 4}" : "")} · {r.Kind} · {(r.Result == "ok" ? card : r.Result)}"
+                           + (r.Title.Length > 0 ? " · " + r.Title : "");
+                var published = r.Card is not ("" or "none") && !r.Card.EndsWith("activity", StringComparison.Ordinal);
+                if (published && WorkStreamRequested is { } open)
+                {
+                    var b = new Button
+                    {
+                        Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = Font("FontCaption"), Foreground = Res<Brush>(r.Card.StartsWith("decision", StringComparison.Ordinal) ? "TileAmber" : "AccentText") },
+                        HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
+                        MinHeight = Res<double>("TouchTarget"), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0), Padding = new Thickness(0),
+                    };
+                    b.Click += (_, _) => open();
+                    p.Children.Add(b);
+                }
+                else p.Children.Add(TText(text, "FontCaption", r.Result.StartsWith("error", StringComparison.Ordinal) ? "TileAmber" : "MutedText"));
+            }
+        }
+        else if (m.Items.Count == 0 && m.Monitored > 0 && m.Empty is null)
+            p.Children.Add(Caption("No findings in the last two weeks: nothing needed your attention.", "MutedText"));
+        if (runs.Any(r => r.Card is not ("" or "none")) && WorkStreamRequested is { } ws) p.Children.Add(Btn("", "Open Workstream", "PanelBorder", ws));
         return Panel(p);
     }
 
