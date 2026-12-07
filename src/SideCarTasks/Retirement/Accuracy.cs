@@ -70,6 +70,17 @@ public sealed class AssumedValue
 /// </summary>
 public static class Accuracy
 {
+    /// <summary>Where the typical spending figure came from, e.g. "70% of the $184,000 pay entered for Pat".</summary>
+    private static string TypicalBasis(RetirementProfile p)
+    {
+        var who = new List<(string Name, double Pay)>();
+        if (p.Primary is { } a && a.Wages + a.BusinessIncome > 0) who.Add(("you", a.Wages + a.BusinessIncome));
+        if (p.Married && p.Spouse is { } b && b.Wages + b.BusinessIncome > 0) who.Add((string.IsNullOrWhiteSpace(b.Name) ? "your spouse" : b.Name, b.Wages + b.BusinessIncome));
+        if (who.Count == 0) return $"a standard figure for a {(p.Married ? "couple" : "single person")}, since no pay is entered";
+        var pay = who.Sum(w => w.Pay);
+        return $"70% of the ${Math.Round(pay):N0} a year of pay entered for {string.Join(" and ", who.Select(w => w.Name))}, a common rule of thumb for keeping the same lifestyle";
+    }
+
     public const string Birth = "birth", Ss = "ss", Accounts = "accounts", Spending = "spending", Outside = "outside", Income = "income",
         Healthcare = "healthcare", Magi = "magi", Basis = "basis", Work = "work";
 
@@ -125,19 +136,31 @@ public static class Accuracy
 
         // ---- Social Security ----
         var ssOpen = new List<(int I, string Who, double Pia, bool Typical)>();
+        var ssDone = new List<string>();
         foreach (var (x, i, who, _) in people)
         {
             var r = SsInputs.Resolve(x, today);
+            var whose = i == 0 ? "Your" : who + "'s";
+            if (r.Source == PiaSources.Earnings) ssDone.Add($"{whose} benefit comes from the earnings record ({x.SsStatement?.Earnings.Count ?? 0} years) ✓.");
+            else if (r.Source == PiaSources.Statement) ssDone.Add($"{whose} benefit comes from the statement ✓.");
+            else if (r.Source == PiaSources.Entered) ssDone.Add($"{whose} benefit is the amount you typed ✓.");
             if (r.Source == PiaSources.Estimate) ssOpen.Add((i, who, r.Pia, x.Wages + x.BusinessIncome <= 0));
             else if (r.Source == PiaSources.None && !x.NoSocialSecurity) ssOpen.Add((i, who, 0, false));
             foreach (var n in r.Notes.Where(n => n.Contains("don't quite agree") || n.Contains("earnings record works out"))) o.Warnings.Add($"{(i == 0 ? "Your" : who + "'s")} Social Security: {n}");
         }
         {
-            var item = new ImproveItem { Id = Ss, Section = "ss", Weight = 20, Action = "Add your statement", Title = "Add your Social Security statement" };
-            if (ssOpen.Count == 0) item.Status = "done";
+            // Name whose statement is missing: "your" earnings record may be in while the spouse's benefit is still a guess.
+            var onlySpouse = ssOpen.Count > 0 && ssOpen.All(s => s.I != 0);
+            var item = new ImproveItem
+            {
+                Id = Ss, Section = "ss", Weight = 20,
+                Action = onlySpouse ? $"Add {ssOpen[0].Who}'s statement" : "Add your statement",
+                Title = onlySpouse ? $"Add {ssOpen[0].Who}'s Social Security statement" : "Add your Social Security statement",
+            };
+            if (ssOpen.Count == 0) { item.Status = "done"; item.Detail = string.Join(" ", ssDone); }
             else
             {
-                item.Detail = string.Join(" ", ssOpen.Select(s => s.Pia > 0
+                item.Detail = (ssDone.Count > 0 ? string.Join(" ", ssDone) + " " : "") + string.Join(" ", ssOpen.Select(s => s.Pia > 0
                     ? $"{(s.I == 0 ? "Your plan assumes" : s.Who + ": the plan assumes")} {M(s.Pia)}/mo at full retirement age ({(s.Typical ? "a typical benefit" : "estimated from pay")})."
                     : $"{(s.I == 0 ? "You have" : s.Who + " has")} no benefit counted ({(p.Married ? "only a spousal benefit" : "nothing")}).")) + " The my Social Security statement (ssa.gov/myaccount) gives the real figures; import a picture or PDF, or type the amounts.";
                 if (paths > 0 && ssOpen.Any(s => s.Pia > 0))
@@ -178,7 +201,7 @@ public static class Accuracy
             if (confirmed.Contains(Spending)) item.Status = "done";
             else
             {
-                item.Detail = (p.SpendingTypical ? $"The plan uses a typical {M(total)} a year" : $"Your {M(total)} a year is split") + $" as {M(p.EssentialSpending)} essential + {M(p.DiscretionarySpending)} discretionary. Essential spending is what guaranteed income should cover; discretionary can flex in bad years.";
+                item.Detail = (p.SpendingTypical ? $"The plan uses a typical {M(total)} a year ({TypicalBasis(p)}); replace it with what you expect to spend. It's" : $"Your {M(total)} a year is split") + $" as {M(p.EssentialSpending)} essential + {M(p.DiscretionarySpending)} discretionary. Essential spending is what guaranteed income should cover; discretionary can flex in bad years.";
                 if (paths > 0 && total > 0)
                 {
                     var lo = Run(x => { x.Essential *= 1.1; x.Discretionary *= 1.1; });
@@ -190,7 +213,7 @@ public static class Accuracy
             }
             items.Add(item);
             if (!confirmed.Contains(Spending))
-                o.Assumptions.Add(new AssumedValue { Field = "spending", Label = "Spending", Value = $"{M(p.EssentialSpending)} essential + {M(p.DiscretionarySpending)} discretionary a year", Source = p.SpendingTypical ? "typical figure" : "your total, split 2/3 essential", Section = "spending", Item = Spending });
+                o.Assumptions.Add(new AssumedValue { Field = "spending", Label = "Spending", Value = $"{M(p.EssentialSpending)} essential + {M(p.DiscretionarySpending)} discretionary a year", Source = p.SpendingTypical ? "typical figure: " + TypicalBasis(p) : "your total, split 2/3 essential", Section = "spending", Item = Spending });
         }
 
         // ---- Outside accounts ----
