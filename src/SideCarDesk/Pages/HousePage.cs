@@ -38,7 +38,7 @@ public sealed class HousePage(Desk desk) : DeskPage(desk)
             var resume = Btn("Resume", async () =>
             {
                 if (await Desk.ConfirmAsync("Resume home control?", "SideCar's assistant will be able to control the house again.", "Resume")
-                    && (await Desk.Send("/api/home/resume", null, "Resume home control", "Home control resumed.")).Accepted)
+                    && (await Desk.Send("/api/home/resume", null, "Resume home control", "Home control resumed.", queue: false)).Accepted)
                     await LoadAsync();
             });
             Grid.SetColumn(resume, 1);

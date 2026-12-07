@@ -88,6 +88,21 @@ object Outbox {
         dir = File(context.filesDir, "outbox").apply { mkdirs() }
         _items.value = runCatching { json.decodeFromString(ListSerializer(Item.serializer()), File(dir, "items.json").readText()) }.getOrDefault(emptyList())
         _answers.value = runCatching { json.decodeFromString(ListSerializer(Answer.serializer()), File(dir, "answers.json").readText()) }.getOrDefault(emptyList())
+        // House control must never replay later (a light switched hours after you asked); drop any left from older versions.
+        if (_items.value.any { it.path.startsWith(LIVE_ONLY_PREFIX) }) { _items.value = _items.value.filter { !it.path.startsWith(LIVE_ONLY_PREFIX) }; persist() }
+    }
+
+    /** Writes under this path are sent once and never queued (see [sendOnce]). */
+    const val LIVE_ONLY_PREFIX = "/api/home"
+
+    /** One try, never kept: for actions that would be wrong to replay later (house control). */
+    suspend fun sendOnce(client: SideCarClient, path: String, body: String): Result =
+        client.postRaw(path, body, newId())
+
+    /** Removes everything waiting (the banner's Discard all). */
+    fun discardAll() {
+        _items.value.forEach { it.audioFile?.let { f -> File(f).delete() } }
+        _items.value = emptyList(); persist()
     }
 
     private fun persist() {

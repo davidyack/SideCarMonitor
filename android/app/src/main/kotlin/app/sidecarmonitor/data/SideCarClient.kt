@@ -1041,12 +1041,20 @@ class SideCarClient(private val pairing: Pairing) {
     suspend fun reminderAction(id: String, action: String, minutes: Int = 60) =
         postJson("/api/reminders/$id/action", buildJsonObject { put("action", action); put("minutes", minutes) })
 
+    // House control is sent once, live: never queued, so nothing switches hours after you asked. Returns the error or null.
     suspend fun homeSet(d: HomeDevice, on: Boolean) =
-        postJson("/api/home/set", buildJsonObject { put("name", d.name); put("domain", d.domain); put("on", on) })
+        homeOnce("/api/home/set", buildJsonObject { put("name", d.name); put("domain", d.domain); put("on", on) })
 
-    suspend fun homeScript(s: HomeScript) = postJson("/api/home/script", buildJsonObject { put("tool", s.tool) })
+    suspend fun homeScript(s: HomeScript) = homeOnce("/api/home/script", buildJsonObject { put("tool", s.tool) })
 
-    suspend fun homeResume() = postJson("/api/home/resume", buildJsonObject { })
+    suspend fun homeResume() = homeOnce("/api/home/resume", buildJsonObject { })
+
+    private suspend fun homeOnce(path: String, body: kotlinx.serialization.json.JsonObject): String? =
+        when (val r = Outbox.sendOnce(this, path, body.toString())) {
+            is Outbox.Result.Sent -> null
+            is Outbox.Result.Refused -> r.reason
+            is Outbox.Result.Offline -> "Couldn't reach the kiosk (${r.reason}). House control isn't queued; try again."
+        }
 
     /** A picture the kiosk took when an activity event happened. */
     suspend fun eventSnapshot(id: String, n: Int): ByteArray = withContext(Dispatchers.IO) {

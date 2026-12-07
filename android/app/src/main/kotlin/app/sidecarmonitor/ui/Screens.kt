@@ -594,12 +594,30 @@ fun OutboxBanner(items: List<app.sidecarmonitor.data.Outbox.Item>, onRetry: () -
     if (items.isEmpty()) return
     val waiting = items.filter { it.status == "waiting" || it.status == "approved" }
     Column(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (waiting.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("\u23F1 ${waiting.size} waiting to send", Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        var open by remember { mutableStateOf(false) }
+        if (waiting.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("⏱ ${waiting.size} waiting to send", Modifier.weight(1f).clickable { open = !open }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (open) "Hide" else "Details", Modifier.background(SideCarColors.Steel).clickable { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp), fontSize = 14.sp)
             Text("Retry now", Modifier.background(SideCarColors.Cobalt).clickable(onClick = onRetry).padding(horizontal = 14.dp, vertical = 10.dp), fontSize = 14.sp)
         }
-        if (waiting.isNotEmpty()) Text(waiting.take(3).joinToString(" \u00B7 ") { it.label } + if (waiting.size > 3) " \u2026" else "",
-            fontSize = 13.sp, color = SideCarColors.Muted, maxLines = 2)
+        if (waiting.isNotEmpty() && !open) Text(waiting.take(3).joinToString(" · ") { it.label } + if (waiting.size > 3) " …" else "",
+            Modifier.clickable { open = true }, fontSize = 13.sp, color = SideCarColors.Muted, maxLines = 2)
+        // Each waiting item: what it is, how long it has waited, the last error, and Discard (nothing should be stuck forever).
+        if (waiting.isNotEmpty() && open) {
+            waiting.forEach { item ->
+                val mins = ((System.currentTimeMillis() - item.createdAt) / 60_000).coerceAtLeast(0)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(item.label, fontSize = 14.sp, maxLines = 1)
+                        Text((if (mins < 60) "$mins min" else "${mins / 60} h") + " waiting" + (if (item.attempts > 0) " · ${item.attempts} tries" else "") +
+                            (item.error?.let { " · $it" } ?: ""), fontSize = 12.sp, color = SideCarColors.Muted, maxLines = 2)
+                    }
+                    Text("Discard", Modifier.heightIn(min = 48.dp).background(SideCarColors.Steel).clickable { onDiscard(item.id) }.padding(horizontal = 12.dp, vertical = 12.dp), fontSize = 13.sp)
+                }
+            }
+            if (waiting.size > 1) Text("Discard all", Modifier.background(SideCarColors.Alert).clickable { waiting.forEach { onDiscard(it.id) } }
+                .padding(horizontal = 14.dp, vertical = 10.dp), fontSize = 14.sp)
+        }
         items.filter { it.status == "confirm" || it.status == "failed" }.forEach { item ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (item.status == "confirm") "${item.label} \u00B7 written over an hour ago" else "Couldn't send ${item.label}: ${item.error}",
