@@ -193,8 +193,7 @@ public sealed partial class StocksDrilldowns
         var sym = Uri.EscapeDataString(c.Symbol);
         var basePath = $"/api/stocks/pitches/{Uri.EscapeDataString(pitchId)}/contender/{sym}";
         if (!c.Winner && c.Passed && v.Facts is not null)
-            acts.Add(Post(c.SentAt is not null ? "In Workstream" : "Pitch this instead", basePath + "/send", primary: c.SentAt is null,
-                confirm: $"Send {c.Symbol} to Workstream as a pitch for {v.Account}? It only records your decision; SideCar never trades."));
+            acts.Add(Post(c.SentAt is not null ? "In Workstream" : "Pitch this instead", basePath + "/send", primary: c.SentAt is null));
         if (!c.Winner && v.Facts is not null)
         {
             Analyst? a;
