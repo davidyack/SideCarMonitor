@@ -658,7 +658,7 @@ public sealed class OptionsIdeas
         sb.AppendLine($"- **Max profit / loss:** {(i.MaxProfit is { } mp ? M(mp) : "unlimited")} / {(i.MaxLoss is { } ml ? M(ml) : "unlimited")}; **breakeven** {string.Join(" / ", i.Breakevens.Select(Px))}");
         sb.AppendLine($"- **Probability of profit** {i.Pop:0}% · **assignment** {i.Assignment?.ToString("0", Us) ?? "n/a"}% (from the IV)");
         if (i.YieldPct is { } y) sb.AppendLine($"- **Return on capital:** {y:0.00}% ({i.AnnualizedPct:0}% annualized)");
-        sb.AppendLine($"- **Capital / collateral:** {M(i.Capital)} ({i.CollateralPct:0.#}% of the account)");
+        sb.AppendLine($"- **Capital / collateral:** {M(i.Capital)}");
         sb.AppendLine($"- **IV:** {i.IvNow?.ToString("0.0", Us) ?? "?"}%{(i.IvRank is { } r ? $", IV rank {r:0} (percentile {i.IvPercentile:0}, {i.IvDays} days)" : $"; IV rank builds from daily snapshots ({i.IvDays} days so far)")}; 30-day realized {i.Hv30?.ToString("0.0", Us) ?? "?"}%");
         sb.AppendLine($"- **Greeks:** delta {i.NetDelta:0} shares, theta {i.ThetaPerDay:+0.00;-0.00} $/day, vega {i.VegaPerPoint:+0.00;-0.00} $/vol pt");
         foreach (var f in i.Flags) sb.AppendLine($"- ⚠ {f}");
@@ -666,6 +666,7 @@ public sealed class OptionsIdeas
         sb.AppendLine();
         if (i.Rationale.Length > 0) sb.AppendLine($"**SideCar's view ({i.Confidence} confidence):** {i.Rationale}").AppendLine();
         if (i.Recommendation == "adjust" && i.Adjust.Length > 0) sb.AppendLine($"**Adjust:** {i.Adjust}").AppendLine();
+        sb.AppendLine(CardLinks.Holding(i.Symbol)).AppendLine();
         sb.AppendLine("---").AppendLine($"_{Attribution}_").AppendLine("_Approving only records your decision: SideCar never trades. Place the order yourself at your broker._");
         return sb.ToString();
     }

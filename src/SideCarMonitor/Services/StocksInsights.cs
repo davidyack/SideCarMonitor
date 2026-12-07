@@ -64,6 +64,8 @@ public sealed class StocksInsights
     private readonly HashSet<string> _sending = [];
     /// <summary>The last rule evaluation (raw, before masking): the magnitudes dismiss / send record.</summary>
     private volatile IReadOnlyList<Concern> _lastConcerns = [];
+    /// <summary>The accounts the last concerns were computed from (share counts and prices for the Workstream card).</summary>
+    private volatile IReadOnlyList<ConcernAccount> _lastAccounts = [];
 
     /// <summary>New data or a new story (any thread).</summary>
     public event Action? Changed;
@@ -977,6 +979,7 @@ public sealed class StocksInsights
         var all = PortfolioConcerns.Evaluate(input).ToList();
         if (YearEndConcern(today) is { } ye) all.Insert(0, ye);
         _lastConcerns = all;
+        _lastAccounts = accounts;
         var mix = PortfolioConcerns.Mix(input);
         var amounts = SensitiveAmounts();
         string Clean(string s) => MonitorPrivacy.Redact(s, amounts);
@@ -1058,23 +1061,45 @@ public sealed class StocksInsights
             (accounts.Where(a => a.Holdings.Any(h => h.Symbol.Equals(s, StringComparison.OrdinalIgnoreCase))).OrderByDescending(a => a.Holdings.Where(h => h.Symbol.Equals(s, StringComparison.OrdinalIgnoreCase)).Sum(h => h.Value ?? 0)).FirstOrDefault() is { } acc ? $"?portfolio={Uri.EscapeDataString(acc.Id)}" : ""))).ToList();
     }
 
-    /// <summary>Counts for the year-end card (loss candidates, tax saved, 0% gain room, accounts tagged), from the drill-downs.</summary>
-    public Func<(int Candidates, decimal Saved, decimal? GainRoom, bool NeedsTagging)?>? HarvestSummary { get; set; }
+    /// <summary>The year-end tax harvest (<see cref="StocksDrilldowns.Harvest"/>): the year-end concern and its Workstream
+    /// card are built from it with <see cref="YearEndCard"/>, the same numbers as the drill-down.</summary>
+    public Func<HarvestResult?>? Harvest { get; set; }
 
-    /// <summary>November and December: "Year-end tax moves — N days left", opening the tax harvest view.</summary>
+    private HarvestResult? HarvestNow()
+    {
+        try { return Harvest?.Invoke(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
+
+    /// <summary>November and December: "Year-end tax moves — N days left": the sales (shares, account, loss, tax saved),
+    /// the plans as options (recommended one marked) and the plan's other year-end items, opening the tax harvest view.</summary>
     private Concern? YearEndConcern(DateOnly today)
     {
         if (today.Month < 11) return null;
         var days = new DateOnly(today.Year, 12, 31).DayNumber - today.DayNumber;
-        (int Candidates, decimal Saved, decimal? GainRoom, bool NeedsTagging)? sum = null;
-        try { sum = HarvestSummary?.Invoke(); } catch (Exception ex) when (ex is not OutOfMemoryException) { }
-        var detail = "Tax-loss and 0% gain harvesting, RMDs and QCDs, the Roth conversion, charitable bunching and 401(k) deferrals all have a Dec 31 deadline (IRA and HSA contributions can wait until April 15)." +
-                     (sum is { NeedsTagging: true } ? " Your accounts' tax types aren't tagged in Retirement yet, so SideCar can't tell which losses count."
-                      : sum is { } s ? $" Right now: {s.Candidates} loss candidate{(s.Candidates == 1 ? "" : "s")} in taxable accounts" + (s.Saved > 0 ? $" (~{PortfolioAnalytics.ShortMoney(s.Saved)} of tax saved)" : "") +
-                                       (s.GainRoom is > 0 ? $", {PortfolioAnalytics.ShortMoney(s.GainRoom.Value)} of 0% gain room" : "") + "." : "");
+        var h = HarvestNow();
+        if (h is null)
+            return new Concern($"yearend-tax-{today.Year}", days <= 14 ? "high" : "medium", "tax", $"Year-end tax moves — {days} days left",
+                "Tax-loss and 0% gain harvesting, RMDs and QCDs, the Roth conversion, charitable bunching and 401(k) deferrals all have a Dec 31 deadline (IRA and HSA contributions can wait until April 15).",
+                "Open the year-end plan for the exact sales, replacements and buy-back dates.",
+                [], [], "medium", days / 7, [new ConcernOption("a", "Work through the year-end plan", ""), new ConcernOption("b", "Nothing this year", "")], "a", 80 - days);
+        var card = YearEndCard.Build(h, today);
+        string detail;
+        if (h.NeedsTagging) detail = "Your accounts' tax types aren't tagged in Retirement yet, so SideCar can't tell which losses count.";
+        else
+        {
+            var top = h.Candidates.Take(4).Select(c => $"{c.Symbol} {TaxHarvest.Money(c.Loss)} {c.Term}-term ({c.Account})").ToList();
+            detail = h.Candidates.Count == 0 ? "No position in a taxable account is down enough to harvest."
+                : $"{h.Candidates.Count} loss candidate{(h.Candidates.Count == 1 ? "" : "s")} in taxable accounts: {string.Join(", ", top)}{(h.Candidates.Count > 4 ? ", …" : "")}. " +
+                  $"Harvesting all saves ~{TaxHarvest.Money(h.Plans.First(p => p.Id == "all").TaxSaved)} this year.";
+            if (h.GainRoom is > 0) detail += $" {TaxHarvest.Money(h.GainRoom.Value)} of long-term gains fit at 0%.";
+            if (h.Facts.RothConversion >= 500) detail += $" Roth conversion ~{TaxHarvest.Money((decimal)h.Facts.RothConversion)} by Dec 31.";
+            if (h.Facts.Rmd > 0) detail += $" RMD ~{TaxHarvest.Money((decimal)h.Facts.Rmd)} by Dec 31.";
+        }
         return new Concern($"yearend-tax-{today.Year}", days <= 14 ? "high" : "medium", "tax", $"Year-end tax moves — {days} days left", detail,
-            "Open the year-end plan: harvest what's worth it with replacements that keep you invested, watch the wash-sale traps, and tick off the checklist before Dec 31.",
-            [], [], "medium", days / 7, [new ConcernOption("a", "Work through the year-end plan", ""), new ConcernOption("b", "Nothing this year", "")], "a", 80 - days);
+            $"{h.Headline}. {h.Why}",
+            h.Candidates.Select(c => new ConcernRef(c.Symbol, c.AccountId)).DistinctBy(r => r.Symbol + "|" + r.PortfolioId).Take(12).ToList(),
+            h.Candidates.Select(c => c.Account).Distinct().ToList(), h.Confidence, days / 7, card.Options, card.Recommended, 80 - days);
     }
 
     /// <summary>Dismiss a concern: hidden for 30 days unless its number changes materially. Null when done, else why not.</summary>
@@ -1137,21 +1162,40 @@ public sealed class StocksInsights
         }
         try
         {
+            // The card's text: a to-do the user can act on without opening SideCar (the year-end card from the tax harvest,
+            // else the concern with its positions, share counts and options), plus the Open in SideCar marker.
+            var summary = c.Title;
+            var options = c.Options;
+            var recommended = c.Recommended;
+            var urgency = PortfolioConcerns.Urgency(c.Severity);
+            string body;
+            if (id.StartsWith("yearend-tax-", StringComparison.Ordinal) && HarvestNow() is { } harvest)
+            {
+                var card = YearEndCard.Build(harvest, DateOnly.FromDateTime(DateTime.Today));
+                summary = card.Summary;
+                options = card.Options;
+                recommended = card.Recommended;
+                urgency = card.Urgency;
+                body = card.Body;
+            }
+            else body = ConcernCard.Body(raw, _lastAccounts, c.Drills?.FirstOrDefault()?.Path);
+            var amounts = SensitiveAmounts();
+            string Clean(string s) => MonitorPrivacy.Redact(s, amounts);
             var footer = $"\n\n---\n_{WorkStreamAttribution} · {c.Category} · {c.Confidence} confidence" +
                          (c.Holdings.Count is > 0 and <= 6 ? " · " + string.Join(", ", c.Holdings.Select(h => h.Symbol).Distinct()) : "") + "_" +
                          "\n_Approving only records your decision: SideCar never trades or touches your accounts._";
             var outcome = await ws.PublishCheckedAsync("record_decision", new JsonObject
             {
-                ["summary"] = ScheduledJobRules.Short(c.Title, 500),
-                ["options"] = new JsonArray(c.Options.Select(o =>
+                ["summary"] = ScheduledJobRules.Short(Clean(summary), 500),
+                ["options"] = new JsonArray(options.Select(o =>
                 {
-                    var n = new JsonObject { ["id"] = o.Id, ["label"] = ScheduledJobRules.Short(o.Label, 200) };
-                    if (o.Description.Length > 0) n["description"] = ScheduledJobRules.Short(o.Description, 300);
+                    var n = new JsonObject { ["id"] = o.Id, ["label"] = ScheduledJobRules.Short(Clean(o.Label), 200) };
+                    if (o.Description.Length > 0) n["description"] = ScheduledJobRules.Short(Clean(o.Description), 300);
                     return (JsonNode)n;
                 }).ToArray()),
-                ["recommended_option"] = c.Recommended,
-                ["rationale"] = ScheduledJobRules.Short(c.Detail + "\n\n**What I'd do:** " + c.Recommendation + footer, 6000),
-                ["urgency"] = PortfolioConcerns.Urgency(c.Severity),
+                ["recommended_option"] = recommended,
+                ["rationale"] = ScheduledJobRules.Short(Clean(body) + footer, 6000),
+                ["urgency"] = urgency,
                 ["attribution"] = WorkStreamAttribution,
             });
             if (outcome.Error is not null && !outcome.Uncertain) return new(outcome.Error);

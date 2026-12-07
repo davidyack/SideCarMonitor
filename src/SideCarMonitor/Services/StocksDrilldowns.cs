@@ -364,7 +364,7 @@ public sealed partial class StocksDrilldowns
     }
 
     private async Task<Answer> SendDecisionAsync(string key, string summary, IReadOnlyList<(string Id, string Label, string Description)> options, string recommended,
-        string rationale, string urgency, string attribution, TimeSpan resendAfter)
+        string rationale, string urgency, string attribution, TimeSpan resendAfter, string? link = null)
     {
         if (WorkStream?.Invoke() is not { } ws) return Fail("Workstream is turned off on the kiosk", 409);
         lock (_lock)
@@ -386,7 +386,7 @@ public sealed partial class StocksDrilldowns
                     return (JsonNode)n;
                 }).ToArray()),
                 ["recommended_option"] = recommended,
-                ["rationale"] = ScheduledJobRules.Short(Clean(rationale) + footer, 6000),
+                ["rationale"] = ScheduledJobRules.Short(Clean(rationale) + (link is null ? "" : "\n\n" + link) + footer, 6000),
                 ["urgency"] = urgency,
                 ["attribution"] = attribution,
             });

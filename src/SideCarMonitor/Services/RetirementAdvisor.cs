@@ -233,7 +233,9 @@ public sealed class RetirementAdvisor
             List<AdviceSent> concernSends = [];
             try { if (ConcernSends?.Invoke() is { } cs) concernSends = AdviceOverlap.FromConcerns(cs).ToList(); }
             catch (Exception ex) when (ex is not OutOfMemoryException) { }
-            var due = RetirementCards.Due(r, _svc.Profile, today)
+            List<AccountBalance> accounts = [];
+            try { accounts = _svc.Accounts(_svc.Profile); } catch (Exception ex) when (ex is not OutOfMemoryException) { }
+            var due = RetirementCards.Due(r, _svc.Profile, today, accounts)
                 .Where(c => AdviceOverlap.CoveredBy(AdviceOverlap.KindOfCard(c.Key), AdviceOverlap.ByPlanner, concernSends, DateTime.Now) is null).ToList();
             var send = RetirementCards.ToSend(due, state.Sent.Keys.ToHashSet(), state.MonthCount);
             if (send.Count == 0) return;
@@ -251,7 +253,7 @@ public sealed class RetirementAdvisor
                     : "Workstream is turned off";
                 if (problem is not null)
                 {
-                    AddActivity?.Invoke("Retirement: " + title, ScheduledJobRules.Short(VoiceService.PlainText(body), 1500));
+                    AddActivity?.Invoke("Retirement: " + title, ScheduledJobRules.Short(VoiceService.PlainText(CardLinks.Split(body).Body), 1500));
                     SystemEvents.Report("Retirement card went to Activity", $"Workstream: {problem}", dedupe: TimeSpan.FromHours(6));
                 }
                 state.Sent[c.Key] = DateTime.Now;
@@ -300,7 +302,7 @@ public sealed class RetirementAdvisor
                 : "Workstream is turned off";
             if (problem is not null)
             {
-                AddActivity?.Invoke("Retirement: " + title, ScheduledJobRules.Short(VoiceService.PlainText(body), 1500));
+                AddActivity?.Invoke("Retirement: " + title, ScheduledJobRules.Short(VoiceService.PlainText(CardLinks.Split(body).Body), 1500));
                 SystemEvents.Report("Retirement on-track card went to Activity", $"Workstream: {problem}", dedupe: TimeSpan.FromHours(6));
             }
             state.OnTrackSuccess = o.Success;

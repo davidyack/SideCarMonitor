@@ -21,6 +21,7 @@ public sealed partial class MainWindow
     {
         var cfg = _settings.CoWorkStream;
         WorkStreamView.HomeRequested += ShowHome;
+        WorkStreamView.OpenInSideCar = target => { ShowStocks(); StocksView.OpenTarget(target); };
         if (cfg.Enabled)
         {
             try { _workStream = new CoWorkStream(cfg); }
