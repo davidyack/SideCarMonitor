@@ -118,4 +118,25 @@ public class MailRulesTests
         Assert.Equal("Agreed.", MailRules.StripQuoted(outlook));
         Assert.EndsWith("…", MailRules.StripQuoted(new string('a', 50), 10));
     }
+
+    [Fact]
+    public void Cleans_newsletter_text_for_summaries()
+    {
+        var body = "View in browser <https://track.example.com/abc?x=1>\r\n\u200B\u200B\u00A0\u034F\r\n" +
+                   "4. Huang Says Trump Asked for 50% of Nvidia China Chip Sales <https://t.co/xyz>\r\n\r\n\r\n\r\n" +
+                   "By Nick Wingfield [https://links.example.com/author]\r\n" +
+                   "Those were details in a 253-page transcript (https://x.example.com/t) released Friday.\r\n" +
+                   "--------------------\r\n" +
+                   "https://only-a-link.example.com/q\r\n" +
+                   "Unsubscribe <https://u.example.com>\r\n";
+        var clean = MailRules.CleanForSummary(body);
+        Assert.DoesNotContain("http", clean);
+        Assert.DoesNotContain("View in browser", clean);
+        Assert.DoesNotContain("Unsubscribe", clean);
+        Assert.False(clean.Contains('\u200B')); // ordinal: culture-aware search ignores zero-width characters
+        Assert.DoesNotContain("\n\n\n", clean);
+        Assert.Contains("4. Huang Says Trump Asked for 50% of Nvidia China Chip Sales", clean);
+        Assert.Contains("Those were details in a 253-page transcript released Friday.", clean);
+        Assert.Equal("", MailRules.CleanForSummary(null));
+    }
 }

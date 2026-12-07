@@ -183,4 +183,31 @@ public static partial class MailRules
         var text = Regex.Replace(string.Join("\n", kept).Trim(), @"\n{3,}", "\n\n");
         return text.Length <= max ? text : text[..max] + "…";
     }
+
+    /// <summary>
+    /// A plain-text mail body made dense for summarizing: Outlook's text form of a newsletter is mostly tracking links
+    /// ("&lt;https://…&gt;", "[https://…]", bare URLs), invisible preheader padding and blank lines, which used up the
+    /// summary budget before the stories' details. Drops links, zero-width / padding characters, link-only and
+    /// "view in browser / unsubscribe" boilerplate lines, and collapses whitespace. Words are never changed.
+    /// </summary>
+    public static string CleanForSummary(string? body)
+    {
+        if (string.IsNullOrEmpty(body)) return "";
+        var s = body.Replace("\r", "");
+        s = Regex.Replace(s, @"[\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u206F\uFEFF\u034F\u00AD\u180E]", "").Replace('\u00A0', ' ');
+        s = Regex.Replace(s, @"<\s*(https?|mailto):[^>\s]*>", "", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\[\s*(https?|mailto):[^\]\s]*\]", "", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"\(\s*https?://[^)\s]*\)", "", RegexOptions.IgnoreCase);
+        s = Regex.Replace(s, @"(https?://|www\.)\S+", "", RegexOptions.IgnoreCase);
+        var kept = new List<string>();
+        foreach (var raw in s.Split('\n'))
+        {
+            var line = Regex.Replace(raw, @"[ \t]{2,}", " ").Trim();
+            if (line.Length > 0 && !line.Any(char.IsLetterOrDigit)) continue; // rules, bullets and link leftovers
+            if (Regex.IsMatch(line, @"^(view (this|it|in|online)|read (it )?(online|in (your )?browser)|unsubscribe|manage (your )?(preferences|subscription)|update your preferences|forward(ed)? to a friend|share this|follow us|download the app)\b", RegexOptions.IgnoreCase) && line.Length < 120) continue;
+            if (line.Length == 0 && kept.Count > 0 && kept[^1].Length == 0) continue;
+            kept.Add(line);
+        }
+        return string.Join("\n", kept).Trim();
+    }
 }
