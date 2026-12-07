@@ -25,6 +25,8 @@ public sealed class PlanResult
     public Fan Fan { get; set; } = new();
     public List<RuinBin> RuinAges { get; set; } = [];
     public SsAnalysis SocialSecurity { get; set; } = new();
+    /// <summary>The Social Security claiming decision (Claiming.Analyze).</summary>
+    public SsDecision SsDecision { get; set; } = new();
     public RothAnalysis Roth { get; set; } = new();
     public List<StrategyOut> Withdrawal { get; set; } = [];
     public string WithdrawalRecommended { get; set; } = "";

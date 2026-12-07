@@ -42,8 +42,15 @@ one-off items (a conversion, a sale). `thisYear` reports what has to happen by D
   person's wages; self-employment tax on business profit (half deductible); the 0.9% additional Medicare tax on the
   couple's combined wages over $250k ($200k single) plus SE earnings over the threshold left after wages (Form 8959;
   not indexed). Leftover pay is assumed spent unless `strategy.saveSurplus`.
-- Social Security: PIA at full retirement age from the SSA statement (or estimated from earnings with the bend-point
-  formula), adjusted for claiming age (5/9% a month for 36 months early then 5/12%; 2/3% a month delayed credit to 70),
+- Social Security: PIA at full retirement age (`SsInputs.Resolve`, in this order: an earnings record of 10+ years →
+  AIME from the top 35 years indexed by the national average wage index of the year you turn 60, capped at each year's
+  taxable maximum, divided by 420, then 90/32/15% across the eligibility year's bend points, rounded down to the dime,
+  COLAs from the eligibility year; future earnings at current pay until the retirement age, so "stop working at X" is
+  exact; younger than 62 in the latest AWI year → indexed to the latest AWI with the bend points it sets, a today's-
+  dollars figure like SSA's calculators. Else the statement's amounts at 62 / FRA / 70 / any age, each turned into a
+  PIA with the reduction / credit factors, the FRA figure first, else the median; amounts implying PIAs more than 4%
+  apart are flagged, and a record that disagrees with the statement by 5%+ is flagged. Else `ssPia` typed in. Else a
+  rough estimate from current wages over 35 years, flagged in `headline.warnings`), adjusted for claiming age (5/9% a month for 36 months early then 5/12%; 2/3% a month delayed credit to 70),
   spousal excess (50% of the other's PIA less your own, 25/36% then 5/12% a month early, no delayed credits; it starts
   at the later of your own filing and the worker's and is reduced for your age then; a spouse with no work record —
   PIA 0 — gets it alone) and the survivor benefit after a death (POMS RS 00615.320: 100% of the deceased's PIA, plus
@@ -98,9 +105,10 @@ one-off items (a conversion, a sale). `thisYear` reports what has to happen by D
   graduated brackets from 2027), payroll and SE tax. Taxes and withdrawals depend on each other, so each year is
   solved by fixed-point iteration (4 passes).
 - Taxable account: dividends (qualified) and bond interest are taxed every year and reinvested (raising basis).
-- Death (end of the year at the person's death age): IRAs roll to the survivor, half of the jointly held taxable
-  account's and property's unrealized gain gets a stepped-up basis (IRC 1014 / 2040(b); taxable accounts of a married
-  couple are assumed joint), single brackets the next year (the "widow's penalty"), Social Security steps up to the
+- Death (end of the year at the person's death age): IRAs roll to the survivor (spousal rollover: the survivor's own
+  RMD age applies from then on), the taxable account's unrealized gain is stepped up by owner (IRC 1014 / 2040(b)): all
+  of the decedent's own accounts, half of joint ones, none of the survivor's own (shares by value at the start);
+  property half (assumed joint), single brackets the next year (the "widow's penalty"), Social Security steps up to the
   survivor benefit, pensions pay the survivor percentage.
 - Guardrails (`strategy.guardrails`, Guyton-Klinger on discretionary spending): cut 10% when the withdrawal rate is
   20% above where it started (not in the last 15 years); raise 10% when 20% below *and* the portfolio is above its
@@ -140,6 +148,47 @@ path index, xoshiro256**), so results are deterministic and independent of threa
 - Sustainable spending at 80% / 90% confidence: bisection on a multiplier of essential + discretionary spending
   (1,000 paths each, common random numbers). Earliest retirement age: the youngest whole age (spouse moved by the same
   amount) with ≥ 85% success.
+
+**Account owners** (`AccountOwners`): every linked portfolio, outside asset and debt is the primary's (0), the spouse's
+(1) or joint (2). IRAs, Roth IRAs, 401(k)s and HSAs are always one person's (the editors explain why when Joint is
+offered only for taxable, cash and property); single households own everything as the primary. New taxable and cash
+accounts default to joint when married; profiles older than version 2 have a married couple's taxable / cash accounts
+filed under the primary moved to joint once. RMDs, QCDs and Roth conversions follow the IRA owner's age; the step-up
+at a death follows the owner (above); the estate checklist lists each person's beneficiary forms by account and the
+joint accounts' transfer-on-death. `GET /api/retirement` and `/api/retirement/accounts` give each portfolio's owner and
+tax type (for a Stocks badge).
+
+**Social Security claiming decision** (`Claiming.Analyze` → `PlanResult.ssDecision`, unit tested in
+`SocialSecurityDecisionTests.cs`). Per person: the monthly benefit at each claiming age 62-70 and the exact FRA month
+(today's dollars and the first check with COLAs at the plan's inflation; ages already passed are marked), cumulative
+curves for the earliest age, FRA, 70, the recommended and the planned age counted four ways (today's dollars, with
+COLAs, after tax — each year's marginal federal bracket from the base projection plus Colorado 4.4% on 85% — and
+discounted at `assumptions.ssDiscountRate`, default 2% real ≈ the 10-year TIPS yield), break-even ages month by month
+for each pair in each way with the chance of living past the real one, the longevity lens (lifetime value discounted
+through death at 80/85/90/95/100 and weighted by the life table), the real yield at which delaying stops paying, claim
+early and invest the checks (`assumptions.ssInvestReturn`, 0 = the plan's expected real return: the age the delayed
+claim catches up), the earnings test while working before FRA (withheld per year, months withheld, the factor after the
+FRA recomputation), decision dates. Life table (`Mortality`): Gompertz-Makeham fitted to the SSA 2022 period life
+table's remaining life expectancy at 62/65/70/80 (men 19.9/17.5/13.9/7.9, women 22.7/20.1/16.1/9.3, within ~0.1 year);
+health `below` ×1.6 hazard, `above` ×0.65; each person's `sex` (blank: primary male, spouse female). Couples: the
+probability-weighted value over both lives (spousal excess from the later filing while both live; after a death the
+survivor gets the larger of their own and the survivor benefit), the widow(er)'s check if the higher earner dies at 80
+by the higher earner's claiming age, the spousal top-up and when it starts. **Plan impact**: the full projection and
+Monte Carlo for each choice (single: every age; married: earliest / FRA / 67 / 70 for each spouse, plus the planned
+pair), all on the same random paths with `min(comparePaths, 1000)` paths (the note says so and gives the sampling
+noise): success and its change vs the plan, median ending wealth ([Total]), lifetime tax and IRMAA, IRMAA years,
+bridge years / withdrawals / share of the portfolio at retirement (retirement to the last claim), Roth conversions and
+room to the top of the bracket in those years, retiring into the 2000-2009 sequence, the life-table-weighted household
+benefits, after-tax legacy delta. **Recommendation**: among choices within 1.5 points of the best success whose bridge
+takes at most half the portfolio and (if any choice does) survives the 2000 start, the one with the most
+probability-weighted benefits; per person the age in that pair, confidence high (beats the runner-up by 3+ points of
+success or 4%+ of weighted value) / medium (1 point or 1.5%) / low, reasons (longevity and the chance of passing the
+break-even, survivor protection for the higher earner, the lower earner's check ending at the first death, bridge
+size, the conversion window, plan success vs the earliest claim, IRMAA), what would change my mind (health, the real
+yield, a market drop before claiming, working before FRA, an estimated benefit), and "claim now or wait a year" for
+anyone 62-70 not yet claimed (the rise, the cost, the break-even, the weighted value and success both ways; wait when
+it's worth more and success doesn't fall more than a point). Someone past the planned claiming age is treated as
+collecting. A full plan with the decision takes ~2 s on a desktop.
 
 **Comparisons**: Social Security grid (62-70 × 62-70, ranked by after-tax legacy at the end of the plan; cumulative
 benefit curves at 62 / FRA / 70), Roth strategies, withdrawal orders, guardrails vs fixed, bucket with vs without.
@@ -235,6 +284,13 @@ the outbox with an Idempotency-Key; what-ifs are live-only (never queued).
 - `GET /api/retirement/report` → `{status: none|writing|ready|error, at, markdown, error}`; `POST /api/retirement/report`
   → `{ok}` writes a fresh one (background `ret-` turn).
 - `POST /api/retirement/recompute` → `{ok}`.
+- `GET /api/retirement/accounts` → `{available, accounts: [{portfolioId, name, taxType, taxTypeLabel, owner (you|spouse|
+  joint), ownerLabel, linked, included}]}` (also as `accounts` on `GET /api/retirement`; no values).
+- `POST /api/retirement/ss-import` `{attachments: [att ids], person: 0|1}` (live only, nothing saved) → `{ok, person,
+  result: {statement: {asOf, at62, atFra, at70, byAge, earnings, source: "import"}, fraAge, name, warnings, impliedPia}}`.
+  The kiosk's Vision reads each page with `SsImport.VisionPrompt`; `SsImport.Parse` merges the pages and checks them.
+  The devices render a PDF to page pictures first (kiosk and desk `Windows.Data.Pdf`, phone `PdfRenderer`), and always
+  show a review before the figures go into the profile. The kiosk's own editor reads pictures / PDFs directly.
 
 ### Result fields (`PlanResult`, source of truth: `src/SideCarTasks/Retirement/PlanResult.cs`)
 
@@ -252,6 +308,22 @@ endTotal**, shortfall, stockPct}] (today's dollars except magi / taxableIncome, 
 `fan` {years, ages, **p10, p25, p50, p75, p90**}; `ruinAges` [{age, share}];
 `socialSecurity` {currentPrimary, currentSpouse, bestPrimary, bestSpouse, bestGain, grid [{primaryAge, spouseAge,
 lifetimeBenefits, lifetimeTax, **legacy**, legacyDelta}], curves [{label, claimAge, monthly, ages, cumulative}], notes};
+`ssDecision` {available, headline, people [{index, name, age, fraAge, pia, piaSource (earnings|statement|entered|
+estimate|none), piaSourceLabel, piaNotes, statementPia, earningsPia, spousalOnly, health, sex, medianLifespan,
+alreadyClaimed, plannedAge, earliestAge, table [{age, label, factor, monthlyToday, monthlyNominal, startYear, past,
+recommended, planned}], curves [{label, claimAge, monthly, ages, real, nominal, afterTax, discounted}], breakevens
+[{early, late, earlyAge, lateAge, nominal, real, afterTax, discounted, chancePastReal}], deathAges, longevity [{label,
+claimAge, valueAtDeath, expected, best}], waitWinsPast, chanceLivePastWaitWins, breakevenRealYield, earningsTest
+{earnings, limit, note, rows}, claimAndInvest {return, catchUpAge62To70, catchUpEarlyToRecommended, note},
+recommendation {age, confidence, summary, reasons, changeMyMind, alternatives [{age, label, monthly, success,
+successDelta, expectedDelta, recommended}]}, nowVsWait {nowAge, waitAge, monthlyNow, monthlyWait, increasePct,
+costOfWaiting, breakeven, expectedDelta, successNow, successWait, verdict wait|claim, answer}, dates [{label, date,
+age}]}], couple {higherEarner, survivor [{higherClaimAge, label, widowMonthly, higherMonthly, recommended}], spousal
+{person, excessAtFra, monthlyAtPlan, startAge, note}, combos, notes}, planGrid [{primaryAge, spouseAge, label, success,
+successDelta, **medianEndWealth**, lifetimeTax, lifetimeIrmaa, irmaaYears, lifetimeBenefits, bridgeWithdrawals,
+bridgePct, bridgeYears, bridgeConversions, bridgeRoom, survives2000, ruinAge2000, expectedBenefits, legacyDelta,
+recommended, planned}], planPaths, planNote, assumptions {discountRate, investReturn, inflation, mortality, afterTax},
+notes};
 `roth` {strategies [{id, name, totalConverted, lifetimeTax, lifetimeIrmaa, heirsTax, **legacy**, legacyDelta,
 success}], recommended, applied, plan [{year, age, amount, bracket, irmaaTier, tax, rate, magi}], thisYearAmount,
 thisYearTax, thisYearRate, window}; `thisYear` {year, daysLeft, fractionLeft, rothConversion, conversionTax,
@@ -285,20 +357,22 @@ Workstream cards never state those totals (the kiosk redacts any figure within 1
 `filing` married|single, `state` (CO), `primary` / `spouse` {name, birthDate (yyyy-MM-dd), lifeExpectancy,
 retireAge, wages, businessIncome, raisePct, deferral401k, rothShare, employerMatch, iraContribution, iraIsRoth,
 hsaContribution, businessPlanContribution, taxableSavings, ssPia (monthly at FRA, 0 = estimate), ssClaimAge,
-noSocialSecurity, hsaEligible, employerCoverage, businessSstb, businessW2Wages}, `priorMagi` [{year, magi, filing}]
+noSocialSecurity, hsaEligible, employerCoverage, businessSstb, businessW2Wages, ssStatement {asOf, at62, atFra, at70,
+byAge {62..70: monthly}, earnings [{year, amount}], source manual|import|csv}, health below|average|above, sex
+male|female|""}, `priorMagi` [{year, magi, filing}]
 (the last two returns, for IRMAA), `essentialSpending`, `discretionarySpending`,
 `survivorSpendingPct`, `discretionaryDeclineAfter75`, `goals` [{id, name, kind, amount, year, repeat, every,
 essential}], `healthcare` {pre65PerPerson, medicareExtrasPerPerson, inflation, ltcPolicyDaily, pre65PremiumShare, cobraMonths,
 medigapShare}, `income` [{id, name,
 kind, owner, annual, startAge, endAge, cola, survivorPct, taxable, guaranteed}], `accounts` [{portfolioId, taxType
-(roth|pretax|taxable|hsa|cash), owner (0|1), include}], `outsideAssets` [{id, name, type (roth|pretax|taxable|hsa|cash|
+(roth|pretax|taxable|hsa|cash), owner (0 primary | 1 spouse | 2 joint, joint only for taxable / cash), include}], `outsideAssets` [{id, name, type (roth|pretax|taxable|hsa|cash|
 realEstate|business|insurance|other), owner, value, costBasis, stockPct, bondPct, cashPct, intlShare, growth, spendable,
-saleYear}], `liabilities` [{id, name, kind, balance, rate, monthlyPayment}], `strategy` {withdrawal, rothConversion
+saleYear}], `liabilities` [{id, name, kind, balance, rate, monthlyPayment, owner (default 2 joint)}], `strategy` {withdrawal, rothConversion
 (auto|none|bracket|irmaa|fixed), conversionBracket, conversionAmount, irmaaMaxTier, guardrails, bucketYears,
 saveSurplus, conversionEnd (life|rmd)}, `assumptions` {inflation, returnAdjust, classes {id: [mean, vol]}, heirsTaxRate, stockPctAtRetirement,
-stockPctAt85, paths, fatTails, model}, `giving` {annual, useQcd, otherItemized}, `estate` {beneficiariesReviewed,
+stockPctAt85, paths, fatTails, model, ssDiscountRate (0.02), ssInvestReturn (0 = plan's)}, `giving` {annual, useQcd, otherItemized}, `estate` {beneficiariesReviewed,
 willReviewed, hasTrust, hasPoa, hasHealthcareDirective, lifeInsurance, legacyGoal}, `setupDone`, `updated`,
-`updatedBy`. Stocks portfolios with no entry in `accounts` are linked automatically with the tax type guessed from
+`updatedBy`, `version` (2). Stocks portfolios with no entry in `accounts` are linked automatically with the tax type guessed from
 the name (`TaxTypes.Guess`: "Roth Contributory IRA" → roth) or taxable.
 
 ## Kiosk behaviour
@@ -312,8 +386,22 @@ the name (`TaxTypes.Guess`: "Roth Contributory IRA" → roth) or taxable.
 - Workstream cards (`RetirementCards.Due`, unit tested): checked after every recompute and hourly by the advisor's own
   timer. We chose that over ScheduledJobs entries: scheduled jobs are user-created agent tasks (20 active at most),
   whereas these checks are deterministic and cost no agent turns. Each card key is sent once (e.g. `roth-2026`), at most
-  6 a month: retirement's own budget, separate from the position monitor's daily turns.
-- Agent tools: `retirement_summary()`, `retirement_scenario(changes)`, `retirement_actions()`.
+  6 a month: retirement's own budget, separate from the position monitor's daily turns. The Social Security decision
+  card (`ss-decision-<name>-<yyyyMM>`) goes out within 90 days of a person's 62nd birthday month, full retirement age
+  or the recommended age (not yet claimed): the call, every alternative with the recommended one starred (monthly,
+  plan success, life-table value), the reasons, what would change it and claim-now-or-wait.
+- Agent tools: `retirement_summary()`, `retirement_scenario(changes)`, `retirement_actions()`,
+  `retirement_social_security(personAges?)` (the claiming comparison without wealth totals; "68" or "68/66" also runs
+  that choice through the full plan on 1,000 paths, with deltas vs the planned ages). The `ret-` report has a Social
+  Security section from `socialSecurityDecision` in the facts.
+- Social Security views (kiosk `Controls/RetirementView.SocialSecurity.cs`, desk `Pages/RetirementView.SocialSecurity.cs`,
+  phone `ui/RetirementSocialSecurity.kt`): tabs Decision (the call per person with confidence, reasons, what would
+  change my mind, claim now or wait a year, the alternatives, health), Benefit by age (today's $ / with COLAs),
+  Break-even (four ways of counting, crossover markers, discount rate ±0.25%), Longevity, Plan impact (the grid plus the
+  older heat map), Spouse & survivor, Earnings test / tax / Medicare. Health and the discount rate save straight to the
+  profile and recompute. The profile editors take the statement amounts, its date, the earnings record (paste / CSV),
+  a statement import (pictures or PDF, reviewed first), health and the life table, the healthcare shares (pre-65
+  premium, COBRA months, Medigap) and when conversions stop, and the owner (you / spouse / joint) of every account.
 
 ## Hosting the views in the Stocks Retirement tab
 

@@ -391,7 +391,7 @@ internal static class RetCharts
 
     /// <summary>Lines over a shared numeric x (ages): break-even curves, glide path. Labels at each line's end.</summary>
     public static Box Lines(IReadOnlyList<(string Label, Brush Brush, double[] X, double[] Y, bool Dashed)> lines, Func<double, string> yFmt, Func<double, string> xFmt,
-        Func<double, string>? tipAt = null, double? yMax = null, double height = 260, double xStep = 5)
+        Func<double, string>? tipAt = null, double? yMax = null, double height = 260, double xStep = 5, IReadOnlyList<(double X, string Label)>? markers = null)
     {
         return new Box(height, (c, w, h) =>
         {
@@ -412,6 +412,14 @@ internal static class RetCharts
                 if (k < 1) continue;
                 Poly(c, Enumerable.Range(0, k).Select(i => new Point(X(lx[i]), Y(ly[i]))), brush, 2, dashed);
                 Label(c, label, X(lx[k - 1]) + 6, Y(ly[k - 1]) - 8, 11, Ink);
+            }
+            // Crossover markers (break-even ages): dashed verticals with a label.
+            var mi = 0;
+            foreach (var (mx, ml) in markers ?? [])
+            {
+                if (!double.IsFinite(mx) || mx < x0 || mx > x1) continue;
+                Poly(c, [new Point(X(mx), top), new Point(X(mx), bottom)], Ink2, 1.2, true);
+                Label(c, ml, X(mx) + 4, top + 2 + (mi++ % 3) * 14, 11, Ink, TextAlignment.Left, bold: true);
             }
             if (tipAt is not null)
             {

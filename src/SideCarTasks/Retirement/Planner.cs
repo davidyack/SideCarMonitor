@@ -106,6 +106,7 @@ public static class Planner
 
         res.Buckets = BucketTotals(h);
         res.SocialSecurity = SocialSecurityGrid(planProfile, accounts, today, h);
+        res.SsDecision = Claiming.Analyze(planProfile, accounts, today, h, baseRun, head.Success, cmp, options.Seed, historicalHeadline, res.SocialSecurity);
         (res.Withdrawal, res.WithdrawalRecommended) = CompareWithdrawal(planProfile, accounts, today, cmp, options.Seed, historicalHeadline);
         res.Guardrails = CompareGuardrails(planProfile, accounts, today, cmp * 2, options.Seed, historicalHeadline);
         res.Stress = StressTests(planProfile, accounts, today, h, cmp, options.Seed, head.Success, historicalHeadline);
@@ -198,10 +199,12 @@ public static class Planner
             if (x is null) continue;
             var who = i == 0 ? "Your" : (string.IsNullOrWhiteSpace(x.Name) ? "Your spouse's" : x.Name + "'s");
             if (r?.BirthDate is null) w.Add($"{who} birth date is missing; the plan assumes age {today.Year - h.BirthYear[i]} (born January {h.BirthYear[i]}). Every date in the plan depends on it.");
-            if (!x.NoSocialSecurity && x.SsPia <= 0)
-                w.Add(x.Wages + x.BusinessIncome > 0
-                    ? $"{who} Social Security benefit isn't entered; it's estimated at about ${Math.Round(h.Pia[i]):N0}/month from current earnings. Enter the full-retirement-age figure from the my Social Security statement."
-                    : $"{who} Social Security benefit isn't entered and there are no earnings to estimate it from, so {(h.Married ? "only a spousal benefit is" : "no benefit is")} counted. Enter the figure from the my Social Security statement, or mark no Social Security.");
+            var src = SsInputs.Resolve(x, today);
+            if (src.Source == PiaSources.Estimate)
+                w.Add($"{who} Social Security benefit is a rough estimate (about ${Math.Round(h.Pia[i]):N0}/month at full retirement age from current wages, as if they'd been earned for 35 years). Enter the amounts from the my Social Security statement (ssa.gov/myaccount) or import it.");
+            else if (src.Source == PiaSources.None && !x.NoSocialSecurity)
+                w.Add($"{who} Social Security benefit isn't entered and there are no earnings to estimate it from, so {(h.Married ? "only a spousal benefit is" : "no benefit is")} counted. Enter the figures from the my Social Security statement, or mark no Social Security.");
+            foreach (var n in src.Notes.Where(n => n.Contains("don't quite agree") || n.Contains("earnings record works out"))) w.Add($"{who} Social Security: {n}");
         }
         var noBasis = accounts.Where(a => a.TaxType == TaxTypes.Taxable && a.CostBasis is null && a.Value > 1000).Select(a => a.Name).ToList();
         noBasis.AddRange(p.OutsideAssets.Where(o => o.Type == TaxTypes.Taxable && o.CostBasis is null && o.Value > 1000).Select(o => o.Name));
@@ -298,7 +301,7 @@ public static class Planner
                 Age = x.BirthDate is { } bd ? today.Year - bd.Year - (today < bd.AddYears(today.Year - bd.Year) ? 1 : 0) : 0,
                 BirthYear = h.BirthYear[i], RetireAge = x.RetireAge, ClaimAge = x.SsClaimAge, LifeExpectancy = x.LifeExpectancy,
                 RmdAge = h.RmdAge[i], FraAge = Math.Round(SocialSecurity.FraMonths(h.BirthYear[i]) / 12.0, 2), Pia = Math.Round(h.Pia[i]),
-                PiaEstimated = x.SsPia <= 0 && !x.NoSocialSecurity,
+                PiaEstimated = SsInputs.Resolve(x, today).Source == PiaSources.Estimate,
             });
         }
         return info;
@@ -423,7 +426,7 @@ public static class Planner
             a.Curves.Add(new SsCurve { Label = claim >= 70 ? "70" : claim <= 62 ? "62" : $"FRA {claim:0.#}", ClaimAge = claim, Monthly = Math.Round(monthly), Ages = agesC, Cumulative = cumul });
         }
         if (h.Married) a.Notes.Add("The higher earner's claiming age also sets the survivor benefit: delaying it protects whoever lives longer.");
-        if (h.Pia[0] > 0 && p.Primary.SsPia <= 0) a.Notes.Add("Your benefit is estimated from current earnings; enter the figure at full retirement age from your my Social Security statement for a precise answer.");
+        if (SsInputs.Resolve(p.Primary, today).Source == PiaSources.Estimate) a.Notes.Add("Your benefit is estimated from current earnings; enter the figure at full retirement age from your my Social Security statement for a precise answer.");
         a.Notes.Add("Ranked by what's left after taxes at the end of the plan (today's dollars), so it accounts for taxes, portfolio drawdown and survivor benefits, at your life expectancy.");
         return a;
     }

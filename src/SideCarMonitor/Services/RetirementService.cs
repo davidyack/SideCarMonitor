@@ -155,7 +155,7 @@ public sealed class RetirementService
                 if (h?.Maturity is { } m && (earliest is null || m < earliest)) earliest = m;
             }
             var mix = AssetClassifier.Mix(lots);
-            list.Add(new AccountBalance(view.Portfolio.Id, view.Portfolio.Name, taxType, link?.Owner ?? 0, value,
+            list.Add(new AccountBalance(view.Portfolio.Id, view.Portfolio.Name, taxType, link?.Owner ?? AccountOwners.Default(taxType, profile.Married), value,
                 taxType == TaxTypes.Taxable ? cost : null, mix.Us, mix.Intl, mix.Bonds, mix.Cash, lots, true, earliest));
             _ = costKnown;
         }
@@ -179,6 +179,7 @@ public sealed class RetirementService
             list.AddRange(new[] { h.NetWorth, h.Investable, h.MedianEndWealth, h.MedianLegacy, h.BaseLegacy, h.P10EndWealth, r.Estate.Estate }.Select(x => (decimal)x));
             list.AddRange(r.Buckets.Select(b => (decimal)b.Value));
             list.AddRange(r.Roth.Strategies.Select(s => (decimal)s.Legacy));
+            list.AddRange(r.SsDecision.PlanGrid.Select(o => (decimal)o.MedianEndWealth));
         }
         return list.Where(x => x >= 1000).ToList();
     }
@@ -251,6 +252,13 @@ public sealed class RetirementService
     {
         var profile = Profile;
         return Planner.WhatIf(profile, Accounts(profile), DateOnly.FromDateTime(DateTime.Now), changes);
+    });
+
+    /// <summary>One Social Security claiming choice through the full plan (the agent's tool; off the UI thread).</summary>
+    public Task<(SsPlanOption Option, SsPlanOption Planned)> SsEvaluateAsync(double primaryAge, double? spouseAge) => Task.Run(() =>
+    {
+        var profile = Profile;
+        return Claiming.Evaluate(profile, Accounts(profile), DateOnly.FromDateTime(DateTime.Now), primaryAge, spouseAge);
     });
 
     private static PlanResult? LoadResults()

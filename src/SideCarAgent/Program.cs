@@ -338,8 +338,12 @@ var retirementTools = new[]
     HostTool("retirement_actions",
         [Description("The retirement plan's prioritized recommendations (with dollar/tax impact and who to consult) and the dated action calendar for the next 12 months.")]
         async () => await AskHostAsync("retirement_actions", null, 30)),
+    HostTool("retirement_social_security",
+        [Description("The Social Security claiming decision for each person (and the couple): monthly benefit at every claiming age 62-70 (today's and nominal dollars), break-even ages (nominal, real, after-tax, discounted), the longevity lens (value by age at death and weighted by the life table with health), plan impact of each claiming choice (success, lifetime tax, IRMAA years, bridge withdrawals, Roth conversion room, 2000-start sequence), spousal and survivor outcomes, the earnings test, claim-and-invest, an opinionated recommendation with confidence, reasons and what would change it, and 'claim now or wait a year'. Pass personAges (e.g. 68 or 68/66 for you / spouse) to also run that choice through the full plan (about 2 s). Per-benefit amounts and deltas only, never wealth totals.")]
+        async ([Description("Optional claiming ages to evaluate, e.g. 70 or 70/65 (primary / spouse)")] string? personAges = null) =>
+            await AskHostAsync("retirement_social_security", new { personAges }, 90)),
 };
-string[] retirementToolNames = ["retirement_summary", "retirement_scenario", "retirement_actions"];
+string[] retirementToolNames = ["retirement_summary", "retirement_scenario", "retirement_actions", "retirement_social_security"];
 
 // ---- Flights: read-only search (never books or pays) -----
 var flightTools = new[]
@@ -718,7 +722,8 @@ var template = new CreateSessionOptions
             position file (position_file_get); when the user tells you why they hold something or corrects the view ("I hold
             WES for the distribution"), save it with position_file_update(symbol, userNote=...) and say it's noted.
 
-            Retirement: retirement_summary, retirement_actions and retirement_scenario read the household's retirement plan
+            Retirement: retirement_summary, retirement_actions, retirement_scenario and retirement_social_security (the
+            claiming decision: "should I claim at 62 or wait?") read the household's retirement plan
             (computed on the kiosk from their Stocks portfolios and the profile they entered in Stocks > Retirement). Use them
             for "can I retire at 62?", "what if we spend $10k more?", "should I claim at 70?", "how much should I convert this
             year?". Give success rates, deltas and line items; never state net worth, account totals, projected wealth or

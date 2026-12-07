@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import app.sidecarmonitor.data.RetFormat
 import app.sidecarmonitor.data.RetPortfolio
 import app.sidecarmonitor.data.RetProfileInfo
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -113,7 +114,7 @@ internal class ProfileDoc(initial: JsonObject) {
         for (p in portfolios) if (p.id !in have) add("accounts", buildJsonObject {
             put("portfolioId", p.id)
             put("taxType", p.linked?.taxType ?: p.guessedTaxType ?: "taxable")
-            put("owner", p.linked?.owner ?: 0)
+            put("owner", p.linked?.owner ?: p.defaultOwner ?: if (married && (p.guessedTaxType ?: "taxable") in listOf("taxable", "cash")) 2 else 0)
             put("include", p.linked?.include ?: true)
         })
     }
@@ -151,11 +152,12 @@ private val wizardSteps = listOf(
  */
 @Composable
 internal fun RetirementEditor(
-    info: RetProfileInfo, wizard: Boolean, busy: Boolean, message: String?, onBack: () -> Unit, onSave: (JsonObject) -> Unit,
+    info: RetProfileInfo, wizard: Boolean, busy: Boolean, message: String?, onBack: () -> Unit,
+    kiosk: app.sidecarmonitor.data.SideCarClient? = null, initialSection: String = "household", onSave: (JsonObject) -> Unit,
 ) {
     val doc = remember(info) { ProfileDoc(info.profile).apply { ensureSpouse(); ensureAccounts(info.portfolios); ensurePriorMagi() } }
     var step by rememberSaveable { mutableStateOf(0) }
-    var section by rememberSaveable { mutableStateOf("household") }
+    var section by rememberSaveable { mutableStateOf(initialSection) }
     var nextTried by rememberSaveable { mutableStateOf(false) }
     fun save() { doc.set("setupDone", true); onSave(doc.root) }
 
@@ -182,7 +184,7 @@ internal fun RetirementEditor(
                 when (step) {
                     0 -> { Hint("Only your birth month and year are needed to start; everything else has a default and can be changed later."); HouseholdSection(doc, wizard = true, showErrors = nextTried) }
                     1 -> { WorkSection(doc, wizard = true); IncomeSection(doc) }
-                    2 -> SsSection(doc)
+                    2 -> SsSection(doc, kiosk)
                     3 -> SpendingSection(doc)
                     4 -> AccountsSection(doc, info.portfolios)
                     5 -> { AssetsSection(doc); DebtsSection(doc) }
@@ -200,7 +202,7 @@ internal fun RetirementEditor(
             } else when (section) {
                 "household" -> HouseholdSection(doc)
                 "work" -> WorkSection(doc)
-                "ss" -> SsSection(doc)
+                "ss" -> SsSection(doc, kiosk)
                 "spending" -> SpendingSection(doc)
                 "goals" -> GoalsSection(doc)
                 "income" -> IncomeSection(doc)
@@ -301,16 +303,151 @@ private fun WorkSection(doc: ProfileDoc, wizard: Boolean = false) {
     RetGroup("While working") { Toggle("Save leftover pay to the taxable account", doc, "strategy.saveSurplus") }
 }
 
+/**
+ * Social Security inputs: what the my Social Security statement shows (monthly at 62 / full retirement age / 70, its
+ * date), the earnings record (pasted), a statement import (pictures or a PDF, read by the kiosk's Vision, reviewed here
+ * before it goes into the profile), health and the life table for the claiming analysis.
+ */
 @Composable
-private fun SsSection(doc: ProfileDoc) {
-    Hint("Enter the monthly benefit at full retirement age from your SSA statement (ssa.gov/myaccount). 0 = estimate from earnings.")
-    for ((p, name) in people(doc)) RetGroup("$name · Social Security") {
-        Toggle("No Social Security benefit", doc, "$p.noSocialSecurity")
-        if (!doc.bool("$p.noSocialSecurity")) {
-            MoneyField("Monthly benefit at full retirement age", doc, "$p.ssPia")
-            NumField("Claim at age (62-70)", doc, "$p.ssClaimAge", def = 67.0)
+private fun SsSection(doc: ProfileDoc, kiosk: app.sidecarmonitor.data.SideCarClient?) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var importFor by remember { mutableStateOf(0) }
+    var busy by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var review by remember { mutableStateOf<Pair<Int, JsonObject>?>(null) }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val k = kiosk
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        if (k == null) { note = "Not paired with the kiosk"; return@rememberLauncherForActivityResult }
+        val person = importFor
+        scope.launch {
+            busy = true; note = "Reading the statement on the kiosk…"
+            try {
+                val files = statementPages(context, uris.take(6))
+                if (files.isEmpty()) { note = "Couldn't read those files"; return@launch }
+                val ids = files.map { app.sidecarmonitor.data.Attachments.upload(k, it) }
+                val (res, err) = k.retirementSsImport(ids, person)
+                if (res != null) { review = person to res; note = null } else note = err
+            } catch (e: java.io.IOException) { note = "Kiosk out of reach: reading a statement needs the kiosk" }
+            catch (e: IllegalStateException) { note = e.message }
+            finally { busy = false }
         }
     }
+    Hint("Enter what your my Social Security statement shows (ssa.gov/myaccount → Plan for retirement): the monthly benefit at 62, at full retirement age and/or at 70. Any one is enough; several are cross-checked. Without them the plan uses a rough estimate from your wages.")
+    Hint("Your statement's figures assume you keep working at your current pay until you claim.")
+    note?.let { Text(it, fontSize = 14.sp, color = SideCarColors.Amber) }
+    people(doc).forEachIndexed { idx, (p, name) -> RetGroup("$name · Social Security") {
+        Toggle("No Social Security benefit", doc, "$p.noSocialSecurity")
+        if (!doc.bool("$p.noSocialSecurity")) {
+            val st = "$p.ssStatement"
+            MoneyField("Monthly at 62", doc, "$st.at62")
+            // The FRA figure is the PIA: kept in ssPia too for older apps.
+            var fra by remember(p) { mutableStateOf(fmtNum(doc.num("$st.atFra").takeIf { it > 0 } ?: doc.num("$p.ssPia"))) }
+            OutlinedTextField(fra, { t ->
+                fra = t
+                t.replace(",", "").replace("$", "").trim().toDoubleOrNull()?.let { v -> doc.set("$st.atFra", v); doc.set("$p.ssPia", v) }
+            }, Modifier.fillMaxWidth(), label = { Text("Monthly at full retirement age") }, singleLine = true, prefix = { Text("$") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+            MoneyField("Monthly at 70", doc, "$st.at70")
+            DateField("Statement date", doc.str("$st.asOf")) { doc.set("$st.asOf", it) }
+            NumField("Claim at age (62-70)", doc, "$p.ssClaimAge", def = 67.0)
+            if (idx == 1 && doc.num("$st.at62") + doc.num("$st.atFra") + doc.num("$st.at70") + doc.num("$p.ssPia") <= 0)
+                Hint("No work record? Then the benefit is the spousal one: up to half of your spouse's full-retirement-age benefit (less before full retirement age, and only once they've filed), and the survivor benefit after a death.")
+            val years = doc.list("$st.earnings").size
+            Text(if (years > 0) "Earnings record: $years years" + (if (years >= 10) ", used to compute the benefit with work stopping at your retirement age." else " (10+ needed before it's used).")
+                else "Earnings record (optional): makes 'what if I stop working at X' exact.", fontSize = 13.sp, color = SideCarColors.Muted)
+            var paste by remember(p) { mutableStateOf("") }
+            OutlinedTextField(paste, { paste = it }, Modifier.fillMaxWidth(), label = { Text("Paste the earnings record: year, amount per line") }, minLines = 3)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RetButton("Use these earnings", SideCarColors.Panel) {
+                    val rows = parseEarnings(paste)
+                    if (rows.isEmpty()) note = "No 'year, amount' lines found" else {
+                        doc.set("$st.earnings", JsonArray(rows.map { (y, a) -> buildJsonObject { put("year", y); put("amount", a) } }))
+                        doc.set("$st.source", "csv"); paste = ""; note = "${rows.size} years of earnings added to $name. Save to use them."
+                    }
+                }
+                if (years > 0) RetButton("Clear record", SideCarColors.Panel) { doc.set("$st.earnings", JsonArray(emptyList())) }
+                RetButton(if (busy && importFor == idx) "Reading…" else "Import my statement", SideCarColors.Cobalt, enabled = !busy) {
+                    importFor = idx; picker.launch(arrayOf("image/*", "application/pdf"))
+                }
+            }
+            Hint("Download the statement PDF at ssa.gov/myaccount, or take screenshots of the benefit-by-age and earnings pages.")
+            review?.takeIf { it.first == idx }?.let { (_, res) -> StatementReview(doc, p, res, onDone = { review = null; note = it }) }
+            Choice("Health (for the claiming analysis)", listOf("below" to "Below average", "average" to "Average", "above" to "Above average"), doc.str("$p.health", "average")) { doc.set("$p.health", it) }
+            Choice("Life table", listOf("male" to "Male", "female" to "Female"), doc.str("$p.sex").ifBlank { if (idx == 0) "male" else "female" }) { doc.set("$p.sex", it) }
+        }
+    } }
+}
+
+/** What the kiosk read from a statement, to check before it goes into the profile. */
+@Composable
+private fun StatementReview(doc: ProfileDoc, p: String, res: JsonObject, onDone: (String?) -> Unit) {
+    val st = res["statement"] as? JsonObject ?: JsonObject(emptyMap())
+    fun n(k: String) = (st[k] as? JsonPrimitive)?.doubleOrNull ?: 0.0
+    val byAge = (st["byAge"] as? JsonObject).orEmpty()
+    val earnings = (st["earnings"] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
+    val warnings = (res["warnings"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+    Column(Modifier.fillMaxWidth().background(SideCarColors.Background).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Check what was read before using it", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        (st["asOf"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content?.let { Text("• Statement date ${RetFormat.date(it)}", fontSize = 14.sp) }
+        if (n("at62") > 0) Text("• At 62: ${RetFormat.money(n("at62"))}/mo", fontSize = 14.sp)
+        byAge.entries.sortedBy { it.key.toIntOrNull() ?: 0 }.forEach { (a, v) -> Text("• At $a: ${RetFormat.money((v as? JsonPrimitive)?.doubleOrNull ?: 0.0)}/mo", fontSize = 14.sp) }
+        if (n("atFra") > 0) Text("• At full retirement age: ${RetFormat.money(n("atFra"))}/mo", fontSize = 14.sp)
+        if (n("at70") > 0) Text("• At 70: ${RetFormat.money(n("at70"))}/mo", fontSize = 14.sp)
+        if (earnings.isNotEmpty()) Text("• Earnings record: ${earnings.size} years", fontSize = 14.sp)
+        ((res["impliedPia"] as? JsonPrimitive)?.doubleOrNull ?: 0.0).takeIf { it > 0 }?.let { Text("That means about ${RetFormat.money(it)}/month at full retirement age.", fontSize = 14.sp) }
+        warnings.forEach { Text("⚠ $it", fontSize = 13.sp, color = SideCarColors.Amber) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RetButton("Use these figures", SideCarColors.Emerald) {
+                val b = "$p.ssStatement"
+                (st["asOf"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content?.let { doc.set("$b.asOf", it) }
+                if (n("at62") > 0) doc.set("$b.at62", n("at62"))
+                if (n("atFra") > 0) { doc.set("$b.atFra", n("atFra")); doc.set("$p.ssPia", n("atFra")) }
+                if (n("at70") > 0) doc.set("$b.at70", n("at70"))
+                byAge.forEach { (a, v) -> doc.set("$b.byAge.$a", v) }
+                if (earnings.isNotEmpty()) doc.set("$b.earnings", JsonArray(earnings))
+                doc.set("$b.source", "import")
+                onDone("Statement figures added. Save to update the plan.")
+            }
+            RetButton("Discard", SideCarColors.Panel) { onDone(null) }
+        }
+    }
+}
+
+/** "2019, $54,000" / "2019\t54000" lines → (year, amount). */
+private fun parseEarnings(text: String): List<Pair<Int, Double>> {
+    val rx = Regex("""^\s*"?((?:19|20)\d\d)"?\s*[,;\t ]\s*"?\$?\s*([\d,]+(?:\.\d+)?)""")
+    val out = linkedMapOf<Int, Double>()
+    text.lines().forEach { line -> rx.find(line)?.let { m -> m.groupValues[2].replace(",", "").toDoubleOrNull()?.let { out[m.groupValues[1].toInt()] = it } } }
+    return out.entries.sortedBy { it.key }.map { it.key to it.value }
+}
+
+/** Picked statement files as JPEG pages: pictures downscaled, PDFs rendered one page each (up to 6). */
+private suspend fun statementPages(context: android.content.Context, uris: List<android.net.Uri>): List<java.io.File> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    val out = mutableListOf<java.io.File>()
+    for (uri in uris) {
+        val type = context.contentResolver.getType(uri) ?: ""
+        if (type == "application/pdf") {
+            runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { fd ->
+                    android.graphics.pdf.PdfRenderer(fd).use { pdf ->
+                        for (i in 0 until minOf(pdf.pageCount, 6)) pdf.openPage(i).use { page ->
+                            val w = minOf(2000, page.width * 2); val h = (w.toDouble() * page.height / page.width).toInt()
+                            val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            val f = java.io.File(app.sidecarmonitor.data.Attachments.dir(context), "img-${java.util.UUID.randomUUID()}.jpg")
+                            f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, it) }
+                            bmp.recycle()
+                            out += f
+                        }
+                    }
+                }
+            }
+        } else app.sidecarmonitor.data.Attachments.prepare(context, uri)?.let { out += it }
+    }
+    out
 }
 
 @Composable
@@ -326,6 +463,14 @@ private fun SpendingSection(doc: ProfileDoc) {
         MoneyField("From 65: Medigap / Advantage + Part D + out-of-pocket per person (Part B and IRMAA are added)", doc, "healthcare.medicareExtrasPerPerson", def = 4500.0)
         PctField("Healthcare inflation (blank = table default 5%)", doc, "healthcare.inflation", nullable = true, digits = 1)
         MoneyField("Long-term-care policy daily benefit (0 = none)", doc, "healthcare.ltcPolicyDaily")
+        PctField("Pre-65 cost that is insurance premium (default 70%)", doc, "healthcare.pre65PremiumShare", def = 0.7)
+        Hint("An HSA can't pay individual-market premiums; it can pay the rest (care you pay for).")
+        NumField("COBRA months right after leaving work (default 0)", doc, "healthcare.cobraMonths", integer = true)
+        Hint("Usually up to 18 months; an HSA can pay COBRA premiums.")
+        PctField("Medicare extras that are Medigap premium (default 55%)", doc, "healthcare.medigapShare", def = 0.55)
+        Hint("An HSA can't pay Medigap; it can pay Part B, Part D, Advantage premiums and care.")
+        Choice("Roth conversions run", listOf("life" to "Through life expectancy", "rmd" to "Stop before RMDs"), doc.str("strategy.conversionEnd", "life")) { doc.set("strategy.conversionEnd", it) }
+        Hint("Stopping before RMDs keeps conversions to the low-income years before required distributions.")
     }
     IrmaaSection(doc)
 }
@@ -404,8 +549,8 @@ private fun AccountsSection(doc: ProfileDoc, portfolios: List<RetPortfolio>) {
         RetGroup(p.name.ifBlank { p.id }) {
             Text("${p.holdingCount} holding${if (p.holdingCount == 1) "" else "s"}" + (p.guessedTaxType?.let { " · name suggests ${taxLabel(it)}" } ?: ""), fontSize = 13.sp, color = SideCarColors.Muted)
             Toggle("Include in the plan", doc, "$b.include", def = true)
-            Choice("Tax type", taxChoices, doc.str("$b.taxType", "taxable")) { doc.set("$b.taxType", it) }
-            OwnerChoice(doc, "$b.owner")
+            Choice("Tax type", taxChoices, doc.str("$b.taxType", "taxable")) { doc.set("$b.taxType", it); fixOwner(doc, "$b.owner", it) }
+            OwnerChoice(doc, "$b.owner", doc.str("$b.taxType", "taxable"))
         }
     }
 }
@@ -421,8 +566,8 @@ private fun AssetsSection(doc: ProfileDoc) {
         val type = doc.str("$b.type", "pretax")
         RetGroup(doc.str("$b.name").ifBlank { "Asset ${i + 1}" }, onRemove = { doc.removeAt("outsideAssets", i) }) {
             TextField("Name", doc.str("$b.name")) { doc.set("$b.name", it) }
-            Choice("Type", taxChoices + listOf("realEstate" to "Real estate", "business" to "Business", "insurance" to "Insurance", "other" to "Other"), type) { doc.set("$b.type", it) }
-            OwnerChoice(doc, "$b.owner")
+            Choice("Type", taxChoices + listOf("realEstate" to "Real estate", "business" to "Business", "insurance" to "Insurance", "other" to "Other"), type) { doc.set("$b.type", it); fixOwner(doc, "$b.owner", it) }
+            OwnerChoice(doc, "$b.owner", type)
             MoneyField("Value", doc, "$b.value")
             MoneyField("Cost basis (taxable / property; blank = unknown)", doc, "$b.costBasis", nullable = true)
             if (type in listOf("pretax", "roth", "taxable", "hsa", "cash")) {
@@ -452,6 +597,7 @@ private fun DebtsSection(doc: ProfileDoc) {
             MoneyField("Balance", doc, "$b.balance")
             PctField("Interest rate", doc, "$b.rate", digits = 2)
             MoneyField("Monthly payment", doc, "$b.monthlyPayment")
+            OwnerChoice(doc, "$b.owner", "debt", def = 2)
         }
     } }
     RetButton("+ Add a liability", SideCarColors.Panel) {
@@ -610,10 +756,19 @@ private fun Choice(label: String, options: List<Pair<String, String>>, value: St
     }
 }
 
+/** Retirement accounts are one person's (no joint IRAs); taxable, cash and property may be joint. */
+private fun allowsJoint(type: String) = type !in listOf("pretax", "roth", "hsa")
+
+private fun fixOwner(doc: ProfileDoc, path: String, type: String) { if (!allowsJoint(type) && doc.num(path).toInt() == 2) doc.set(path, 0) }
+
 @Composable
-private fun OwnerChoice(doc: ProfileDoc, path: String) {
+private fun OwnerChoice(doc: ProfileDoc, path: String, type: String = "taxable", def: Int = 0) {
     if (!doc.married) return
-    Choice("Owner", listOf("0" to doc.personName(0), "1" to doc.personName(1)), doc.num(path).toInt().toString()) { doc.set(path, it.toInt()) }
+    val joint = allowsJoint(type)
+    val options = listOf("0" to doc.personName(0), "1" to doc.personName(1)) + (if (joint) listOf("2" to "Joint") else emptyList())
+    val cur = doc.num(path, def.toDouble()).toInt().let { if (!joint && it == 2) 0 else it }
+    Choice("Owner", options, cur.toString()) { doc.set(path, it.toInt()) }
+    if (!joint) Text("IRAs, Roth IRAs, 401(k)s and HSAs are always one person's (no joint retirement accounts); name the other spouse as beneficiary.", fontSize = 12.sp, color = SideCarColors.Muted)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
