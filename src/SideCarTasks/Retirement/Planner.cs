@@ -120,6 +120,7 @@ public static class Planner
         Advisor.Analyze(res, p, planProfile, accounts, today, h, baseRun, cmp, options.Seed);
         res.ThisYear = ThisYearFor(res, h, baseRun.Rows!, today);
         res.Assumptions = AssumptionsOutFrom(p, h);
+        res.Accuracy = Accuracy.Compute(p, planProfile, accounts, today, h, head.Success, options.Quick ? 0 : Math.Min(cmp, 600), options.Seed, historicalHeadline);
         res.Seconds = Math.Round(sw.Elapsed.TotalSeconds, 2);
         return res;
     }
@@ -201,7 +202,9 @@ public static class Planner
             if (r?.BirthDate is null) w.Add($"{who} birth date is missing; the plan assumes age {today.Year - h.BirthYear[i]} (born January {h.BirthYear[i]}). Every date in the plan depends on it.");
             var src = SsInputs.Resolve(x, today);
             if (src.Source == PiaSources.Estimate)
-                w.Add($"{who} Social Security benefit is a rough estimate (about ${Math.Round(h.Pia[i]):N0}/month at full retirement age from current wages, as if they'd been earned for 35 years). Enter the amounts from the my Social Security statement (ssa.gov/myaccount) or import it.");
+                w.Add(x.Wages + x.BusinessIncome > 0
+                    ? $"{who} Social Security benefit is a rough estimate (about ${Math.Round(h.Pia[i]):N0}/month at full retirement age from current wages, as if they'd been earned for 35 years). Enter the amounts from the my Social Security statement (ssa.gov/myaccount) or import it."
+                    : $"{who} Social Security benefit is assumed to be a typical ${Math.Round(h.Pia[i]):N0}/month at full retirement age (no statement or pay entered). Enter the amounts from the my Social Security statement (ssa.gov/myaccount) or import it.");
             else if (src.Source == PiaSources.None && !x.NoSocialSecurity)
                 w.Add($"{who} Social Security benefit isn't entered and there are no earnings to estimate it from, so {(h.Married ? "only a spousal benefit is" : "no benefit is")} counted. Enter the figures from the my Social Security statement, or mark no Social Security.");
             foreach (var n in src.Notes.Where(n => n.Contains("don't quite agree") || n.Contains("earnings record works out"))) w.Add($"{who} Social Security: {n}");

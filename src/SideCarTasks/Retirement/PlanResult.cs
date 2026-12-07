@@ -51,6 +51,9 @@ public sealed class PlanResult
     public ThisYearOut ThisYear { get; set; } = new();
     /// <summary>Every complete historical retirement period (rolling start years), as a stress view beside the bootstrap.</summary>
     public RollingOut Rolling { get; set; } = new();
+    /// <summary>How much of the plan rests on real inputs vs assumptions: the score, the "Improve your plan" checklist and
+    /// every assumed value (Accuracy.Compute).</summary>
+    public AccuracyOut Accuracy { get; set; } = new();
 }
 
 /// <summary>This calendar year's decisions (the projection's first year is only the rest of the year, but the tax year is

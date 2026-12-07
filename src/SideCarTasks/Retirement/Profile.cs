@@ -91,6 +91,9 @@ public sealed class PersonProfile
     public string Health { get; set; } = "average";
     /// <summary>male or female, for the life table (blank: primary male, spouse female).</summary>
     public string Sex { get; set; } = "";
+    /// <summary>Set by Quick start: with no statement, typed figure or pay to estimate from, assume a typical benefit
+    /// (<see cref="SsInputs.TypicalPia"/> a month at full retirement age, flagged as an estimate) instead of none.</summary>
+    public bool SsTypical { get; set; }
 }
 
 /// <summary>The figures from a my Social Security statement (ssa.gov/myaccount). Monthly amounts are what the statement
@@ -299,12 +302,23 @@ public sealed class EstateProfile
 /// </summary>
 public sealed class RetirementProfile
 {
-    /// <summary>2: account owners include joint (older files: married taxable / cash accounts owned by "you" become joint).</summary>
-    public int Version { get; set; } = 2;
+    /// <summary>2: account owners include joint (older files: married taxable / cash accounts owned by "you" become joint).
+    /// 3: progressive setup (Quick start, the accuracy checklist); a profile finished with the old full wizard counts its
+    /// spending, healthcare, other assets, pensions and work as entered.</summary>
+    public int Version { get; set; } = 3;
     public DateTime? Updated { get; set; }
     public string? UpdatedBy { get; set; }
-    /// <summary>Finished the first-run wizard.</summary>
+    /// <summary>Set up (Quick start or the full editor): the plan can run.</summary>
     public bool SetupDone { get; set; }
+    /// <summary>quick (Quick start) or full (the editor / the old wizard); blank on older files.</summary>
+    public string SetupMode { get; set; } = "";
+    /// <summary>Quick start used a typical spending figure (no number typed); cleared once spending is confirmed.</summary>
+    public bool SpendingTypical { get; set; }
+    /// <summary>Accuracy checklist items whose section the user has saved (their values are real even when they equal a
+    /// default): spending, healthcare, outside, income, work, magi... (see <see cref="Accuracy"/>).</summary>
+    public List<string> Confirmed { get; set; } = [];
+    /// <summary>Accuracy checklist items the user chose to skip ("use the estimate"): hidden from the list, not counted as done.</summary>
+    public List<string> Skipped { get; set; } = [];
     /// <summary>married or single.</summary>
     public string Filing { get; set; } = "married";
     public string State { get; set; } = "CO";
@@ -350,6 +364,7 @@ public sealed class RetirementProfile
         // A partial or hand-edited file can carry nulls (e.g. "primary": null); fill them so nothing downstream throws.
         Primary ??= new PersonProfile { Name = "You" };
         Goals ??= []; Income ??= []; Accounts ??= []; OutsideAssets ??= []; Liabilities ??= []; PriorMagi ??= [];
+        Confirmed ??= []; Skipped ??= []; SetupMode ??= "";
         Healthcare ??= new(); Strategy ??= new(); Assumptions ??= new(); Giving ??= new(); Estate ??= new();
         Assumptions.Classes ??= [];
         Goals.RemoveAll(g => g is null); Income.RemoveAll(i => i is null); Accounts.RemoveAll(a => a is null);
@@ -403,6 +418,17 @@ public sealed class RetirementProfile
             }
             Version = 2;
         }
+        if (Version < 3)
+        {
+            // The old seven-step wizard walked through these sections, so a finished profile has them entered.
+            if (SetupDone) foreach (var id in Accuracy.WizardSections) if (!Confirmed.Contains(id)) Confirmed.Add(id);
+            if (SetupDone && SetupMode.Length == 0) SetupMode = "full";
+            Version = 3;
+        }
+        Confirmed = Confirmed.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).Distinct().ToList();
+        Skipped = Skipped.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).Distinct().Where(c => !Confirmed.Contains(c)).ToList();
+        if (Confirmed.Contains(Accuracy.Spending)) SpendingTypical = false;
+        SetupMode = SetupMode is "quick" or "full" ? SetupMode : "";
         foreach (var a in Accounts) { a.TaxType = TaxTypes.Normalize(a.TaxType); a.Owner = AccountOwners.Normalize(a.Owner, a.TaxType, Married); }
         foreach (var a in OutsideAssets)
         {
@@ -447,7 +473,8 @@ public sealed class RetirementProfile
         }
     }
 
-    /// <summary>A starting profile for the first-run wizard: married, Colorado, ages from nothing (asked first),
-    /// retire at 65, claim at 67, 95 life expectancy, $60k essential + $30k discretionary, 2 years in the cash bucket.</summary>
+    /// <summary>A starting profile: married, Colorado, ages from nothing (asked first), retire at 65, claim at 67, 95 life
+    /// expectancy, $60k essential + $30k discretionary, 2 years in the cash bucket. With only birth dates added it gives a
+    /// complete plan (<see cref="QuickStart"/> fills the rest; <see cref="Accuracy"/> lists what's assumed).</summary>
     public static RetirementProfile Default() => new();
 }

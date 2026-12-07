@@ -78,7 +78,9 @@ public sealed class RetirementService
             {
                 if (_profile?.Primary.BirthDate is null) return "needsSetup";
                 if (_results is null) return _problem is not null ? "error" : "computing";
-                return _results.Ready ? "ready" : "needsSetup";
+                if (_results.Ready) return "ready";
+                // Results from an older profile (e.g. before Quick start added the birth dates): a recompute is coming.
+                return _results.ProfileUpdated != _profile.Updated ? (_problem is not null ? "error" : "computing") : "needsSetup";
             }
         }
     }
@@ -114,6 +116,32 @@ public sealed class RetirementService
         Changed?.Invoke();
         Schedule(TimeSpan.FromSeconds(2));
         return problems;
+    }
+
+    /// <summary>Quick start: fills the profile from a few answers (keeping anything already entered) and saves it. Returns
+    /// the input errors (nothing saved) or the save's problems.</summary>
+    public (bool Ok, List<string> Problems) QuickStart(QuickStartInput input, string by)
+    {
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        var errors = SideCarTasks.Retirement.QuickStart.Validate(input, today);
+        if (errors.Count > 0) return (false, errors);
+        RetirementProfile? existing;
+        lock (_lock) existing = _profile?.Clone();
+        return (true, SaveProfile(SideCarTasks.Retirement.QuickStart.Apply(existing, input, today), by));
+    }
+
+    /// <summary>Marks an "Improve your plan" item: skip (use the estimate), unskip, done or undone. False when unknown.</summary>
+    public bool MarkImprovement(string item, string action, string by)
+    {
+        RetirementProfile p;
+        lock (_lock)
+        {
+            if (_profile is null) return false;
+            p = _profile.Clone();
+        }
+        if (!SideCarTasks.Retirement.QuickStart.Mark(p, item, action)) return false;
+        SaveProfile(p, by);
+        return true;
     }
 
     // ---- Accounts from Stocks ----

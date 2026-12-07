@@ -19,7 +19,7 @@ public static class PiaSources
         Earnings => "from your earnings record",
         Statement => "from your Social Security statement",
         Entered => "as entered (statement figure at full retirement age)",
-        Estimate => "rough estimate from current wages",
+        Estimate => "rough estimate (no statement entered)",
         _ => "no benefit",
     };
 }
@@ -37,6 +37,10 @@ public sealed record PiaResolution(double Pia, string Source, List<string> Notes
 /// </summary>
 public static class SsInputs
 {
+    /// <summary>The typical benefit Quick start assumes at full retirement age when nothing else is known (today's dollars a
+    /// month; SSA's average retired-worker benefit was about $2,070 in January 2026). Always flagged as an estimate.</summary>
+    public const double TypicalPia = 2000;
+
     /// <summary>National average wage index by year, 1951-2024.</summary>
     public static readonly IReadOnlyDictionary<int, double> Awi = new Dictionary<int, double>
     {
@@ -231,6 +235,11 @@ public static class SsInputs
         if (x.SsPia > 0) return new(x.SsPia, PiaSources.Entered, notes);
         var fed = Tables.Federal(today.Year);
         var est = SocialSecurity.EstimatePia(x.Wages + x.BusinessIncome, fed);
+        if (est <= 0 && x.SsTypical)
+        {
+            notes.Add($"No statement or pay entered: a typical benefit of ${TypicalPia:N0}/month at full retirement age is assumed.");
+            return new(TypicalPia, PiaSources.Estimate, notes);
+        }
         return new(est, est > 0 ? PiaSources.Estimate : PiaSources.None, notes);
     }
 }
