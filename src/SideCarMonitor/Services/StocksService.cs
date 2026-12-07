@@ -44,13 +44,15 @@ public sealed class StocksService
         /// <summary>Position monitoring on (true) or off (null; false is never written). Stocks and CDs / bonds only
         /// (a CD or bond gets maturity reminders and the portfolio note, no market wake-ups).</summary>
         public bool? Monitor { get; set; }
+        /// <summary>Tax lots (date, shares, total cost) when a cost-basis import had them; null otherwise (older files).</summary>
+        public List<TaxLot>? Lots { get; set; }
 
         [JsonIgnore] public bool Monitored => Monitor == true && HoldingKinds.Normalize(Kind) is HoldingKinds.Stock or HoldingKinds.Fixed;
 
         [JsonIgnore] public string KindOrStock => HoldingKinds.Normalize(Kind);
         [JsonIgnore] public bool IsManual => HoldingKinds.IsManual(Kind);
         public HoldingInput Input() => new(Symbol, Shares, CostPerShare, KindOrStock, Price);
-        public Holding Copy() => (Holding)MemberwiseClone();
+        public Holding Copy() { var c = (Holding)MemberwiseClone(); c.Lots = Lots?.ToList(); return c; }
     }
 
     public sealed class Portfolio
@@ -220,6 +222,9 @@ public sealed class StocksService
                 h.Acquired ??= p.Holdings[old].Acquired;
                 h.Note ??= p.Holdings[old].Note;
                 h.Monitor ??= p.Holdings[old].Monitor;
+                // Imported basis wins when present; never blank out a basis (or lots) the import didn't carry.
+                h.CostPerShare ??= p.Holdings[old].CostPerShare;
+                h.Lots ??= p.Holdings[old].Lots;
                 // A holding held under another key (e.g. FI-… and now its CUSIP): the import's key wins; one already
                 // held under the import's key is folded in rather than duplicated.
                 p.Holdings[old] = h;
@@ -230,6 +235,42 @@ public sealed class StocksService
         bool missing;
         lock (_lock) missing = added.Any(h => !h.IsManual && !_quotes.ContainsKey(StockMath.NormalizeSymbol(h.Symbol)));
         if (missing) _ = Task.Run(() => RefreshAsync(force: true));
+    }
+
+    public sealed record BasisRow(string Symbol, string? Kind, string? Name, decimal? Shares, DateOnly? Maturity, decimal? TotalCost, decimal? CostPerShare,
+        DateOnly? Acquired, IReadOnlyList<TaxLot>? Lots);
+    public sealed record BasisOutcome(int Updated, int Unchanged, IReadOnlyList<string> NotHeld);
+
+    /// <summary>
+    /// "Update cost basis only": sets cost basis (and acquired date and lots when the file has them) on holdings that
+    /// already exist, matched like a replace-mode import (key first, then the cash / CD fallbacks,
+    /// <see cref="StockImportReview.MatchHeld"/>). Never changes shares, never adds or removes holdings. The cost per
+    /// share is the import's total ÷ its shares (or its per-share figure). Rows that match nothing are listed.
+    /// </summary>
+    public BasisOutcome UpdateBasis(string id, IReadOnlyList<BasisRow> rows)
+    {
+        var updated = 0;
+        var unchanged = 0;
+        var notHeld = new List<string>();
+        Edit(id, p =>
+        {
+            var incoming = rows.Select(r => new HeldKey(StockMath.NormalizeSymbol(r.Symbol), HoldingKinds.Normalize(r.Kind), r.Name, r.Shares ?? 0, r.Maturity)).ToList();
+            var matches = StockImportReview.MatchHeld(p.Holdings.Select(HeldKeyOf).ToList(), incoming);
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var r = rows[i];
+                var h = matches[i] is { } sym ? p.Holdings.FirstOrDefault(x => x.Symbol == sym) : null;
+                if (h is null) { if (r.Symbol.Length > 0) notHeld.Add(StockMath.NormalizeSymbol(r.Symbol)); continue; }
+                var cps = r.CostPerShare ?? (r.TotalCost is { } t && r.Shares is > 0 ? t / r.Shares.Value : r.TotalCost is { } t2 && h.Shares > 0 ? t2 / h.Shares : null);
+                if (cps is null) { unchanged++; continue; }
+                var changed = h.CostPerShare is not { } old || Math.Abs(old - cps.Value) > 0.0001m;
+                h.CostPerShare = Math.Round(cps.Value, 6);
+                if (r.Acquired is { } a) h.Acquired = a;
+                if (r.Lots is { Count: > 0 } lots) { h.Lots = lots.ToList(); changed = true; }
+                if (changed) updated++; else unchanged++;
+            }
+        });
+        return new BasisOutcome(updated, unchanged, notHeld.Distinct().ToList());
     }
 
     private static HeldKey HeldKeyOf(Holding h) => new(h.Symbol, h.KindOrStock, h.Name, h.Shares, h.Maturity);
@@ -326,7 +367,9 @@ public sealed class StocksService
         if (existing is null) { p.Holdings.Add(h); return; }
         var m = StockMath.Combine(existing.Input(), h.Input());
         existing.Shares = m.Shares;
-        existing.CostPerShare = m.CostPerShare;
+        // Share-weighted; a row without a cost never blanks out a known one.
+        existing.CostPerShare = m.CostPerShare ?? existing.CostPerShare ?? h.CostPerShare;
+        if (h.Lots is { Count: > 0 }) existing.Lots = [.. existing.Lots ?? [], .. h.Lots];
         existing.Acquired = existing.Acquired is { } a && h.Acquired is { } b ? (a < b ? a : b) : existing.Acquired ?? h.Acquired;
         if (!string.IsNullOrWhiteSpace(h.Note)) existing.Note = string.IsNullOrWhiteSpace(existing.Note) ? h.Note : existing.Note + "; " + h.Note;
         // The newer manual details win (kind, price "as of", maturity, rate, name).

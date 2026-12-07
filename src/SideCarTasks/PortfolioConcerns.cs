@@ -57,6 +57,9 @@ public sealed record ConcernInput
     public IReadOnlyList<Contribution> EquityDetractors1y { get; init; } = [];
     /// <summary>Correlated clusters (weights in percent of everything).</summary>
     public IReadOnlyList<Cluster> Clusters { get; init; } = [];
+    /// <summary>The risk model (<see cref="RiskBudget"/>) and its target band, when computed: the second lens beside stock %.</summary>
+    public RiskResult? Risk { get; init; }
+    public RiskTarget? RiskTarget { get; init; }
 }
 
 public sealed record ConcernOption(string Id, string Label, string Description);
@@ -266,6 +269,7 @@ public static partial class PortfolioConcerns
         list.AddRange(CashLadder(ctx));
         list.AddRange(Bonds(ctx));
         list.AddRange(AllocationVsTarget(ctx));
+        list.AddRange(RiskConcerns(ctx));
         list.AddRange(Underperformance(ctx));
         list.AddRange(Drawdowns(ctx));
         list.AddRange(TaxLosses(ctx));
@@ -631,15 +635,73 @@ public static partial class PortfolioConcerns
             : $"More stock risk than {(fromPlan ? "your plan calls for" : "a typical target")}: {P(stocks)} vs ~{P(target)}";
         var detail = $"Stocks {P(stocks)}, bonds and CDs {P(bonds)}, cash {P(cash)} of what's in Stocks." +
                      (fromPlan ? " The target is your retirement plan's glide path for this year (it covers the whole household, so outside accounts can shift it)." : " No retirement plan target yet, so this uses a plain 60/40 default.");
+        if (RiskLens(c, gap) is { } lens) detail += " " + lens;
         var rec = gap < 0
             ? $"Move about {P(-gap)} of the portfolio from {(cash > bonds ? "cash" : "bonds and cash")} into stocks — VTI with ~25% in VXUS — in 3-4 monthly steps. {where}"
             : $"Move about {P(gap)} of the portfolio from stocks into bonds — trim the most overweight positions first, into VGIT / BND. {where}";
         if (!fromPlan) rec += " Set your real target in Retirement so this is about you, not a default.";
+        if (c.Input.Risk is { } rk && RiskBudget.RiskHogs(rk).Take(3).ToList() is { Count: > 0 } hogs && gap < 0)
+            rec += $" Add risk the efficient way — broad equity — not more of {List(hogs.Select(h => h.Symbol))}, which already carry {P((decimal)hogs.Sum(h => h.RiskShare))} of your risk.";
         yield return new Concern("allocation", sev, "allocation", title, detail, rec, [], [], fromPlan ? "high" : "low", Math.Round(gap, 1),
             gap < 0
                 ? [O("a", $"Shift ~{P(-gap)} into stocks over 3-4 months", "VTI + VXUS"), O("b", $"Shift ~{P(Math.Round(-gap / 2))} now", "Halfway"), O("c", "Stay defensive", "I want the lower risk")]
                 : [O("a", $"Shift ~{P(gap)} into bonds", "Trim the overweights first"), O("b", $"Shift ~{P(Math.Round(gap / 2))}", "Halfway"), O("c", "Keep the risk", "I have a long horizon")],
             "a", (double)Math.Min(100m, Math.Abs(gap) * 3m));
+    }
+
+    /// <summary>The second lens for the allocation finding: beta-adjusted exposure and volatility against the target band.</summary>
+    private static string? RiskLens(Ctx c, decimal gap)
+    {
+        if (c.Input.Risk is not { } r || r.Vol <= 0) return null;
+        var lens = "Risk lens: " + RiskBudget.EquityLens(c.StockPct, r.EquityEquivalentPct);
+        if (c.Input.RiskTarget is { } t)
+        {
+            var band = $"{t.Low:0.#}–{t.High:0.#}%";
+            lens += r.Vol < t.Low
+                ? $" Portfolio volatility is {r.Vol:0.0}% vs a {band} target: {(gap < 0 ? "your risk is even lower than the stock % suggests, so you can take more" : "despite the stock %, the risk is below target")}."
+                : r.Vol > t.High
+                    ? $" Portfolio volatility is {r.Vol:0.0}% vs a {band} target: {(gap > 0 ? "the risk is even higher than the stock % suggests" : "despite the low stock %, the risk is above target because a few volatile names carry it")}."
+                    : $" Portfolio volatility is {r.Vol:0.0}%, inside the {band} target: by risk you're closer to right than the stock % says.";
+        }
+        return lens;
+    }
+
+    // Risk concentration (a position or cluster carrying far more of the risk than of the money) and portfolio
+    // volatility outside the target band.
+    private static IEnumerable<Concern> RiskConcerns(Ctx c)
+    {
+        if (c.Input.Risk is not { } r || r.Vol <= 0) yield break;
+        foreach (var h in RiskBudget.RiskHogs(r).Take(3))
+        {
+            var ratio = h.RiskShare / Math.Max(0.1, h.Weight);
+            yield return new Concern(Id("riskconc", h.Symbol), h.RiskShare >= 15 ? "medium" : "low", "risk",
+                $"{h.Symbol} is {P((decimal)h.Weight)} of the money but {P((decimal)h.RiskShare)} of the risk",
+                $"{h.Symbol}: volatility {h.Vol:0}% a year{(h.Beta is { } b ? $", beta {b:0.00}" : "")}, 1-year max drawdown {h.MaxDrawdown:0}%. It carries {ratio:0.#}× its share of the money in portfolio risk (portfolio volatility {r.Vol:0.0}%).",
+                $"Size positions by risk, not dollars. Keep {h.Symbol} at this size only if it earns its risk budget (a thesis you'd defend); otherwise trim it by a third to a half and put the proceeds in {c.ProceedsTo}. Its Scenarios show each action's effect on portfolio risk.",
+                [new ConcernRef(h.Symbol, null)], [], "medium", (decimal)Math.Round(h.RiskShare, 1),
+                [O("a", $"Trim {h.Symbol} by a third", "Bring its risk share toward its weight"), O("b", $"Cut {h.Symbol} in half", ""), O("c", "Keep it: it earns its risk", "")], "a",
+                Math.Min(90, h.RiskShare * 3));
+        }
+        foreach (var g in r.Clusters.Where(g => g.RiskShare >= 15 && g.RiskShare >= 1.75 * Math.Max(0.1, g.Weight)).Take(2))
+            yield return new Concern(Id("riskcluster", g.Name), "low", "risk",
+                $"{g.Name}: {P((decimal)g.Weight)} of the money, {P((decimal)g.RiskShare)} of the risk",
+                $"These holdings move together, so their risk adds up: {P((decimal)g.RiskShare)} of portfolio variance from {P((decimal)g.Weight)} of the money.",
+                "Treat the group as one position when sizing. Trim the most volatile member first, or balance it with something that moves differently (bonds, another sector).",
+                [], [], "medium", (decimal)Math.Round(g.RiskShare, 1), [O("a", "Trim the most volatile member", ""), O("b", "Keep as is", "")], "a", g.RiskShare * 2);
+        if (c.Input.RiskTarget is { } t && (r.Vol < t.Low - 1 || r.Vol > t.High + 1))
+        {
+            var low = r.Vol < t.Low;
+            var off = low ? t.Low - r.Vol : r.Vol - t.High;
+            yield return new Concern("riskband", off >= 3 ? "medium" : "low", "risk",
+                low ? $"Portfolio risk below your target: {r.Vol:0.0}% volatility vs {t.Low:0.#}–{t.High:0.#}%" : $"Portfolio risk above your target: {r.Vol:0.0}% volatility vs {t.Low:0.#}–{t.High:0.#}%",
+                $"From a year of daily returns with a shrunk covariance: volatility {r.Vol:0.0}%, beta {r.Beta:0.00}, equity-equivalent {r.EquityEquivalentPct:0}%, 1-year 95% VaR about {r.Var95:0}% of the portfolio. Target: {t.Label}.",
+                low
+                    ? "You're taking less risk than your plan can carry, which costs expected return. Add broad equity (VTI / VXUS) in steps rather than more single names; the allocation card says how much."
+                    : $"Bring it down where it's least efficient: the top risk contributors ({List(r.Positions.Where(p => !p.ZeroVol).Take(3).Select(p => $"{p.Symbol} {p.RiskShare:0}%"))} of the risk) before broad funds.",
+                [], [], t.Source == "plan" ? "medium" : "low", (decimal)Math.Round(r.Vol, 1),
+                low ? [O("a", "Add broad equity in steps", "VTI / VXUS"), O("b", "Stay below target", "I prefer the lower risk")] : [O("a", "Trim the top risk contributors", ""), O("b", "Keep the risk", "")],
+                "a", off * 10);
+        }
     }
 
     // Underperformance of the equity sleeve vs the S&P 500, with what caused it.
