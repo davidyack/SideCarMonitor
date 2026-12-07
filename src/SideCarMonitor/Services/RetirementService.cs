@@ -101,9 +101,24 @@ public sealed class RetirementService
     }
 
     /// <summary>Saves a new profile (from the kiosk editor, phone or desk) and recomputes. Returns the problems found.</summary>
-    public List<string> SaveProfile(RetirementProfile profile, string by)
+    public List<string> SaveProfile(RetirementProfile profile, string by) => SaveProfile(profile, by, fromEditor: true);
+
+    /// <param name="fromEditor">A whole profile sent by an app's editor. Its "skip / use the estimate" list can be stale
+    /// (skips go through <see cref="MarkImprovement"/>), so the stored skips are kept and confirmations are merged; an
+    /// editor save used to wipe a skip made moments before.</param>
+    private List<string> SaveProfile(RetirementProfile profile, string by, bool fromEditor)
     {
         var p = profile.Clone();
+        if (fromEditor)
+        {
+            RetirementProfile? stored;
+            lock (_lock) stored = _profile;
+            if (stored is not null)
+            {
+                p.Skipped = [.. stored.Skipped];
+                p.Confirmed = [.. stored.Confirmed.Union(p.Confirmed ?? [])];
+            }
+        }
         var problems = p.Normalize();
         p.Updated = DateTime.Now;
         p.UpdatedBy = by;
@@ -127,7 +142,7 @@ public sealed class RetirementService
         if (errors.Count > 0) return (false, errors);
         RetirementProfile? existing;
         lock (_lock) existing = _profile?.Clone();
-        return (true, SaveProfile(SideCarTasks.Retirement.QuickStart.Apply(existing, input, today), by));
+        return (true, SaveProfile(SideCarTasks.Retirement.QuickStart.Apply(existing, input, today), by, fromEditor: false));
     }
 
     /// <summary>Marks an "Improve your plan" item: skip (use the estimate), unskip, done or undone. False when unknown.</summary>
@@ -140,7 +155,7 @@ public sealed class RetirementService
             p = _profile.Clone();
         }
         if (!SideCarTasks.Retirement.QuickStart.Mark(p, item, action)) return false;
-        SaveProfile(p, by);
+        SaveProfile(p, by, fromEditor: false);
         return true;
     }
 
