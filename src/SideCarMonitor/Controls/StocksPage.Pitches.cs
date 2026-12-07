@@ -73,9 +73,14 @@ public sealed partial class StocksPage
             p.Children.Add(Label("Past pitches"));
             p.Children.Add(Row([2.2, 2.4, 1.6, 1.4, 1.4], Head("Pitch", right: false), Head("Account", right: false), Head("Decision"), Head("Since"), Head("vs SPY")));
             foreach (var h in history)
-                p.Children.Add(Row([2.2, 2.4, 1.6, 1.4, 1.4],
+            {
+                var row = Row([2.2, 2.4, 1.6, 1.4, 1.4],
                     Cell($"{JS(h, "symbol")} · {(DateTime.TryParse(JS(h, "created"), out var c) ? c.ToString("MMM d", Us) : "")}", bold: true), Cell(JS(h, "account") ?? ""),
-                    Fig(DecisionLabel(JS(h, "decision"))), Fig(Signed(JD(h, "returnPct")), brush: ChangeBrush((decimal?)JD(h, "returnPct"))), Fig(Signed(JD(h, "excessPct")), brush: ChangeBrush((decimal?)JD(h, "excessPct")))));
+                    Fig(DecisionLabel(JS(h, "decision"))), Fig(Signed(JD(h, "returnPct")), brush: ChangeBrush((decimal?)JD(h, "returnPct"))), Fig(Signed(JD(h, "excessPct")), brush: ChangeBrush((decimal?)JD(h, "excessPct"))));
+                if (Drilldowns is not null && JS(h, "riskPath") is { } rp) p.Children.Add(Tappable(row, () => OpenDrill(rp)));
+                else p.Children.Add(row);
+            }
+            if (Drilldowns is not null) p.Children.Add(Caption("Tap a past pitch for its risk vs reward and the names it beat.", "MutedText"));
         }
         var eligible = accounts.Where(a => JS(a, "eligibility") == "eligible").ToList();
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -125,7 +130,8 @@ public sealed partial class StocksPage
         if (status is "none" or "error")
         {
             s.Children.Add(Caption(JS(pitch, "error") ?? "", "MutedText"));
-            foreach (var r in JA(pitch, "rejected").Take(4)) s.Children.Add(Caption("• " + r, "MutedText"));
+            if (Contenders(pitch) is { } none) s.Children.Add(none);
+            else foreach (var r in JA(pitch, "rejected").Take(4)) s.Children.Add(Caption("• " + r, "MutedText"));
             return CardBorder(s, "PanelBorder");
         }
         if (status == "writing") return CardBorder(s, "TileCobalt");
@@ -133,6 +139,7 @@ public sealed partial class StocksPage
         s.Children.Add(Caption($"{JS(pitch, "account")} · {JS(pitch, "sector")} · size ~{JD(pitch, "sizePct"):0.#}% (starter {JD(pitch, "starterPct"):0.#}%, ~{Usd(JD(pitch, "amount"))}) · {JS(pitch, "confidence")} confidence", "MutedText"));
         if (JS(pitch, "funding") is { } f) s.Children.Add(Caption("Funding: " + f, "MutedText"));
         if (JD(pitch, "returnPct") is { } ret) s.Children.Add(Caption($"Since the pitch: {Signed(ret)} (SPY {Signed(JD(pitch, "spyPct"))})", "MutedText"));
+        if (Contenders(pitch) is { } list) s.Children.Add(list);
         if (open)
         {
             if (JS(pitch, "fit") is { } fit) s.Children.Add(TText("Why it fits: " + fit, "FontCaption", "MutedText"));
@@ -147,14 +154,73 @@ public sealed partial class StocksPage
             if (JS(pitch, "entryPlan") is { } e) s.Children.Add(Caption("Entry: " + e, "MutedText"));
             var src = JA(pitch, "sources").Select(x => JS(x, "title")).Where(t => t is not null).Take(5).ToList();
             if (src.Count > 0) s.Children.Add(Caption("Sources: " + string.Join(" · ", src), "AccentText"));
-            var rej = JA(pitch, "rejected").Take(4).Select(r => r.ToString()).ToList();
-            if (rej.Count > 0) s.Children.Add(Caption("Also considered: " + string.Join(" · ", rej), "MutedText"));
+            if (!JA(pitch, "contenders").Any())
+            {
+                var rej = JA(pitch, "rejected").Take(4).Select(r => r.ToString()).ToList();
+                if (rej.Count > 0) s.Children.Add(Caption("Also considered: " + string.Join(" · ", rej), "MutedText"));
+            }
         }
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         actions.Children.Add(Btn(open ? "" : "", open ? "Less" : "Details", "PanelBorder", () => { if (!_pitchOpen.Remove(id)) _pitchOpen.Add(id); Render(top: false); }));
         if (JS(pitch, "decision") == "open") actions.Children.Add(Btn("", "Decide in Workstream", "TileCobalt", () => WorkStreamRequested?.Invoke()));
+        if (Drilldowns is not null && JS(pitch, "riskPath") is { } riskPath) actions.Children.Add(Btn("\uE9D2", "Risk vs reward", "TileCobalt", () => OpenDrill(riskPath)));
         s.Children.Add(HScroll(actions));
         return CardBorder(s, DecisionBrush(JS(pitch, "decision")));
+    }
+
+    /// <summary>"Contenders": every name the agent proposed (the pitch, the others that passed by fit, the ones that
+    /// failed a check), each a touch row opening its risk vs reward drill-down. Null when the pitch has none.</summary>
+    private UIElement? Contenders(JsonNode pitch)
+    {
+        var list = JA(pitch, "contenders").ToList();
+        if (list.Count == 0) return null;
+        var s = new StackPanel { Spacing = 6, Margin = new Thickness(0, 4, 0, 0) };
+        s.Children.Add(Label($"Contenders ({list.Count})" + (Drilldowns is not null ? " · tap one for its risk vs reward" : "")));
+        foreach (var c in list)
+        {
+            var passed = JB(c, "passed");
+            var winner = JB(c, "winner");
+            var g = new Grid { ColumnSpacing = 12 };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var left = new StackPanel { Spacing = 2 };
+            left.Children.Add(new TextBlock
+            {
+                Text = $"{JD(c, "rank"):0}. {JS(c, "symbol")}" + (JS(c, "name") is { } nm ? " · " + nm : ""), FontSize = Font("FontBody"), FontWeight = winner ? FontWeights.SemiBold : FontWeights.Normal,
+                TextWrapping = TextWrapping.Wrap, Foreground = winner ? Res<Brush>("AccentText") : new SolidColorBrush(Microsoft.UI.Colors.White),
+            });
+            var meta = new List<string>();
+            if (JS(c, "sector") is { } sec) meta.Add(sec);
+            if (JD(c, "fitScore") is { } fit) meta.Add($"fit {fit:0}");
+            var problems = JA(c, "problems").Select(x => x.ToString()).ToList();
+            var line = passed ? JS(c, "why") : problems.FirstOrDefault();
+            if (line is { Length: > 0 }) meta.Add(line);
+            left.Children.Add(Caption(string.Join(" · ", meta), passed ? "MutedText" : "TileAmber"));
+            g.Children.Add(left);
+            var right = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            right.Children.Add(Chip(winner ? "The pitch" : JS(c, "sentAt") is not null ? "Sent" : passed ? "Passed" : "Failed",
+                winner ? "TileCobalt" : JS(c, "sentAt") is not null ? "TileEmerald" : passed ? "PanelBorder" : "TileAmber"));
+            if (JS(c, "hint") is { } hint) right.Children.Add(Caption(hint, "MutedText"));
+            Grid.SetColumn(right, 1);
+            g.Children.Add(right);
+            if (Drilldowns is not null && JS(c, "path") is { } path) s.Children.Add(Tappable(g, () => OpenDrill(path)));
+            else s.Children.Add(g);
+        }
+        return s;
+    }
+
+    /// <summary>A full-width touch row around <paramref name="content"/>.</summary>
+    private static Button Tappable(UIElement content, Action onClick)
+    {
+        var b = new Button
+        {
+            Content = content, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            MinHeight = Res<double>("TouchTarget"), Padding = new Thickness(10, 6, 10, 6), CornerRadius = Res<CornerRadius>("SmallCorner"),
+            Background = Res<Brush>("PanelBorder") is SolidColorBrush pb ? new SolidColorBrush(pb.Color) { Opacity = 0.6 } : null,
+            Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
+        };
+        b.Click += (_, _) => onClick();
+        return b;
     }
 
     private static Border CardBorder(UIElement child, string brush) => new()
