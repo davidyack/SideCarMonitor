@@ -41,6 +41,10 @@ public static partial class TodoMentions
 
     public static bool HasMention(string? text) => !string.IsNullOrEmpty(text) && MentionRx().IsMatch(text);
 
+    /// <summary>Where each mention is in <paramref name="text"/>, for highlighting it.</summary>
+    public static IReadOnlyList<(int Index, int Length)> Spans(string? text) =>
+        string.IsNullOrEmpty(text) ? [] : MentionRx().Matches(text).Select(m => (m.Index, m.Length)).ToList();
+
     /// <summary>
     /// What you asked, with the mention taken out ("@SideCar, find flights" → "find flights"). A bare "@SideCar"
     /// asks for a general look.

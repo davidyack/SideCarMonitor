@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using SideCarMonitor.Services;
@@ -92,8 +93,63 @@ public sealed partial class TasksPage : UserControl
         _voiceListen?.Cancel();
         VoiceNote.Visibility = Visibility.Collapsed;
         if (_voiceSave is { } save) Do(() => save(text));
-        if (SelectedTask is { AssistantHelp: true, Status: TodoStatus.Open })
+        if (SelectedTask is { Status: TodoStatus.Open } && TodoMentions.HasMention(text))
+            NoteSavedHint?.Invoke("Note saved. SideCar is working on your @SideCar note.");
+        else if (SelectedTask is { AssistantHelp: true, Status: TodoStatus.Open })
             NoteSavedHint?.Invoke("Note saved. SideCar will look at this task in about a minute.");
+    }
+
+    // ---- @SideCar: typing "@" offers the mention; the button adds it to the note ----
+
+    /// <summary>The "@word" being typed at the caret, when it could still become "@SideCar".</summary>
+    private (int Start, int Length)? PartialMention()
+    {
+        var text = VoiceNoteText.Text;
+        var caret = Math.Clamp(VoiceNoteText.SelectionStart, 0, text.Length);
+        var start = caret;
+        while (start > 0 && !char.IsWhiteSpace(text[start - 1]) && text[start - 1] != '@') start--;
+        if (start == 0 || text[start - 1] != '@') return null;
+        start--;
+        if (start > 0 && !char.IsWhiteSpace(text[start - 1]) && text[start - 1] is not ('(' or ',')) return null; // e.g. an email address
+        var word = text[start..caret];
+        return TodoMentions.Tag.StartsWith(word, StringComparison.OrdinalIgnoreCase) && word.Length < TodoMentions.Tag.Length
+            ? (start, word.Length) : null;
+    }
+
+    private void VoiceNoteText_TextChanged(object sender, TextChangedEventArgs e) =>
+        MentionChip.Visibility = PartialMention() is null ? Visibility.Collapsed : Visibility.Visible;
+
+    private void MentionChip_Click(object sender, RoutedEventArgs e)
+    {
+        if (PartialMention() is not { } p) { AskSideCar_Click(sender, e); return; }
+        var text = VoiceNoteText.Text;
+        VoiceNoteText.Text = text[..p.Start] + TodoMentions.Tag + " " + text[(p.Start + p.Length)..];
+        VoiceNoteText.SelectionStart = p.Start + TodoMentions.Tag.Length + 1;
+        MentionChip.Visibility = Visibility.Collapsed;
+        VoiceNoteText.Focus(FocusState.Programmatic);
+    }
+
+    /// <summary>Starts the note with "@SideCar " (once), so SideCar works on what you say next.</summary>
+    private void AskSideCar_Click(object sender, RoutedEventArgs e)
+    {
+        if (!TodoMentions.HasMention(VoiceNoteText.Text))
+            VoiceNoteText.Text = TodoMentions.Tag + " " + VoiceNoteText.Text.TrimStart();
+        VoiceNoteText.SelectionStart = VoiceNoteText.Text.Length;
+        VoiceNoteStatus.Text = "SideCar will work on this to-do when you save. Say or type what you'd like.";
+        MentionChip.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>Note text with every "@SideCar" in the accent colour.</summary>
+    private static void AddMentionRuns(InlineCollection inlines, string text)
+    {
+        var at = 0;
+        foreach (var (index, length) in TodoMentions.Spans(text))
+        {
+            if (index > at) inlines.Add(new Run { Text = text[at..index] });
+            inlines.Add(new Run { Text = text.Substring(index, length), Foreground = Res("AccentText"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+            at = index + length;
+        }
+        if (at < text.Length) inlines.Add(new Run { Text = text[at..] });
     }
 
     public void Initialize(TaskService tasks, TaskAssistant? assistant)
@@ -304,6 +360,7 @@ public sealed partial class TasksPage : UserControl
         if (t.PendingQuestionId is not null) bits.Add("Question for you");
         if (t.Deliverable.PendingRevision is not null) bits.Add("Revision to review");
         if (_tasks.NeedsDecision(t)) bits.Add("Decide: date?");
+        if (TodoMentions.InProgress(t)) bits.Add("SideCar working…");
         if (!t.AssistantHelp) bits.Add("Assistant off");
         text.Children.Add(new TextBlock
         {
@@ -366,7 +423,9 @@ public sealed partial class TasksPage : UserControl
         _editPriority = null;
 
         // Banners: what needs you on this task.
-        if (_assistant?.IsReviewing(t.Id) == true)
+        if (TodoMentions.InProgress(t))
+            Detail.Children.Add(Banner("SideCar is working on your @SideCar note…", "TileMauve"));
+        else if (_assistant?.IsReviewing(t.Id) == true)
             Detail.Children.Add(Banner("The assistant is working on this…", "TileMauve"));
         if (_tasks.NeedsDecision(t))
         {
@@ -486,11 +545,34 @@ public sealed partial class TasksPage : UserControl
             var row = new Grid { ColumnSpacing = Num("Gap") };
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var who = entry.Author switch { Actor.User => "You", Actor.Assistant => "Assistant", _ => "SideCar" };
-            row.Children.Add(new TextBlock
+            var who = entry.Author switch
             {
-                Text = $"{entry.At:MMM d h:mm tt} · {who}: {entry.Text}", TextWrapping = TextWrapping.Wrap, FontSize = Num("FontCaption"),
+                Actor.User => "You",
+                Actor.Assistant => entry.ReplyTo is not null ? "SideCar (reply to your @SideCar note)" : "Assistant",
+                _ => "SideCar",
+            };
+            var line = new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap, FontSize = Num("FontCaption"),
                 Foreground = Res(entry.Kind is EntryKind.Note or EntryKind.Question or EntryKind.Answer ? "KioskForeground" : "MutedText"),
+            };
+            line.Inlines.Add(new Run { Text = $"{entry.At:MMM d h:mm tt} · " });
+            line.Inlines.Add(new Run { Text = who, FontWeight = entry.ReplyTo is not null ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal });
+            line.Inlines.Add(new Run { Text = ": " });
+            AddMentionRuns(line.Inlines, entry.Text);
+            var state = entry.Mention switch
+            {
+                TodoMentions.Queued => "  · SideCar will start shortly",
+                TodoMentions.Working => "  · SideCar is working on it…",
+                TodoMentions.Failed => "  · SideCar couldn't finish",
+                _ => null,
+            };
+            if (state is not null) line.Inlines.Add(new Run { Text = state, Foreground = Res("MutedText") });
+            // SideCar's replies to your @SideCar notes are marked with a mauve edge.
+            row.Children.Add(entry.ReplyTo is null ? line : new Border
+            {
+                BorderBrush = Res("TileMauve"), BorderThickness = new Thickness(4, 0, 0, 0), Padding = new Thickness(Num("SmallGap"), 0, 0, 0),
+                Child = line,
             });
             if (entry.Rollover is { Undone: false } r && r.VersionAfter == t.Version)
             {

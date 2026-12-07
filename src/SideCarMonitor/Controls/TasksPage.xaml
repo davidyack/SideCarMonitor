@@ -161,8 +161,17 @@
                     <TextBlock x:Name="VoiceNoteTitle" FontSize="{StaticResource FontTitle}" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <TextBlock x:Name="VoiceNoteStatus" FontSize="{StaticResource FontBody}" Foreground="{StaticResource AccentText}" />
                     <TextBox x:Name="VoiceNoteText" FontSize="{StaticResource FontTitle}" MinHeight="200" AcceptsReturn="True" TextWrapping="Wrap"
-                             PlaceholderText="Speak, or type here" />
+                             PlaceholderText="Speak, or type here (@SideCar asks SideCar to work on it)" TextChanged="VoiceNoteText_TextChanged" />
+                    <!-- Typing "@" offers the mention; tapping it asks SideCar to work on this to-do -->
+                    <Button x:Name="MentionChip" Visibility="Collapsed" Click="MentionChip_Click" FontSize="{StaticResource FontBody}"
+                            Height="{StaticResource TouchTarget}" Padding="{StaticResource PanelPadding}" CornerRadius="{StaticResource SmallCorner}"
+                            Background="{StaticResource TileMauve}" Foreground="White">
+                        <TextBlock Text="@SideCar  · ask SideCar to work on this" />
+                    </Button>
                     <StackPanel Orientation="Horizontal" Spacing="{StaticResource Gap}" HorizontalAlignment="Right">
+                        <Button x:Name="AskSideCarButton" Content="@SideCar" Click="AskSideCar_Click" FontSize="{StaticResource FontBody}" Height="{StaticResource TouchTarget}"
+                                Padding="{StaticResource PanelPadding}" CornerRadius="{StaticResource SmallCorner}" Background="{StaticResource TileMauve}" Foreground="White"
+                                ToolTipService.ToolTip="Ask SideCar to work on this to-do" />
                         <Button x:Name="VoiceNoteListen" Click="VoiceNoteListen_Click" FontSize="{StaticResource FontBody}" Height="{StaticResource TouchTarget}"
                                 Padding="{StaticResource PanelPadding}" CornerRadius="{StaticResource SmallCorner}" Background="{StaticResource TileAmber}" Foreground="White">
                             <StackPanel Orientation="Horizontal" Spacing="{StaticResource Gap}">
