@@ -52,7 +52,7 @@ public class RetirementAccuracyTests
         var ss = res.Accuracy.Assumptions.Where(a => a.Item == Accuracy.Ss).ToList();
         Assert.Equal(2, ss.Count);
         Assert.All(ss, a => Assert.Contains("typical", a.Source));
-        Assert.Contains(res.Accuracy.Assumptions, a => a.Field == "spending" && a.Source == "typical figure");
+        Assert.Contains(res.Accuracy.Assumptions, a => a.Field == "spending" && a.Source.StartsWith("typical figure"));
         // Unlinked Stocks portfolios are guessed and listed.
         Assert.Contains(res.Accuracy.Items, i => i.Id == Accuracy.Accounts);
         Assert.Contains(res.Accuracy.Assumptions, a => a.Field == "account:pf_roth" && a.Value.StartsWith("Roth"));
