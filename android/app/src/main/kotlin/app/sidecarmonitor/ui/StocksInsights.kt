@@ -339,6 +339,8 @@ fun InsightsTab(info: StocksInfo, refreshNote: String?, onRefreshInsights: () ->
 class PitchActions(
     val pitchNow: (portfolioId: String) -> Unit, val buildOptions: () -> Unit, val retirement: () -> Unit,
     val note: String? = null, val running: Boolean = false,
+    /** Opens a drill-down (a contender's risk vs reward). */
+    val drill: ((String) -> Unit)? = null,
 )
 
 private fun decisionLabel(d: String?) = when (d) {
@@ -403,7 +405,7 @@ private fun PitchesCard(p: app.sidecarmonitor.data.StPitches, actions: PitchActi
         p.lastError?.takeIf { it.isNotBlank() }?.let { Caption("Last try failed: $it", SideCarColors.Amber) }
         if (p.latest.isNotEmpty()) {
             Text("This week", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
-            p.latest.forEach { PitchItem(it) }
+            p.latest.forEach { PitchItem(it, actions.drill) }
         } else if (p.enabled) Caption("No pitch this week yet.")
         val needTag = p.accounts.filter { it.eligibility == "needstag" }
         if (needTag.isNotEmpty()) Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(onClick = actions.retirement), verticalAlignment = Alignment.CenterVertically) {
@@ -417,7 +419,9 @@ private fun PitchesCard(p: app.sidecarmonitor.data.StPitches, actions: PitchActi
         if (history.isNotEmpty()) {
             Text("Earlier", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
             history.forEach { h ->
-                Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val open = h.riskPath?.let { rp -> actions.drill?.let { d -> { d(rp) } } }
+                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).then(if (open != null) Modifier.clickable(onClick = open) else Modifier),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) {
                         Text(h.symbol ?: "--", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Caption(listOfNotNull(h.account, h.created?.let { StockFormat.date(it) }, decisionLabel(h.decision)).joinToString(" · "))
@@ -426,8 +430,10 @@ private fun PitchesCard(p: app.sidecarmonitor.data.StPitches, actions: PitchActi
                         NumText(h.returnPct?.let { StockFormat.arrowPct(it) } ?: "--", size = 14.sp, color = upDown(h.returnPct))
                         NumText(h.excessPct?.let { StockFormat.pts(it) + " vs SPY" } ?: "", size = 12.sp, color = upDown(h.excessPct))
                     }
+                    if (open != null) Text("›", fontSize = 18.sp, color = SideCarColors.Muted)
                 }
             }
+            if (actions.drill != null && history.any { it.riskPath != null }) Caption("Tap a past pitch for its risk vs reward and the names it beat.")
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Chip(if (actions.running) "Asking…" else "Pitch now", color = SideCarColors.Cobalt, enabled = p.enabled && eligible.isNotEmpty() && !actions.running && !p.writing) {
@@ -463,7 +469,7 @@ private fun PitchesCard(p: app.sidecarmonitor.data.StPitches, actions: PitchActi
 private object PitchOpenMemory { val open = mutableSetOf<String>() }
 
 @Composable
-private fun PitchItem(p: app.sidecarmonitor.data.StPitch) {
+private fun PitchItem(p: app.sidecarmonitor.data.StPitch, drill: ((String) -> Unit)? = null) {
     var open by remember(p.id) { mutableStateOf(p.id in PitchOpenMemory.open) }
     val uri = LocalUriHandler.current
     Column(Modifier.fillMaxWidth().background(SideCarColors.PanelBorder.copy(alpha = 0.45f)).clickable {
@@ -486,6 +492,9 @@ private fun PitchItem(p: app.sidecarmonitor.data.StPitch) {
         if (size.isNotBlank()) Text(size, fontSize = 14.sp, style = Num)
         p.funding?.takeIf { it.isNotBlank() }?.let { Caption("Funding: $it") }
         sincePitch(p)?.let { Text("Since pitch " + it, fontSize = 13.sp, color = upDown(p.excessPct ?: p.returnPct), style = Num) }
+        val riskPath = p.riskPath
+        if (drill != null && riskPath != null) Row { Chip("Risk vs reward", color = SideCarColors.Cobalt) { drill(riskPath) } }
+        if (p.contenders.isNotEmpty()) PitchContenders(p.contenders, drill)
         if (open) {
             Labeled("Fit", p.fit)
             if (p.facts.isNotEmpty()) {
@@ -516,8 +525,46 @@ private fun PitchItem(p: app.sidecarmonitor.data.StPitch) {
             if (p.sources.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 p.sources.forEach { src -> Chip(src.title.ifBlank { "Source" }) { runCatching { uri.openUri(src.url) } } }
             }
-            if (p.rejected.isNotEmpty()) Caption("Also looked at: " + p.rejected.joinToString("; "))
+            if (p.rejected.isNotEmpty() && p.contenders.isEmpty()) Caption("Also looked at: " + p.rejected.joinToString("; "))
             if (p.monitorTurnedOn) Caption("Position monitor turned on for ${p.symbol}.")
+        }
+    }
+}
+
+/**
+ * "Contenders": every name the agent proposed for a pitch (the pick, the others that passed by fit, the ones that failed
+ * a check), each row tappable for its risk vs reward drill-down: rank, symbol and name, sector, fit, why it was proposed
+ * (or the failed check), and the "+8% / −24%" hint once its view was built on the kiosk.
+ */
+@Composable
+private fun PitchContenders(list: List<app.sidecarmonitor.data.StPitchContender>, drill: ((String) -> Unit)?) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Contenders (${list.size})" + if (drill != null) " · tap for risk vs reward" else "", fontSize = 12.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
+        list.forEach { c ->
+            val path = c.path
+            val tap = if (drill != null && path != null) Modifier.clickable { drill(path) } else Modifier
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(SideCarColors.Panel.copy(alpha = 0.6f)).then(tap).padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${c.rank}.", fontSize = 13.sp, color = SideCarColors.Muted, modifier = Modifier.width(22.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(listOfNotNull(c.symbol, c.name?.takeIf { it.isNotBlank() }).joinToString(" · "), fontSize = 14.sp,
+                        fontWeight = if (c.winner) FontWeight.SemiBold else FontWeight.Normal, color = if (c.winner) SideCarColors.Cobalt else Color.White,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val line = if (c.passed) c.why else c.problems.firstOrNull()
+                    val meta = listOfNotNull(c.sector?.takeIf { it.isNotBlank() }, c.fitScore?.let { "fit ${it.toInt()}" }, line?.takeIf { it.isNotBlank() }).joinToString(" · ")
+                    if (meta.isNotBlank()) Text(meta, fontSize = 12.sp, lineHeight = 16.sp, color = if (c.passed) SideCarColors.Muted else SideCarColors.Amber, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    when {
+                        c.winner -> SmallChip("The pitch", SideCarColors.Cobalt)
+                        c.sentAt != null -> SmallChip("Sent", SideCarColors.Teal)
+                        c.passed -> SmallChip("Passed", SideCarColors.Steel)
+                        else -> SmallChip("Failed", SideCarColors.Amber)
+                    }
+                    c.hint?.let { NumText(it, size = 12.sp, color = SideCarColors.Muted) }
+                }
+                if (drill != null && path != null) Text("›", fontSize = 18.sp, color = SideCarColors.Muted)
+            }
         }
     }
 }

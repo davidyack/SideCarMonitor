@@ -401,6 +401,7 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
         buildOptions = { runLive("/api/stocks/options-ideas/run", buildJsonObject { }) },
         retirement = { form = ""; symbol = null; portfolioId = null; tab = StocksTab.Retirement; StocksTabMemory.last = tab; message = null },
         note = pitchNote, running = pitchRunning,
+        drill = { p -> openDrill(p) },
     )
 
     val landing: @Composable () -> Unit = {

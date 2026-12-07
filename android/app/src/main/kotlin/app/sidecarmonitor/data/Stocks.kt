@@ -90,6 +90,15 @@ data class StPitchCatalyst(val `when`: String? = null, val what: String? = null)
 @Serializable
 data class StPitchCase(val name: String? = null, val target: Double? = null, val probability: Double? = null, val thesis: String? = null)
 
+/** One name the agent proposed for a pitch: the winner, the others that passed (by fit) and the ones that failed a
+ *  check; [path] opens its risk vs reward drill-down, [hint] is "+8% / −24%" (median / 1-in-10 bad year) once built. */
+@Serializable
+data class StPitchContender(
+    val symbol: String = "", val name: String? = null, val sector: String? = null, val why: String? = null, val fitScore: Double? = null,
+    val rank: Int = 0, val passed: Boolean = false, val winner: Boolean = false, val problems: List<String> = emptyList(), val price: Double? = null,
+    val sentAt: String? = null, val decision: String? = null, val hint: String? = null, val path: String? = null,
+)
+
 @Serializable
 data class StPitch(
     val id: String = "", val portfolioId: String? = null, val account: String? = null, val taxType: String? = null, val week: String? = null,
@@ -104,6 +113,9 @@ data class StPitch(
     val confidence: String? = null, val facts: List<String> = emptyList(), val rejected: List<String> = emptyList(),
     val sources: List<StSource> = emptyList(), val entryPrice: Double? = null, val priceNow: Double? = null, val returnPct: Double? = null,
     val spyPct: Double? = null, val excessPct: Double? = null, val monitorTurnedOn: Boolean = false,
+    val contenders: List<StPitchContender> = emptyList(),
+    /** The pitch's own risk vs reward drill-down (null from an older kiosk or without a pick). */
+    val riskPath: String? = null,
 )
 
 @Serializable
