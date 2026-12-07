@@ -18,7 +18,7 @@ namespace SideCarDesk.Pages;
 /// </summary>
 public sealed class ActivityPage(Desk desk) : DeskPage(desk)
 {
-    private static readonly string[] Filters = ["All", "Cameras", "Doors", "House", "System", "Weather"];
+    private static readonly string[] Filters = ["All", "Cameras", "Doors", "House", "System", "Weather", "Stocks"];
     private readonly StackPanel _list = new() { Spacing = 6 };
     private readonly StackPanel _detail = new() { Spacing = 10 };
     private readonly TextBlock _count = Muted("", 13);
@@ -107,6 +107,7 @@ public sealed class ActivityPage(Desk desk) : DeskPage(desk)
             "Doors" => source == "door",
             "House" => source is "house" or "sidecar",
             "Weather" => source == "weather",
+            "Stocks" => source == "stocks",
             "System" => source is "system" or "sidecar",
             _ => true,
         };
@@ -170,6 +171,7 @@ public sealed class ActivityPage(Desk desk) : DeskPage(desk)
         "house" or "sidecar" => "TileTeal",
         "system" => "TileSteel",
         "weather" => "TileSky",
+        "stocks" => "TileEmerald",
         _ => "TileCobalt",
     };
 

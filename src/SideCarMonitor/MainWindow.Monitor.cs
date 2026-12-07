@@ -64,7 +64,7 @@ public sealed partial class MainWindow
         _stocksInsights.MarketAlertRaised += a => DispatcherQueue.TryEnqueue(() =>
         {
             if (_events.Any(e => e.Id == a.Id)) return;
-            AddFeedEvent(MotionEvent.House("stocks", "Stocks", a.Title, "", DateTime.Now, a.Detail, alert: true, id: a.Id));
+            AddFeedEvent(MotionEvent.House("stocks", "Stocks", a.Title, "\uE9D2", DateTime.Now, a.Detail, alert: true, id: a.Id));
         });
         _stocksInsights.Start();
         StocksView.Insights = _stocksInsights;

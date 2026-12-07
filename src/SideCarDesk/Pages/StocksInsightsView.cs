@@ -373,6 +373,38 @@ public sealed partial class StocksPage
         var accounts = Arr(c, "accounts").Select(a => a?.GetValue<string>()).Where(a => !string.IsNullOrEmpty(a)).ToList();
         sp.Children.Add(Muted($"{Str(c, "category")} · {Str(c, "confidence")} confidence" + (accounts.Count > 0 ? " · " + string.Join(", ", accounts) : ""), 12));
 
+        // "Set the interest rate on N cash holdings": a rate box + Save per holding, right here (through the outbox).
+        foreach (var t in Arr(c, "setRates"))
+        {
+            var sym = Str(t, "symbol");
+            var pid = Str(t, "portfolioId");
+            if (sym is null || pid is null) continue;
+            var name = Str(t, "name") ?? sym;
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var label = Muted($"{name} · {Str(t, "account")}" + (D(t, "rate") is { } cur ? $" · {cur.ToString("0.##", Us)}%" : " · rate unknown"), 13);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(label);
+            var box = new TextBox { PlaceholderText = "APY %", Width = 90, Text = D(t, "rate")?.ToString("0.##", Us) ?? "" };
+            ToolTipService.SetToolTip(box, "The interest rate (APY) on your statement, in percent, e.g. 4.1");
+            Grid.SetColumn(box, 1);
+            row.Children.Add(box);
+            async Task SaveRate()
+            {
+                if (ParseNum(box.Text.TrimEnd('%')) is not { } rate || rate < 0 || rate > 25) { Desk.Say("Enter the APY in percent, between 0 and 25.", error: true); return; }
+                var r = await Desk.Send($"/api/stocks/portfolios/{Enc(pid)}/holdings/{Enc(sym)}/update", new JsonObject { ["rate"] = rate, ["device"] = "desk" },
+                    "Set rate", $"Saved: {name} pays {rate.ToString("0.##", Us)}%.");
+                if (r.Accepted) await ReloadAsync();
+            }
+            box.KeyDown += async (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) await SaveRate(); };
+            var save = Btn("Save", SaveRate, accent: true); // queued in the outbox when the kiosk is out of reach
+            Grid.SetColumn(save, 2);
+            row.Children.Add(save);
+            sp.Children.Add(row);
+        }
+
         var actions = new WrapPanel { Gap = 8 };
         foreach (var link in Arr(c, "drills"))
             if (Str(link, "path") is { } lp) actions.Children.Add(Btn(Str(link, "label") ?? "See options", () => OpenDrill(lp), "\uE9D2", accent: true));
@@ -444,6 +476,25 @@ public sealed partial class StocksPage
             Btn("Open the risk view", () => OpenDrill("/api/stocks/risk")));
     }
 
+    /// <summary>"Moves to consider" on a big day: each action and size (tickers clickable), why and the risk, in its own block.</summary>
+    private static UIElement MovesBlock(List<JsonNode?> moves)
+    {
+        var sp = new StackPanel { Spacing = 8, Padding = new Thickness(14, 10, 14, 12) };
+        sp.Children.Add(Colored("Moves to consider today", "WarnBrush", 15));
+        var n = 0;
+        foreach (var m in moves)
+        {
+            n++;
+            var head = TickerText.Tick(Body($"{n}. {Str(m, "action")}" + (Str(m, "size") is { Length: > 0 } size ? $" ({size})" : ""), 15));
+            head.FontWeight = FontWeights.SemiBold;
+            sp.Children.Add(head);
+            if (Str(m, "why") is { Length: > 0 } why) sp.Children.Add(TickerText.Tick(Body(why, 13)));
+            if (Str(m, "risk") is { Length: > 0 } risk) sp.Children.Add(Muted("Risk: " + risk, 13));
+        }
+        sp.Children.Add(Muted("Ideas for you to decide on; SideCar never trades.", 12));
+        return new Border { Child = sp, BorderBrush = Res("WarnBrush"), BorderThickness = new Thickness(4, 0, 0, 0), Background = Res("PanelBackground"), CornerRadius = new CornerRadius(4) };
+    }
+
     private UIElement StoryPanel()
     {
         var s = Ins?["story"];
@@ -451,12 +502,26 @@ public sealed partial class StocksPage
         var sp = new StackPanel { Spacing = 8 };
         if (status == "writing")
             sp.Children.Add(Row(new ProgressRing { IsActive = true, Width = 18, Height = 18 }, Muted("Writing today's story… (reads the market and news on your top movers; about a minute)", 14)));
+        foreach (var a in Arr(s, "alerts").TakeLast(4))
+            sp.Children.Add(TickerText.Tick(Colored("⚡ " + (Str(a, "title") ?? "") + (Str(a, "detail") is { Length: > 0 } ad ? " · " + ad : ""), "WarnBrush", 13)));
         if (Str(s, "text") is { Length: > 0 } text)
         {
-            var body = TickerText.Tick(Body(text, 17));
-            body.LineHeight = 26;
-            sp.Children.Add(body);
+            // Paragraphs and "- " bullets (hanging "•").
+            foreach (var b in SideCarTasks.InsightStory.Blocks(text))
+            {
+                var body = TickerText.Tick(Body(b.Text, 17));
+                body.LineHeight = 26;
+                if (!b.Bullet) { sp.Children.Add(body); continue; }
+                var g = new Grid { ColumnSpacing = 10, Margin = new Thickness(6, 0, 0, 0) };
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                g.ColumnDefinitions.Add(new ColumnDefinition());
+                g.Children.Add(new TextBlock { Text = "•", FontSize = 17, Foreground = Res("AccentText") });
+                Grid.SetColumn(body, 1);
+                g.Children.Add(body);
+                sp.Children.Add(g);
+            }
         }
+        if (Arr(s, "moves").Any()) sp.Children.Add(MovesBlock(Arr(s, "moves").ToList()));
         else if (status != "writing")
             sp.Children.Add(Muted(status == "off" ? (Str(s, "refreshProblem") ?? "The story needs the assistant on the kiosk.") : "No story yet today: it's written after the open, at midday and after the close on trading days, or click Refresh insights.", 14));
         var watch = Arr(s, "watch").Select(w => w?.GetValue<string>()).Where(w => !string.IsNullOrWhiteSpace(w)).ToList();
@@ -721,25 +786,45 @@ public sealed partial class StocksPage
             items = items.Where(c => Str(c, "kind") != "maturity").ToList();
         }
         if (items.Count == 0) sp.Children.Add(Muted("Nothing in the next few weeks.", 13));
-        foreach (var day in items.GroupBy(c => Str(c, "date") ?? "").Take(14))
+        // The next 7 days show; everything after folds into "See N more" (open / closed remembered while the app runs).
+        var cutoff = DateTime.Today.AddDays(7);
+        bool Near(JsonNode? c) => !DateTime.TryParse(Str(c, "date"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) || d.Date <= cutoff;
+        var near = items.Where(Near).ToList();
+        var later = items.Where(c => !Near(c)).ToList();
+        void Days(IEnumerable<JsonNode?> part)
         {
-            sp.Children.Add(Caps(Date(day.Key, "ddd, MMM d")));
-            foreach (var c in day)
+            foreach (var day in part.GroupBy(c => Str(c, "date") ?? ""))
             {
-                var (glyph, brush) = Str(c, "kind") switch
+                sp.Children.Add(Caps(Date(day.Key, "ddd, MMM d")));
+                foreach (var c in day)
                 {
-                    "earnings" => ("\uE9D2", "AccentText"), "exdiv" => ("\uE8C7", "OkBrush"), "maturity" => ("\uE787", "WarnBrush"),
-                    "holiday" => ("\uE7BA", "MutedText"), _ => ("\uE823", "MutedText"),
-                };
-                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-                row.Children.Add(new FontIcon { Glyph = glyph, FontSize = 14, Foreground = Res(brush) });
-                row.Children.Add(new TextBlock { Text = Str(c, "text") ?? "", FontSize = 14, TextWrapping = TextWrapping.Wrap });
-                if (Str(c, "detail") is { Length: > 0 } det) row.Children.Add(Muted(det, 12));
-                sp.Children.Add(row);
+                    var (glyph, brush) = Str(c, "kind") switch
+                    {
+                        "earnings" => ("\uE9D2", "AccentText"), "exdiv" => ("\uE8C7", "OkBrush"), "maturity" => ("\uE787", "WarnBrush"),
+                        "holiday" => ("\uE7BA", "MutedText"), _ => ("\uE823", "MutedText"),
+                    };
+                    var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+                    row.Children.Add(new FontIcon { Glyph = glyph, FontSize = 14, Foreground = Res(brush) });
+                    row.Children.Add(new TextBlock { Text = Str(c, "text") ?? "", FontSize = 14, TextWrapping = TextWrapping.Wrap });
+                    if (Str(c, "detail") is { Length: > 0 } det) row.Children.Add(Muted(det, 12));
+                    sp.Children.Add(row);
+                }
             }
+        }
+        if (items.Count > 0 && near.Count == 0) sp.Children.Add(Muted("Nothing in the next 7 days.", 13));
+        Days(near);
+        if (later.Count > 0)
+        {
+            if (s_calendarMore) Days(later.Take(60));
+            var more = new HyperlinkButton { Content = s_calendarMore ? "See less" : $"See {later.Count} more", Padding = new Thickness(0, 2, 0, 2) };
+            more.Click += (_, _) => { s_calendarMore = !s_calendarMore; Draw(); };
+            sp.Children.Add(more);
         }
         return Panel("Calendar", sp, "Earnings, ex-dividend, maturities, market holidays");
     }
+
+    /// <summary>Calendar items after the next 7 days are shown (remembered while the app runs).</summary>
+    private static bool s_calendarMore;
 
     private UIElement? MonitorPanel()
     {
@@ -749,16 +834,75 @@ public sealed partial class StocksPage
         sp.Children.Add(Muted(Flag(m, "enabled")
             ? $"{Int(m, "monitored")} monitored position{(Int(m, "monitored") == 1 ? "" : "s")} · {Int(m, "turnsToday")} of {Int(m, "dailyTurns")} monitor turns used today"
             : $"Position monitoring is off on the kiosk · {Int(m, "monitored")} positions have Monitor on", 13));
-        var items = Arr(m, "items").ToList();
-        if (items.Count == 0) sp.Children.Add(Muted("No findings in the last two weeks: nothing needed your attention.", 13));
-        foreach (var f in items)
+        static string WhenText(DateTime t) => t.Date == DateTime.Today ? t.ToString("h:mm tt", Us) : t.ToString("MMM d h:mm tt", Us);
+        var held = Arr(_data, "portfolios").Select(p => Str(p, "id")).ToHashSet();
+        // Each monitored holding: symbol (opens it), name / accounts, reviewed, sensitivity, next check, the last look.
+        foreach (var h in Arr(m, "monitoredList"))
         {
-            var when = When(f, "at") is { } at ? (at.Date == DateTime.Today ? at.ToString("h:mm tt", Us) : at.ToString("MMM d", Us)) : "";
-            var kind = Str(f, "card") ?? "";
-            sp.Children.Add(Line(Str(f, "title") ?? "", $"{when} · {kind.Replace("→activity", " (in Activity)")}" +
-                (Arr(f, "symbols").Any() ? " · " + string.Join(", ", Arr(f, "symbols").Select(x => x?.GetValue<string>())) : ""), size: 14));
+            var sym = Str(h, "symbol") ?? "";
+            var pid = Str(h, "portfolioId");
+            var row = new StackPanel { Spacing = 2 };
+            var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            var open = Btn("◉ " + sym, async () =>
+            {
+                if (pid is null || !held.Contains(pid)) { Desk.Say($"Open {sym} from its account on the Accounts tab."); return; }
+                OpenPortfolio(pid);
+                _symbol = sym;
+                _portfolio = null;
+                Draw();
+                await ReloadAsync();
+            });
+            ToolTipService.SetToolTip(open, $"Open {sym}");
+            head.Children.Add(open);
+            var name = Str(h, "name") is { Length: > 0 } n && !n.Equals(sym, StringComparison.OrdinalIgnoreCase) ? n : null;
+            var accounts = string.Join(", ", Arr(h, "accounts").Select(a => a?.GetValue<string>()).Where(a => !string.IsNullOrEmpty(a)));
+            var label = string.Join(" · ", new[] { name, accounts }.Where(x => x is { Length: > 0 }));
+            if (label.Length > 0) { var t = Muted(label, 13); t.VerticalAlignment = VerticalAlignment.Center; head.Children.Add(t); }
+            row.Children.Add(head);
+            var facts = new List<string> { When(h, "lastReviewed") is { } lr ? "Reviewed " + WhenText(lr) : Flag(h, "hasFile") ? "Not reviewed yet" : "Setup pending (no position file yet)" };
+            if (D(h, "sensitivity") is { } sens) facts.Add("sensitivity " + sens.ToString("0.##", Us));
+            row.Children.Add(Muted(string.Join(" · ", facts), 12));
+            if (Str(h, "nextCheck") is { Length: > 0 } nc) row.Children.Add(TickerText.Tick(Muted("Next check: " + nc, 12)));
+            if (Str(h, "lastLook") is { } look) row.Children.Add(Muted("Last look" + (When(h, "lastLookAt") is { } la ? " " + WhenText(la) : "") + ": " + look, 12));
+            sp.Children.Add(row);
         }
-        return Panel("Monitor highlights", sp, "From the position monitor", Btn("Workstream", () => Desk.Open("Workstream"), "\uE8A7"));
+        if (Str(m, "empty") is { } why) sp.Children.Add(Colored(why, "WarnBrush", 13));
+        var runs = Arr(m, "runs").ToList();
+        if (runs.Count > 0)
+        {
+            sp.Children.Add(Caps("Recent looks"));
+            foreach (var r in runs.Take(10))
+            {
+                var card = Str(r, "card") ?? "none";
+                var result = Str(r, "result") ?? "";
+                var syms = Arr(r, "symbols").Select(x => x?.GetValue<string>()).Where(x => x is not null).ToList();
+                var text = $"{(When(r, "at") is { } at ? WhenText(at) : "")} · {string.Join(", ", syms.Take(4))}{(syms.Count > 4 ? $" +{syms.Count - 4}" : "")} · {Str(r, "kind")} · " +
+                           (result == "ok" ? (card is "" or "none" ? "nothing published" : card.Replace("→activity", " (in Activity)")) : result) +
+                           (Str(r, "title") is { Length: > 0 } tt ? " · " + tt : "");
+                if (card is not ("" or "none") && !card.EndsWith("activity", StringComparison.Ordinal))
+                {
+                    var link = new HyperlinkButton { Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 13 }, Padding = new Thickness(0, 2, 0, 2), HorizontalContentAlignment = HorizontalAlignment.Left };
+                    link.Click += (_, _) => Desk.Open("Workstream");
+                    ToolTipService.SetToolTip(link, "Open Workstream");
+                    sp.Children.Add(link);
+                }
+                else sp.Children.Add(result.StartsWith("error", StringComparison.Ordinal) ? Colored(text, "WarnBrush", 13) : Muted(text, 13));
+            }
+        }
+        else if (Str(m, "empty") is null && !Arr(m, "monitoredList").Any())
+        {
+            // Older kiosks: the findings list only.
+            var items = Arr(m, "items").ToList();
+            if (items.Count == 0) sp.Children.Add(Muted("No findings in the last two weeks: nothing needed your attention.", 13));
+            foreach (var f in items)
+            {
+                var when = When(f, "at") is { } at ? (at.Date == DateTime.Today ? at.ToString("h:mm tt", Us) : at.ToString("MMM d", Us)) : "";
+                var kind = Str(f, "card") ?? "";
+                sp.Children.Add(Line(Str(f, "title") ?? "", $"{when} · {kind.Replace("→activity", " (in Activity)")}" +
+                    (Arr(f, "symbols").Any() ? " · " + string.Join(", ", Arr(f, "symbols").Select(x => x?.GetValue<string>())) : ""), size: 14));
+            }
+        }
+        return Panel("Position monitor", sp, "What's watched and what the monitor looked at", Btn("Workstream", () => Desk.Open("Workstream"), "\uE8A7"));
     }
 
     // ---- Account detail extras ----

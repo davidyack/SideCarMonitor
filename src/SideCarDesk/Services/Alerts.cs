@@ -88,11 +88,14 @@ public sealed class Alerts
             if (!Flag(a, "alert") || Flag(a, "cleared") || When(a, "start") is not { } at) continue;
             if (Str(a, "source") == "workstream") continue; // CheckWorkStream notifies those, opening the card
             var weather = Str(a, "source") == "weather";
-            if (now - at > (weather ? TimeSpan.FromHours(3) : TimeSpan.FromMinutes(10))) continue;
+            // Big market moves (percentages only, never a total): click opens Stocks on Insights.
+            var market = Str(a, "source") == "stocks";
+            if (now - at > (weather || market ? TimeSpan.FromHours(3) : TimeSpan.FromMinutes(10))) continue;
             var note = new AppNotificationBuilder()
-                .AddArgument("page", weather ? "Weather" : "Activity")
-                .AddText(weather ? $"Weather: {Str(a, "kind")}" : $"{Str(a, "attention") ?? "Look now"}: {Str(a, "kind")} at {Str(a, "camera")}")
+                .AddArgument("page", weather ? "Weather" : market ? "Stocks" : "Activity")
+                .AddText(weather ? $"Weather: {Str(a, "kind")}" : market ? $"Market move: {Str(a, "kind")}" : $"{Str(a, "attention") ?? "Look now"}: {Str(a, "kind")} at {Str(a, "camera")}")
                 .AddText(Str(a, "detail") is { Length: > 0 } d ? d : Str(a, "ai") ?? $"{at:h:mm tt}");
+            if (market) note.AddArgument("target", "insights");
             if (Str(a, "description") is { Length: > 0 } seen) note.AddText(seen); // in words, when it's already written
             Show($"act:{Str(a, "id")}", note);
         }

@@ -708,6 +708,11 @@ public sealed partial class MainWindow : Window
                 ws.Focus(card); // a Workstream toast: that card opens on the page
                 Show("Workstream");
             }
+            else if (args.TryGetValue("target", out var target) && PageFor("Stocks") is StocksPage sp)
+            {
+                sp.OpenTarget(target, ""); // a market move toast: Stocks on the Insights tab
+                Show("Stocks");
+            }
             else if (args.TryGetValue("page", out var page)) Show(page);
         });
     }
