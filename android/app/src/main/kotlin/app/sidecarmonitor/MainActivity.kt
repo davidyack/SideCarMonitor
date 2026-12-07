@@ -80,6 +80,18 @@ class MainActivity : ComponentActivity() {
                     val page = app.sidecarmonitor.ui.switcherPage(screen)
                     if (page != Screen.Home) { recentScreens.remove(page); recentScreens.add(0, page); if (recentScreens.size > 8) recentScreens.removeAt(recentScreens.lastIndex) }
                 }
+                // Tap-a-ticker: the kiosk's ticker set (read cache, refreshed every 10 minutes), the open card and where
+                // Open in Stocks / Scenarios lands.
+                var tickerSymbols by androidx.compose.runtime.remember { mutableStateOf<Set<String>>(emptySet()) }
+                var tickerOpen by rememberSaveable { mutableStateOf<String?>(null) }
+                var stocksFocus by androidx.compose.runtime.remember { mutableStateOf<app.sidecarmonitor.ui.StocksFocus?>(null) }
+                androidx.compose.runtime.LaunchedEffect(state.paired) {
+                    while (state.paired) {
+                        vm.kiosk?.let { k -> val s = k.stockSymbols(); if (s.isNotEmpty()) tickerSymbols = s }
+                        kotlinx.coroutines.delay(10 * 60_000L)
+                    }
+                }
+                val tickerHost = androidx.compose.runtime.remember(tickerSymbols) { app.sidecarmonitor.ui.TickerHost(tickerSymbols) { tickerOpen = it } }
                 // A Workstream notification was tapped: its card opens on the Workstream screen.
                 val wsFocus by workStreamFocus
                 androidx.compose.runtime.LaunchedEffect(wsFocus) {
@@ -142,7 +154,7 @@ class MainActivity : ComponentActivity() {
                     val twoPane = app.sidecarmonitor.ui.isTwoPane()
                     // Tablet: the chat docks on the right and the page keeps working beside it.
                     val chatDocked = wide && state.assistantOpen
-                    androidx.compose.runtime.CompositionLocalProvider(app.sidecarmonitor.ui.LocalTileSwitcher provides { switcherOpen = true }) {
+                    androidx.compose.runtime.CompositionLocalProvider(app.sidecarmonitor.ui.LocalTileSwitcher provides { switcherOpen = true }, app.sidecarmonitor.ui.LocalTickers provides tickerHost) {
                     Box(Modifier.fillMaxSize().padding(end = if (chatDocked) 460.dp else 0.dp).safeDrawingPadding()) {
                         @Composable
                         fun taskDetail(onBack: () -> Unit) =
@@ -179,7 +191,8 @@ class MainActivity : ComponentActivity() {
                             Screen.Activity -> ActivityScreen(state, vm::snapshot, vm::eventSnapshot, vm::clearActivity) { screen = Screen.Home }
                             Screen.Notes -> app.sidecarmonitor.ui.NotesScreen { screen = Screen.Home }
                             Screen.WorkStream -> app.sidecarmonitor.ui.WorkStreamScreen(vm, focusId = wsFocus, onFocused = { workStreamFocus.value = null }) { screen = Screen.Home }
-                            Screen.Stocks -> app.sidecarmonitor.ui.StocksScreen(vm, onBack = { screen = Screen.Home }, onWorkStream = { screen = Screen.WorkStream })
+                            Screen.Stocks -> app.sidecarmonitor.ui.StocksScreen(vm, onBack = { screen = Screen.Home }, onWorkStream = { screen = Screen.WorkStream },
+                                focus = stocksFocus, onFocused = { stocksFocus = null })
                             // The rest are single pages: kept to a readable width on a tablet.
                             else -> app.sidecarmonitor.ui.Readable(if (screen == Screen.Cameras || screen == Screen.Mail) 1400.dp else 1000.dp) {
                                 when (screen) {
@@ -211,12 +224,26 @@ class MainActivity : ComponentActivity() {
                             screen = to
                         }
                     }
+                    tickerOpen?.let { sym ->
+                        fun goStocks(f: app.sidecarmonitor.ui.StocksFocus) {
+                            // A full-screen chat closes so Stocks shows; a docked one stays beside it.
+                            if (state.assistantOpen && !chatDocked) vm.closeAssistant()
+                            if (state.openTask != null) vm.closeTask()
+                            stocksFocus = f
+                            screen = Screen.Stocks
+                        }
+                        app.sidecarmonitor.ui.TickerSheet(sym, vm.kiosk, onDismiss = { tickerOpen = null },
+                            onOpenStocks = { s, pid -> goStocks(app.sidecarmonitor.ui.StocksFocus(s, pid)) },
+                            onScenarios = { s, pid -> goStocks(app.sidecarmonitor.ui.StocksFocus(s, pid,
+                                "/api/stocks/scenarios/" + android.net.Uri.encode(s) + "?portfolio=" + android.net.Uri.encode(pid))) },
+                            onAsk = { text -> vm.openChatWith(text, emptyList()) })
+                    }
                     if (state.assistantOpen) {
                         // One place in the tree for both layouts, so the chat keeps its state when it docks or undocks.
                         val chatBox = if (chatDocked) Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(460.dp).background(SideCarColors.Panel).safeDrawingPadding()
                             else Modifier.fillMaxSize()
                         Box(chatBox) {
-                            androidx.compose.runtime.CompositionLocalProvider(app.sidecarmonitor.ui.LocalTileSwitcher provides { switcherFromChat = true; switcherOpen = true }) {
+                            androidx.compose.runtime.CompositionLocalProvider(app.sidecarmonitor.ui.LocalTileSwitcher provides { switcherFromChat = true; switcherOpen = true }, app.sidecarmonitor.ui.LocalTickers provides tickerHost) {
                             app.sidecarmonitor.ui.ChatScreen(state, onSend = vm::sendText,
                                 onVoice = { on -> if (on) talk() else vm.setVoiceMode(false) },
                                 onStop = { vm.stopTurn() }, onNewChat = vm::newChat, onClose = vm::closeAssistant,

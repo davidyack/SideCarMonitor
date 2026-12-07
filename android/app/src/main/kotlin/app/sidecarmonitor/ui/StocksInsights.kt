@@ -210,17 +210,17 @@ private fun ConcernsCard(c: StConcerns, storyStatus: String?, actions: ConcernAc
         Caption((if (c.items.isEmpty()) "Nothing needs attention right now" else counts.joinToString(" · ")) +
             " · stocks ${"%.0f".format(c.stockPct)}% vs ~${"%.0f".format(c.targetStockPct)}% target" + (if (c.targetFromPlan) " (your plan)" else " (default: set yours in Retirement)") +
             (if (c.dismissed > 0) " · ${c.dismissed} dismissed" else ""))
-        c.verdict?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, lineHeight = 23.sp) }
+        c.verdict?.takeIf { it.isNotBlank() }?.let { TickerText(it, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, lineHeight = 23.sp) }
         if (c.changes.isNotEmpty()) {
             Text("What I'd change" + (asOf(c.changesAsOf)?.let { " · ${it.removePrefix("as of ")}" } ?: ""), fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
             c.changes.forEachIndexed { i, ch ->
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("${i + 1}.", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = SideCarColors.Cobalt)
-                        Text(ch.title, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        TickerText(ch.title, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         SmallChip(ch.confidence, if (ch.confidence == "high") SideCarColors.Cobalt else SideCarColors.PanelBorder)
                     }
-                    if (ch.why.isNotBlank()) Text(ch.why, fontSize = 14.sp, lineHeight = 19.sp)
+                    if (ch.why.isNotBlank()) TickerText(ch.why, fontSize = 14.sp, lineHeight = 19.sp)
                     if (ch.tradeoff.isNotBlank()) Caption("Trade-off: ${ch.tradeoff}")
                     if (ch.ask.isNotBlank()) Caption("Ask your CPA / advisor: ${ch.ask}")
                     if (ch.changeMyMind.isNotBlank()) Caption("What would change my mind: ${ch.changeMyMind}")
@@ -250,10 +250,10 @@ private fun ConcernItem(c: StConcern, canSend: Boolean, actions: ConcernActions)
         Column(Modifier.weight(1f).padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 SmallChip(c.severity.uppercase(), severityColor(c.severity))
-                Text(c.title, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                TickerText(c.title, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
-            Text(c.detail, fontSize = 13.sp, color = SideCarColors.Muted, lineHeight = 18.sp)
-            Text("What I'd do: ${c.recommendation}", fontSize = 14.sp, lineHeight = 19.sp)
+            TickerText(c.detail, fontSize = 13.sp, color = SideCarColors.Muted, lineHeight = 18.sp)
+            TickerText("What I'd do: ${c.recommendation}", fontSize = 14.sp, lineHeight = 19.sp)
             Caption(listOfNotNull(c.category, c.confidence.takeIf { it.isNotBlank() }?.let { "$it confidence" }, c.accounts.joinToString(", ").ifBlank { null }).joinToString(" · "))
             val syms = c.holdings.distinctBy { it.symbol }.take(8)
             if (syms.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -475,7 +475,7 @@ private fun PitchItem(p: app.sidecarmonitor.data.StPitch) {
         Caption(listOfNotNull(p.account, p.sector?.takeIf { it.isNotBlank() }, p.confidence?.takeIf { it.isNotBlank() }?.let { "$it confidence" }).joinToString(" · "))
         if (p.status == "error" || p.status == "none") p.error?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 13.sp, color = SideCarColors.Amber) }
         if (p.status == "uncertain") Caption("Workstream was slow to answer; check it there (it won't be sent again).", SideCarColors.Amber)
-        p.thesis?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 14.sp, lineHeight = 19.sp) }
+        p.thesis?.takeIf { it.isNotBlank() }?.let { TickerText(it, fontSize = 14.sp, lineHeight = 19.sp) }
         val size = listOfNotNull(
             p.sizePct?.takeIf { it > 0 }?.let { "Size " + StockFormat.weight(it) + (p.starterPct?.takeIf { s -> s > 0 }?.let { s -> " (starter ${StockFormat.weight(s)})" } ?: "") },
             p.amount?.takeIf { it > 0 }?.let { "≈ " + StockFormat.whole(it) },
@@ -601,7 +601,7 @@ private fun OptionIdeaItem(i: app.sidecarmonitor.data.StOptionIdea) {
         Caption(listOfNotNull(i.netDelta?.let { "Δ ${us("%+.2f", it)}" }, i.thetaPerDay?.let { "θ ${StockFormat.signedMoney(it)}/day" },
             i.vegaPerPoint?.let { "vega ${StockFormat.signedMoney(it)}/pt" }).joinToString(" · "))
         i.flags.forEach { Text("⚠ $it", fontSize = 13.sp, color = SideCarColors.Amber) }
-        i.rationale?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 14.sp, lineHeight = 19.sp) }
+        i.rationale?.takeIf { it.isNotBlank() }?.let { TickerText(it, fontSize = 14.sp, lineHeight = 19.sp) }
         val rec = i.recommendation?.takeIf { it.isNotBlank() }
         if (rec != null) Text("Recommendation: " + when (rec) { "place" -> "Place"; "adjust" -> "Adjust"; "pass" -> "Pass"; else -> rec } +
             (i.confidence?.takeIf { it.isNotBlank() }?.let { " · $it confidence" } ?: ""), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
@@ -651,10 +651,10 @@ private fun StoryCard(info: StocksInfo, refreshNote: String?, onRefresh: () -> U
             s.text.isNullOrBlank() -> Text(if (s.status == "off") "Stories are off on the kiosk." else "No story yet today" + (s.nextSlot?.let { ": the next one is at $it" } ?: "."),
                 fontSize = 14.sp, color = SideCarColors.Muted)
         }
-        if (!s?.text.isNullOrBlank()) Text(s!!.text!!, fontSize = 16.sp, lineHeight = 23.sp)
+        if (!s?.text.isNullOrBlank()) TickerText(s!!.text!!, fontSize = 16.sp, lineHeight = 23.sp)
         if (s != null && s.watch.isNotEmpty()) {
             Text("What to watch", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
-            s.watch.forEach { Text("• $it", fontSize = 14.sp) }
+            s.watch.forEach { TickerText("• $it", fontSize = 14.sp) }
         }
         if (s != null && s.sources.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             s.sources.forEach { src -> Chip(src.title.ifBlank { "Source" }) { runCatching { uri.openUri(src.url) } } }
@@ -893,7 +893,7 @@ private fun MonitorCard(ins: StInsights, onWorkStream: (() -> Unit)?) {
         if (m.items.isEmpty()) Caption(if (m.monitored == 0) "Turn Monitor on for a holding (its detail page) to have SideCar watch it." else "No findings in the last two weeks.")
         m.items.forEach { f ->
             Column(Modifier.fillMaxWidth().then(if (onWorkStream != null) Modifier.clickable(onClick = onWorkStream) else Modifier).padding(vertical = 4.dp)) {
-                Text(f.title, fontSize = 14.sp)
+                TickerText(f.title, fontSize = 14.sp)
                 Caption(listOfNotNull(asOf(f.at)?.removePrefix("as of "), f.card.takeIf { it.isNotBlank() && it != "none" }, f.symbols.take(4).joinToString(", ").ifBlank { null }).joinToString(" · "))
             }
         }

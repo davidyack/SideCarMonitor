@@ -107,7 +107,7 @@ import kotlinx.serialization.json.put
  * Tablets (two panes): the landing on the left, the portfolio / holding / form on the right.
  */
 @Composable
-fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit)? = null) {
+fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit)? = null, focus: StocksFocus? = null, onFocused: () -> Unit = {}) {
     // Tabs: Insights (default) | Accounts | Retirement; the last one is remembered for the app session.
     var tab by remember { mutableStateOf(StocksTabMemory.last) }
     var refreshNote by remember { mutableStateOf<String?>(null) }
@@ -176,6 +176,16 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
                 .onFailure { loadError = "Can't reach the kiosk" }
             delay(60_000)
         }
+    }
+    // Tap-a-ticker's Open in Stocks / Scenarios: the symbol in its portfolio (else the first), once the landing has loaded.
+    LaunchedEffect(focus, info) {
+        val f = focus ?: return@LaunchedEffect
+        val inf = info ?: return@LaunchedEffect
+        val target = f.portfolioId?.takeIf { p -> inf.portfolios.any { it.id == p } } ?: inf.portfolios.firstOrNull()?.id
+        if (target != null) { tab = StocksTab.Accounts; StocksTabMemory.last = tab; portfolioId = target; symbol = f.symbol; form = ""; message = null }
+        drillStack.clear()
+        drillPath = f.drill
+        onFocused()
     }
     LaunchedEffect(portfolioId, reload) {
         val id = portfolioId ?: run { portfolio = null; return@LaunchedEffect }

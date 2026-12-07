@@ -95,9 +95,9 @@ fun ScheduledScreen(vm: AppViewModel, onBack: () -> Unit) {
                     Text(listOf(whenText, j.repeats, j.deliverText).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 13.sp, color = SideCarColors.Muted)
                     if (j.originalRequest.isNotBlank()) Text("You asked: “${j.originalRequest}”", fontSize = 13.sp, color = SideCarColors.Muted)
                     if (j.lastResult.isNotBlank()) {
-                        Text("Last (${j.lastRunText ?: ""}): ${j.lastResult}", fontSize = 13.sp,
+                        TickerText("Last (${j.lastRunText ?: ""}): ${j.lastResult}", fontSize = 13.sp,
                             color = if (j.lastStatus == "error" || j.lastStatus == "missed") SideCarColors.Alert else SideCarColors.Muted)
-                        if (j.lastBody.isNotBlank()) Text(j.lastBody, fontSize = 14.sp)
+                        if (j.lastBody.isNotBlank()) TickerText(j.lastBody, fontSize = 14.sp)
                     }
                     if (j.status == "active" && !cancelQueued)
                         Text("Cancel", Modifier.heightIn(min = 48.dp).background(SideCarColors.Steel).clickable { confirm = j }

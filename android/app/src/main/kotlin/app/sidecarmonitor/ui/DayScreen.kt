@@ -172,7 +172,9 @@ fun BriefCard(vm: AppViewModel) {
     if (!b.available || b.dismissed) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).background(SideCarColors.Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(b.title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = SideCarColors.Amber)
-        Text(b.text, fontSize = 14.sp, maxLines = if (expanded) 40 else 4, modifier = Modifier.clickable { expanded = !expanded })
+        // Folded: tap to open. Open: tickers are tappable (tap the space below the text to fold it again).
+        if (expanded) Column(Modifier.clickable { expanded = false }) { TickerText(b.text, fontSize = 14.sp, maxLines = 40) }
+        else Text(b.text, fontSize = 14.sp, maxLines = 4, modifier = Modifier.clickable { expanded = true })
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Btn(if (player?.isPlaying == true) "⏹ Stop" else "▶ Play", SideCarColors.Cobalt) {
                 player?.let { app.sidecarmonitor.data.PlaybackMemory.save(context, memoryKey, it.currentPosition); it.stop(); it.release(); player = null; status = ""; return@Btn }

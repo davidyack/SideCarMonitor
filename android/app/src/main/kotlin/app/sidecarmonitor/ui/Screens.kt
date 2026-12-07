@@ -544,7 +544,7 @@ private fun ActivityDetail(state: UiState, a: app.sidecarmonitor.data.ActivityIt
 private fun DetailRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(12.dp)) {
         Text(label, Modifier.width(96.dp), color = SideCarColors.Muted, fontSize = 16.sp)
-        Text(value, fontSize = 17.sp)
+        TickerText(value, fontSize = 17.sp)
     }
 }
 
