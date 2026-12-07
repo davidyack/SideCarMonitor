@@ -1866,15 +1866,65 @@ public sealed partial class RetirementView
                 invested ? Percent("International share of stocks (%)", a.IntlShare, v => a.IntlShare = v, 0, 100, 5) : null,
                 growthy ? Percent("Growth a year (%)", a.Growth, v => a.Growth = v, -10, 20, 0.5) : null,
                 Chk("Counts toward spending", a.Spendable, v => a.Spendable = v, "Home equity is usually off (it's shelter) unless you'd downsize."),
-                growthy ? Num("Sale year (0 = never)", a.SaleYear, v => a.SaleYear = (int)v, 0, 2100, 1) : null,
+                growthy ? Num("Sale year (0 = never)", a.SaleYear, v =>
+                {
+                    // The next-home fields show only with a sale year: redraw when that flips (never inside ValueChanged).
+                    var was = a.SaleYear > 0;
+                    a.SaleYear = (int)v;
+                    if (a.Type == "realEstate" && was != a.SaleYear > 0) Later(Draw);
+                }, 0, 2100, 1) : null,
                 SQuiet("Remove", () => { Loans.Remove(e, a); e.OutsideAssets.Remove(a); MarkDirty(); Draw(); }, ""));
             var card = new StackPanel { Spacing = 6 };
             card.Children.Add(row);
+            if (NextHomeFields(a) is { } nextPanel) card.Children.Add(nextPanel);
             if (PropertyLoanFields(a) is { } loanPanel) card.Children.Add(loanPanel);
             sp.Children.Add(new Border { Child = card, BorderBrush = Res("PanelBorder"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 8, 0, 4) });
         }
         sp.Children.Add(Actions(SSecondary("Add an asset", () => { e.OutsideAssets.Add(new OutsideAsset { Id = "oa_" + Guid.NewGuid().ToString("N")[..10], Name = "New asset" }); MarkDirty(); Draw(); return Task.CompletedTask; }, "")));
         return sp;
+    }
+
+    /// <summary>"Then buy a home" under a real-estate asset with a sale year: the next home's price (today's $) and an optional
+    /// new mortgage, with the payment worked out. A blank price means sell and rent. Amounts follow the Stocks eye, like Value.</summary>
+    private UIElement? NextHomeFields(OutsideAsset a)
+    {
+        if (a.Type != "realEstate" || a.SaleYear <= 0) return null;
+        var draft = a.ReplaceWith ?? new HomePurchase();
+        var sp = new StackPanel { Spacing = 6, Margin = new Thickness(16, 0, 0, 0) };
+        sp.Children.Add(new TextBlock { Text = "Then buy a home", FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        var info = Muted("", 13);
+        void Changed()
+        {
+            a.ReplaceWith = draft.Price > 0 ? draft : null;
+            var line = NextHomeSummary(a);
+            if (_revealed && draft.Price > 0 && draft.LoanAmount > 0)
+                line += $" Payment about {M(draft.MonthlyPayment)} a month (principal + interest, today's dollars), from the year after the move.";
+            info.Text = line + " Leave the price blank to sell and rent.";
+        }
+        UIElement Amount(string header, double v, Action<double> set, string tip)
+        {
+            if (!_revealed) return MaskedMoney(header, v, set, tip);
+            var nb = Money(header, v > 0 ? v : double.NaN, set, tip);
+            nb.PlaceholderText = "None";
+            nb.ValueChanged += (_, ev) => { try { if (double.IsNaN(ev.NewValue)) { set(0); MarkDirty(); } } catch (Exception ex) { Fail("That change", ex); } };
+            return nb;
+        }
+        sp.Children.Add(Fields(
+            Amount("Price (today's $)", draft.Price, v => { draft.Price = Math.Max(0, v); Changed(); }, "What the next home would cost today; it grows with inflation to the sale year."),
+            Amount("New mortgage (today's $)", draft.LoanAmount, v => { draft.LoanAmount = Math.Max(0, v); Changed(); }, "Optional. The rest of the price comes from the sale, then savings."),
+            Percent("Mortgage rate (%)", draft.LoanRate, v => { draft.LoanRate = v; Changed(); }, 0, 30, 0.125),
+            Num("Mortgage years", draft.LoanYears, v => { draft.LoanYears = Math.Clamp((int)v, 1, 40); Changed(); }, 1, 40, 1)));
+        sp.Children.Add(info);
+        Changed();
+        return sp;
+    }
+
+    /// <summary>"Sell in 2034, buy for $450,000 (today's $) with a $200,000 mortgage." (amounts follow the Stocks eye).</summary>
+    private string NextHomeSummary(OutsideAsset a)
+    {
+        if (a.Type != "realEstate" || a.SaleYear <= 0) return "";
+        if (a.ReplaceWith is not { Price: > 0 } r) return $"Sell in {a.SaleYear} and rent.";
+        return $"Sell in {a.SaleYear}, buy for {TotFull(r.Price)} (today's $)" + (r.LoanAmount > 0 ? $" with a {TotFull(Math.Min(r.LoanAmount, r.Price))} mortgage." : ", paid from the sale.");
     }
 
     /// <summary>The loan line under a loan's fields: the equity (when on an asset) and what was worked out (payment, balance

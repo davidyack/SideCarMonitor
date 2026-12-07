@@ -190,6 +190,8 @@ data class RetYear(
     val magi: Double = 0.0, val taxableIncome: Double = 0.0, val bracket: Double = 0.0, val irmaaTier: Int = 0,
     val endTaxable: Double = 0.0, val endPretax: Double = 0.0, val endRoth: Double = 0.0, val endHsa: Double = 0.0,
     val endCash: Double = 0.0, val endTotal: Double = 0.0, val shortfall: Double = 0.0, val stockPct: Double = 0.0,
+    /** Property value and debts left at year end ([Total]); the next home bought this year with a sale (its price). */
+    val endProperty: Double = 0.0, val endDebt: Double = 0.0, val homePurchase: Double = 0.0,
 ) {
     /** Everything spent except tax: living, goals, giving, healthcare, IRMAA, care, debt. */
     val outflow: Double get() = spending + healthcare + irmaa + ltc + debt
