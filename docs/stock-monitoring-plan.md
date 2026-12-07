@@ -71,3 +71,20 @@ and the agent uses judgement.
   submissions, filing text cut to MD&A / risk factors / guidance / 8-K items + press release.
 - Not built yet: short interest and analyst rating feeds beyond what web_search / Context.dev find; briefs mentioning the monitor.
 
+
+## Weekly stock pitch (queued; build after Scenarios / risk engine land)
+User: "Once a week pitch a stock with details via Workstream that would improve each non-401(k) account."
+- One pitch per account per week (skip accounts tagged 401(k) in the retirement profile; until accounts are tagged, ask/skip
+  rather than guess). Background read-only turn (own small budget or the monitor's), spread across the week.
+- The pick must improve THAT account given its tax type and current holdings: fill a gap or diversify (sector/factor/geography),
+  improve the risk budget (lower risk concentration, raise equity-equivalent exposure efficiently), fit the tax location (taxable:
+  tax-efficient/low-dividend growth or munis; Roth: highest expected growth; IRA: income/bonds/REITs), avoid overlap and
+  wash-sale conflicts, respect the user's notes and past passes.
+- Pitch content (PM style, opinionated): ticker + one-line thesis; why it fits this account (before/after weights, risk share,
+  overlap); valuation and fundamentals; catalysts and dates; bull/base/bear with 12-month targets and probabilities; key risks
+  and what would make it wrong; suggested size (% of account), entry plan (e.g. buy in 2 tranches, limit below $X), funding source
+  (cash / trim which holding); scenario stats from PositionScenarios; sources.
+- Delivered as a Workstream decision card (attribution "SideCar > weekly pitch"): options "Buy ~X% (recommended)", "Smaller
+  starter", "Add to watchlist / monitor", "Pass" (records only; never trades). Track outcomes of past pitches (price since pitch)
+  and show a pitch scorecard on Insights; learn from passes.
+- No total account or portfolio $ in cards; per-holding amounts OK.
