@@ -138,8 +138,10 @@ private fun toneColor(t: String?): Color = when (t) {
 }
 
 @Composable
-fun DrillActions(actions: JsonArray, ctx: DrillCtx) {
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+fun DrillActions(actions: JsonArray, ctx: DrillCtx, scroll: Boolean = true) {
+    // Inside something that already scrolls sideways (a table row), a second horizontal scroller is measured with an
+    // infinite width and crashes Compose, so those rows lay their buttons out plainly.
+    Row(if (scroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         actions.mapNotNull { it as? JsonObject }.forEach { a ->
             val label = a["label"]?.str() ?: ""
             val primary = (a["primary"] as? JsonPrimitive)?.booleanOrNull == true && !label.startsWith("In Workstream")
@@ -211,7 +213,7 @@ fun DrillBlock(b: JsonObject, index: Int, ctx: DrillCtx) {
                                     fontWeight = if (star) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (star) SideCarColors.Cobalt else if (tone == "warn" || tone == "muted") toneColor(tone) else Color.White)
                             }
-                            (r["actions"] as? JsonArray)?.takeIf { it.isNotEmpty() }?.let { DrillActions(it, ctx) }
+                            (r["actions"] as? JsonArray)?.takeIf { it.isNotEmpty() }?.let { DrillActions(it, ctx, scroll = false) }
                         }
                     }
                 }
