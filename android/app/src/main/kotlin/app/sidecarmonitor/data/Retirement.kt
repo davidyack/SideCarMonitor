@@ -45,6 +45,7 @@ data class RetPlan(
     val fan: RetFan = RetFan(),
     val ruinAges: List<RetRuinBin> = emptyList(),
     val socialSecurity: RetSs = RetSs(),
+    val ssDecision: RetSsDecision = RetSsDecision(),
     val roth: RetRoth = RetRoth(),
     val withdrawal: List<RetStrategy> = emptyList(),
     val withdrawalRecommended: String = "",
@@ -163,6 +164,61 @@ data class RetSsOption(
 
 @Serializable
 data class RetSsCurve(val label: String = "", val claimAge: Double = 0.0, val monthly: Double = 0.0, val ages: List<Int> = emptyList(), val cumulative: List<Double> = emptyList())
+
+// ---- The Social Security claiming decision (SsDecision in src/SideCarTasks/Retirement/Claiming.cs) ----
+
+@Serializable
+data class RetSsDecision(
+    val available: Boolean = false, val headline: String = "", val people: List<RetSsPerson> = emptyList(), val couple: RetSsCouple? = null,
+    val planGrid: List<RetSsPlanOption> = emptyList(), val planPaths: Int = 0, val planNote: String = "", val assumptions: RetSsAssumptions = RetSsAssumptions(),
+    val notes: List<String> = emptyList(),
+)
+
+@Serializable
+data class RetSsAssumptions(val discountRate: Double = 0.02, val investReturn: Double = 0.0, val inflation: Double = 0.0, val mortality: String = "", val afterTax: String = "")
+
+@Serializable
+data class RetSsPerson(
+    val index: Int = 0, val name: String = "", val age: Double = 0.0, val fraAge: Double = 67.0, val pia: Double = 0.0, val piaSource: String = "",
+    val piaSourceLabel: String = "", val piaNotes: List<String> = emptyList(), val statementPia: Double? = null, val earningsPia: Double? = null,
+    val spousalOnly: Boolean = false, val health: String = "average", val sex: String = "", val medianLifespan: Double = 0.0, val alreadyClaimed: Boolean = false,
+    val plannedAge: Double = 0.0, val earliestAge: Double = 62.0, val table: List<RetSsAgeRow> = emptyList(), val curves: List<RetSsCum> = emptyList(),
+    val breakevens: List<RetSsBreakeven> = emptyList(), val deathAges: List<Int> = emptyList(), val longevity: List<RetSsLongevity> = emptyList(),
+    val waitWinsPast: Double? = null, val chanceLivePastWaitWins: Double = 0.0, val breakevenRealYield: Double? = null,
+    val earningsTest: RetSsEarningsTest? = null, val claimAndInvest: RetSsInvest? = null, val recommendation: RetSsRecommendation = RetSsRecommendation(),
+    val nowVsWait: RetSsNowVsWait? = null, val dates: List<RetSsDate> = emptyList(),
+)
+
+@Serializable data class RetSsDate(val label: String = "", val date: String = "", val age: Double = 0.0)
+@Serializable data class RetSsAgeRow(val age: Double = 0.0, val label: String = "", val factor: Double = 0.0, val monthlyToday: Double = 0.0, val monthlyNominal: Double = 0.0,
+    val startYear: Int = 0, val past: Boolean = false, val recommended: Boolean = false, val planned: Boolean = false)
+@Serializable data class RetSsCum(val label: String = "", val claimAge: Double = 0.0, val monthly: Double = 0.0, val ages: List<Int> = emptyList(), val real: List<Double> = emptyList(),
+    val nominal: List<Double> = emptyList(), val afterTax: List<Double> = emptyList(), val discounted: List<Double> = emptyList())
+@Serializable data class RetSsBreakeven(val early: String = "", val late: String = "", val earlyAge: Double = 0.0, val lateAge: Double = 0.0, val nominal: Double? = null,
+    val real: Double? = null, val afterTax: Double? = null, val discounted: Double? = null, val chancePastReal: Double = 0.0)
+@Serializable data class RetSsLongevity(val label: String = "", val claimAge: Double = 0.0, val valueAtDeath: List<Double> = emptyList(), val expected: Double = 0.0, val best: Boolean = false)
+@Serializable data class RetSsEarningsTest(val earnings: Double = 0.0, val limit: Double = 0.0, val note: String = "", val rows: List<RetSsEtRow> = emptyList())
+@Serializable data class RetSsEtRow(val claimAge: Double = 0.0, val withheldPerYear: Double = 0.0, val monthsWithheld: Int = 0, val factorBefore: Double = 0.0,
+    val factorAfterRecompute: Double = 0.0, val monthlyAfterRecompute: Double = 0.0)
+@Serializable data class RetSsInvest(val `return`: Double = 0.0, val catchUpAge62To70: Double? = null, val catchUpEarlyToRecommended: Double? = null, val note: String = "")
+@Serializable data class RetSsRecommendation(val age: Double = 0.0, val confidence: String = "", val summary: String = "", val reasons: List<String> = emptyList(),
+    val changeMyMind: List<String> = emptyList(), val alternatives: List<RetSsAlternative> = emptyList())
+@Serializable data class RetSsAlternative(val age: Double = 0.0, val label: String = "", val monthly: Double = 0.0, val success: Double? = null, val successDelta: Double? = null,
+    val expectedDelta: Double = 0.0, val recommended: Boolean = false)
+@Serializable data class RetSsNowVsWait(val nowAge: Double = 0.0, val waitAge: Double = 0.0, val monthlyNow: Double = 0.0, val monthlyWait: Double = 0.0, val increasePct: Double = 0.0,
+    val costOfWaiting: Double = 0.0, val breakeven: Double? = null, val expectedDelta: Double = 0.0, val successNow: Double? = null, val successWait: Double? = null,
+    val verdict: String = "", val answer: String = "")
+@Serializable data class RetSsCouple(val higherEarner: Int = 0, val survivor: List<RetSsSurvivor> = emptyList(), val spousal: RetSsSpousal? = null,
+    val combos: List<RetSsCombo> = emptyList(), val notes: List<String> = emptyList())
+@Serializable data class RetSsSurvivor(val higherClaimAge: Double = 0.0, val label: String = "", val widowMonthly: Double = 0.0, val higherMonthly: Double = 0.0, val recommended: Boolean = false)
+@Serializable data class RetSsSpousal(val person: Int = 0, val excessAtFra: Double = 0.0, val monthlyAtPlan: Double = 0.0, val startAge: Double = 0.0, val note: String = "")
+@Serializable data class RetSsCombo(val primaryAge: Double = 0.0, val spouseAge: Double = 0.0, val expected: Double = 0.0)
+/** [medianEndWealth] is a [Total]. */
+@Serializable data class RetSsPlanOption(val primaryAge: Double = 0.0, val spouseAge: Double = 0.0, val label: String = "", val success: Double = 0.0, val successDelta: Double = 0.0,
+    val medianEndWealth: Double = 0.0, val lifetimeTax: Double = 0.0, val lifetimeIrmaa: Double = 0.0, val irmaaYears: Int = 0, val lifetimeBenefits: Double = 0.0,
+    val bridgeWithdrawals: Double = 0.0, val bridgePct: Double = 0.0, val bridgeYears: Int = 0, val bridgeConversions: Double = 0.0, val bridgeRoom: Double = 0.0,
+    val survives2000: Boolean = false, val ruinAge2000: Int? = null, val expectedBenefits: Double = 0.0, val legacyDelta: Double = 0.0, val recommended: Boolean = false,
+    val planned: Boolean = false)
 
 @Serializable
 data class RetRoth(
@@ -293,7 +349,7 @@ data class RetProfileInfo(
 @Serializable
 data class RetPortfolio(
     val id: String = "", val name: String = "", val holdings: JsonElement? = null, val guessedTaxType: String? = null,
-    val linked: RetLink? = null,
+    val linked: RetLink? = null, val defaultOwner: Int? = null,
 ) {
     /** The number of holdings (the kiosk may send a count or the list). */
     val holdingCount: Int get() = when (val h = holdings) {

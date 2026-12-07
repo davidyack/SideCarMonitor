@@ -892,6 +892,29 @@ class SideCarClient(private val pairing: Pairing) {
         } catch (e: java.io.IOException) { "Kiosk out of reach, try again" }
     }
 
+    /**
+     * Reads a my Social Security statement (pictures already uploaded with [uploadAttachment]) on the kiosk:
+     * POST /api/retirement/ss-import, live only, nothing saved. (the result object for the review, null) or (null, what to show).
+     */
+    suspend fun retirementSsImport(attachments: List<String>, person: Int): Pair<JsonObject?, String?> = withContext(Dispatchers.IO) {
+        try {
+            val body = buildJsonObject {
+                put("attachments", kotlinx.serialization.json.JsonArray(attachments.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+                put("person", person)
+            }.toString().toRequestBody("application/json".toMediaType())
+            val slow = liveClient.newBuilder().readTimeout(5, java.util.concurrent.TimeUnit.MINUTES).callTimeout(6, java.util.concurrent.TimeUnit.MINUTES).build()
+            slow.newCall(Request.Builder().url("$base/api/retirement/ss-import").post(body).build()).execute().use { r ->
+                val text = r.body.string()
+                val o = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+                when {
+                    r.code in 200..299 && o?.get("result") is JsonObject -> o["result"]!!.jsonObject to null
+                    r.code == 404 -> null to NOT_ON_KIOSK
+                    else -> null to (o?.get("error")?.jsonPrimitive?.content ?: "The kiosk returned HTTP ${r.code}")
+                }
+            }
+        } catch (e: java.io.IOException) { null to "Kiosk out of reach: reading a statement needs the kiosk" }
+    }
+
     // ---- Idea radar ----
     suspend fun ideas(filter: String): IdeasInfo = withContext(Dispatchers.IO) {
         call(Request.Builder().url("$base/api/ideas?filter=$filter").build()).use { json.decodeFromString(it.body.string()) }

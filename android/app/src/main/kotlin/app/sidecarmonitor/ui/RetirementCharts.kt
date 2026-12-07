@@ -408,6 +408,42 @@ internal fun SsCurves(curves: List<RetSsCurve>, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * The claiming decision's cumulative curves (one per claiming age, in the chosen way of counting) with dashed crossover
+ * markers at the break-even ages ([markers]: age to label).
+ */
+@Composable
+internal fun SsDecisionCurves(ages: List<Int>, series: List<Pair<String, List<Double>>>, markers: List<Pair<Double, String>>, modifier: Modifier = Modifier) {
+    val tm = rememberTextMeasurer()
+    val colors = listOf(RetColors.Tax, RetColors.Rmd, RetColors.Roth, RetColors.Work, RetColors.Pension)
+    val n = (series.minOfOrNull { it.second.size } ?: 0).coerceAtMost(ages.size)
+    Column(modifier) {
+        Canvas(Modifier.fillMaxWidth().height(220.dp).semantics { contentDescription = "Cumulative Social Security benefits by claiming age with break-even ages" }) {
+            if (n < 2) return@Canvas
+            val left = AxisLeft.toPx(); val top = AxisTop.toPx(); val bottom = size.height - AxisBottom.toPx()
+            val maxV = retNiceCeil(series.maxOf { c -> c.second.take(n).maxOrNull() ?: 0.0 })
+            yAxis(tm, maxV, top, bottom, left, masked = false)
+            val step = (size.width - left) / n
+            fun px(i: Float) = left + step * (i + 0.5f)
+            fun py(v: Double) = (bottom - (bottom - top) * (v / maxV)).toFloat()
+            series.forEachIndexed { ci, c ->
+                val p = Path()
+                for (i in 0 until n) if (i == 0) p.moveTo(px(0f), py(c.second[0])) else p.lineTo(px(i.toFloat()), py(c.second[i]))
+                drawPath(p, colors[ci % colors.size], style = Stroke(2.5.dp.toPx(), join = StrokeJoin.Round))
+            }
+            markers.forEachIndexed { mi, m ->
+                // Values are at the end of each age year: an exact age sits one step before its own index.
+                val x = px((m.first - ages[0] - 1).toFloat())
+                if (x < left || x > size.width) return@forEachIndexed
+                drawLine(Color.White.copy(alpha = 0.7f), Offset(x, top), Offset(x, bottom), 1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)))
+                drawText(tm, m.second, Offset(x + 4.dp.toPx(), top + (mi % 3) * 14.dp.toPx()), TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold))
+            }
+            xAges(tm, ages.take(n), left, step, bottom)
+        }
+        RetLegend(series.mapIndexed { i, c -> c.first to colors[i % colors.size] })
+    }
+}
+
 internal class RetBreakEven(val later: String, val earlier: String, val age: Int, val value: Double)
 
 /** Where each later claim's cumulative benefits catch up with an earlier one. */

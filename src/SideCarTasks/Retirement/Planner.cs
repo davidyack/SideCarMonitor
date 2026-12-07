@@ -301,7 +301,7 @@ public static class Planner
                 Age = x.BirthDate is { } bd ? today.Year - bd.Year - (today < bd.AddYears(today.Year - bd.Year) ? 1 : 0) : 0,
                 BirthYear = h.BirthYear[i], RetireAge = x.RetireAge, ClaimAge = x.SsClaimAge, LifeExpectancy = x.LifeExpectancy,
                 RmdAge = h.RmdAge[i], FraAge = Math.Round(SocialSecurity.FraMonths(h.BirthYear[i]) / 12.0, 2), Pia = Math.Round(h.Pia[i]),
-                PiaEstimated = x.SsPia <= 0 && !x.NoSocialSecurity,
+                PiaEstimated = SsInputs.Resolve(x, today).Source == PiaSources.Estimate,
             });
         }
         return info;
@@ -426,7 +426,7 @@ public static class Planner
             a.Curves.Add(new SsCurve { Label = claim >= 70 ? "70" : claim <= 62 ? "62" : $"FRA {claim:0.#}", ClaimAge = claim, Monthly = Math.Round(monthly), Ages = agesC, Cumulative = cumul });
         }
         if (h.Married) a.Notes.Add("The higher earner's claiming age also sets the survivor benefit: delaying it protects whoever lives longer.");
-        if (h.Pia[0] > 0 && p.Primary.SsPia <= 0) a.Notes.Add("Your benefit is estimated from current earnings; enter the figure at full retirement age from your my Social Security statement for a precise answer.");
+        if (SsInputs.Resolve(p.Primary, today).Source == PiaSources.Estimate) a.Notes.Add("Your benefit is estimated from current earnings; enter the figure at full retirement age from your my Social Security statement for a precise answer.");
         a.Notes.Add("Ranked by what's left after taxes at the end of the plan (today's dollars), so it accounts for taxes, portfolio drawdown and survivor benefits, at your life expectancy.");
         return a;
     }

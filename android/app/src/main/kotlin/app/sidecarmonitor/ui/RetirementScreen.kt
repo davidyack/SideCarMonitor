@@ -103,6 +103,7 @@ fun RetirementPanel(vm: AppViewModel, revealed: Boolean, onInteract: () -> Unit,
     var loadError by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var screen by rememberSaveable { mutableStateOf("") } // "", "editor", "wizard"
+    var editorSection by rememberSaveable { mutableStateOf("household") }
     var section by rememberSaveable { mutableStateOf("overview") }
     var message by remember { mutableStateOf<String?>(null) }
     var profile by remember { mutableStateOf<RetProfileInfo?>(null) }
@@ -132,7 +133,7 @@ fun RetirementPanel(vm: AppViewModel, revealed: Boolean, onInteract: () -> Unit,
         }
     }
 
-    fun openEditor(wizard: Boolean) { message = null; profile = null; screen = if (wizard) "wizard" else "editor"; loadProfile() }
+    fun openEditor(wizard: Boolean, at: String = "household") { message = null; profile = null; editorSection = at; screen = if (wizard) "wizard" else "editor"; loadProfile() }
 
     /** Saves through the outbox: sent now, or kept on the phone and sent when the kiosk is back. */
     fun save(p: JsonObject, done: String, leave: Boolean = true) {
@@ -175,6 +176,15 @@ fun RetirementPanel(vm: AppViewModel, revealed: Boolean, onInteract: () -> Unit,
         }
     }
 
+    /** One profile change saved straight away (health, the discount rate), through the outbox. */
+    val quickSave: (String, (ProfileDoc) -> Unit) -> Unit = { done, change ->
+        loadProfile { pi ->
+            val doc = ProfileDoc(pi.profile)
+            change(doc)
+            save(doc.root, done, leave = false)
+        }
+    }
+
     if (screen.isNotEmpty()) BackHandler { screen = "" }
     else if (!twoPane && section != "overview") BackHandler { section = "overview" }
 
@@ -189,7 +199,7 @@ fun RetirementPanel(vm: AppViewModel, revealed: Boolean, onInteract: () -> Unit,
                     Text(message ?: "Loading the profile…", Modifier.padding(top = 16.dp), color = if (message != null) SideCarColors.Amber else SideCarColors.Muted)
                 }
                 screen.isNotEmpty() && pi != null -> Readable(900.dp) {
-                    RetirementEditor(pi, wizard = screen == "wizard", busy = busy, message = message, onBack = { screen = "" }) { p ->
+                    RetirementEditor(pi, wizard = screen == "wizard", busy = busy, message = message, onBack = { screen = "" }, kiosk = vm.kiosk, initialSection = editorSection) { p ->
                         save(p, if (screen == "wizard") "Saved. The kiosk is computing your plan…" else "Saved. Recomputing…")
                     }
                 }
@@ -223,7 +233,9 @@ fun RetirementPanel(vm: AppViewModel, revealed: Boolean, onInteract: () -> Unit,
                                     onSection = { section = it },
                                     onWriteReport = { start("report", "Writing a fresh report: it takes a few minutes") },
                                     onRecompute = { start("recompute", "Recomputing…") },
-                                    onBeneficiaries = markBeneficiaries)
+                                    onBeneficiaries = markBeneficiaries,
+                                    quickSave = quickSave,
+                                    onEditSs = { openEditor(false, "ss") })
                             }
                             if (twoPane) Row(Modifier.fillMaxSize()) {
                                 ScrollPane(Modifier.weight(1f)) { body("overview") }
@@ -246,7 +258,7 @@ private val Sections = listOf(
 )
 
 /** Whether wealth totals show right now (the Stocks eye). */
-private val LocalRetReveal = compositionLocalOf { false }
+internal val LocalRetReveal = compositionLocalOf { false }
 
 /** A wealth total: "$•••••" unless revealed. */
 @Composable
@@ -267,12 +279,13 @@ private fun ScrollPane(modifier: Modifier, content: @Composable () -> Unit) {
 private fun SectionBody(
     s: String, vm: AppViewModel, plan: RetPlan, info: RetirementInfo, busy: Boolean,
     onSection: (String) -> Unit, onWriteReport: () -> Unit, onRecompute: () -> Unit, onBeneficiaries: () -> Unit,
+    quickSave: (String, (ProfileDoc) -> Unit) -> Unit = { _, _ -> }, onEditSs: () -> Unit = {},
 ) {
     when (s) {
         "overview" -> Overview(plan, info, onSection)
         "cashflow" -> CashFlowSection(plan)
         "wealth" -> WealthSection(plan)
-        "ss" -> SocialSecuritySection(plan)
+        "ss" -> SsDecisionSection(plan, quickSave, onEditSs) { SocialSecuritySection(plan) }
         "tax" -> TaxSection(plan)
         "invest" -> InvestingSection(plan)
         "protect" -> ProtectSection(plan, onBeneficiaries)
