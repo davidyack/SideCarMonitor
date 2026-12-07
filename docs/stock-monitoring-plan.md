@@ -88,3 +88,23 @@ User: "Once a week pitch a stock with details via Workstream that would improve 
   starter", "Add to watchlist / monitor", "Pass" (records only; never trades). Track outcomes of past pitches (price since pitch)
   and show a pitch scorecard on Insights; learn from passes.
 - No total account or portfolio $ in cards; per-holding amounts OK.
+
+## Weekly options ideas (queued; build with the weekly pitch)
+User: "Tag accounts as option enabled and each week prepare pitches on 3 options deals."
+- Per-account flags (Stocks account settings, all 3 apps; stored with the portfolio): `optionsEnabled` and an approval level
+  (1 covered calls / cash-secured puts, 2 + long calls/puts, 3 + spreads, 4 naked - default 1 if unset). IRAs/Roths: no naked,
+  no margin; respect the level. Only option-enabled accounts get ideas.
+- Each week: 3 options ideas across those accounts (background read-only turn + quant from Tradier option chains, which are market
+  data under TradierPolicy), e.g. covered calls on held shares (≥ 100 shares), cash-secured puts on names the user would like to own
+  (from the stock pitch / watchlist / monitored names) funded by the account's cash, collars to protect a big gain, defined-risk
+  spreads where the level allows.
+- Each idea: strategy, underlying, expiry, strikes, contracts, net premium/debit (mid, with bid/ask spread and liquidity: OI,
+  volume), max profit / max loss, breakeven(s), probability of profit and of assignment (from delta/IV), annualized return on
+  capital / yield, IV vs its own history (IV rank), Greeks summary, earnings/ex-dividend dates inside the window (early assignment
+  risk on calls before ex-div), capital/collateral required and % of account, how it fits the holding/account (e.g. "caps LMT
+  upside at $X for 3.1% in 45 days"), exit/management plan (take profit at 50%, roll rules, what to do at expiry), and an
+  opinionated recommendation with confidence. Liquidity filter: skip wide spreads / thin OI.
+- Delivered as Workstream decision cards (attribution "SideCar > options ideas"): "Place as proposed (recommended)", "Adjust
+  strikes", "Pass" - records only, never trades; the user places orders themselves. Track outcomes (expired/assigned/P&L at
+  expiry from later quotes) on an options scorecard.
+- No total account / portfolio $ in cards; per-position amounts and collateral OK.
