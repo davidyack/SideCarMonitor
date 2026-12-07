@@ -20,18 +20,18 @@ public static class Advisor
         var rows = baseRun.Rows!;
         var fed = Tables.Federal(today.Year);
         var thisRow = rows.FirstOrDefault(r => r.Year == today.Year) ?? rows[0];
-        var marginal = thisRow.Bracket + (h.Co[0]?.Rate ?? 0);
+        // True marginal rate (federal + state on the next $1,000 of ordinary income, incl. Social Security taxation,
+        // phase-outs and QBI), not just the bracket.
+        var marginal = thisRow.Fed is { } tf ? Math.Clamp(Tax.MarginalRateOn(thisRow.TaxIn, tf, h.Co[0]), 0, 0.6) : thisRow.Bracket + (h.Co[0]?.Rate ?? 0);
 
         res.Bucket = BucketPlanFor(p, accounts, today, h, rows, paths, seed);
         res.Allocation = AllocationFor(p, accounts, h);
         res.Location = LocationFor(accounts, h, marginal);
         res.TaxLoss = TaxLossFor(accounts, thisRow, h);
-        res.GainHarvest = rows.Where(r => r.Year >= today.Year && r.Year < today.Year + 15 && r.Alive.Any(a => a)).Select(r =>
+        res.GainHarvest = rows.Where(r => r.Year >= today.Year && r.Year < today.Year + 15 && r.Alive.Any(a => a) && r.Fed is not null).Select(r =>
         {
-            var f = h.Fed[r.Year - h.StartYear];
-            var joint = r.Alive.Length > 1 && r.Alive.All(a => a) && h.Married;
-            var room = f.Ltcg(joint)[0] - r.TaxableIncome;
-            return new GainRoom { Year = r.Year, Room = Money.Round(Math.Max(0, room) / r.Index, -2) };
+            var room = GainHarvestRoom(r.TaxIn, r.Fed!, h.Co[r.Year - h.StartYear]);
+            return new GainRoom { Year = r.Year, Room = Money.Round(room / r.Index, -2) };
         }).Where(g => g.Room >= 1000).ToList();
         res.Giving = GivingFor(p, h, rows, fed, thisRow, marginal);
         res.BusinessPlans = BusinessPlansFor(p, today, fed, marginal);
@@ -41,6 +41,22 @@ public static class Advisor
         res.Estate = EstateFor(p, raw, h, baseRun, fed, accounts, today);
         res.Recommendations = RecommendationsFor(res, p, raw, h, rows, today, fed, marginal);
         res.Actions = ActionsFor(res, p, raw, today, h);
+    }
+
+    /// <summary>
+    /// Long-term gains that can be added to a year's return with no added federal tax, solved on the full calculation:
+    /// gains raise AGI, which can make more Social Security taxable, shrink the senior deduction, trigger NIIT or push
+    /// part of the gain past the 0% breakpoint — all of which cost tax even when "taxable income" looks below it.
+    /// </summary>
+    public static double GainHarvestRoom(in TaxInput x, FederalYear f, ColoradoYear? co)
+    {
+        var baseFed = Tax.Compute(x, f, null).Federal;
+        var xl = x;
+        return Tax.MaxWithin(g =>
+        {
+            var y = xl; y.Qualified += g; y.InvestmentIncome += g;
+            return Tax.Compute(y, f, null).Federal - baseFed - 1;   // $1 of slack for rounding
+        }, 2_000_000, 10);
     }
 
     // ---- Cash bucket / CD ladder ----
@@ -178,35 +194,50 @@ public static class Advisor
     private static GivingOut GivingFor(RetirementProfile p, Household h, List<YearRow> rows, FederalYear fed, YearRow thisRow, double marginal)
     {
         var g = new GivingOut { Annual = p.Giving.Annual };
-        var joint = h.Married;
-        var count65 = (h.StartYear - h.BirthYear[0] >= 65 ? 1 : 0) + (h.Married && h.StartYear - h.BirthYear[1] >= 65 ? 1 : 0);
-        g.StandardDeduction = Math.Round((joint ? fed.StdMfj : fed.StdSingle) + count65 * (joint ? fed.Add65Married : fed.Add65Unmarried));
+        var joint = thisRow.TaxIn.Joint;
+        var count65 = (thisRow.TaxIn.P1.Age >= 65 ? 1 : 0) + (thisRow.TaxIn.HasP2 && thisRow.TaxIn.P2.Age >= 65 ? 1 : 0);
+        var f = thisRow.Fed ?? fed;
+        // Standard deduction incl. the 65+ additions and the senior deduction (both itemizers and non-itemizers get it,
+        // so it doesn't change the itemize decision, but it's what the household actually deducts).
+        g.StandardDeduction = Math.Round(Tax.StandardDeduction(f, joint, count65, thisRow.Magi));
         g.Itemized = Math.Round(p.Giving.Annual + p.Giving.OtherItemized);
-        var qcdRow = rows.FirstOrDefault(r => r.Qcd > 0);
+        var qcdRow = rows.FirstOrDefault(r => r.QcdFull > 0);
         if (qcdRow is not null)
         {
             g.QcdFromYear = qcdRow.Year;
-            var qcdRate = qcdRow.Bracket + (h.Co[Math.Min(h.Co.Length - 1, qcdRow.Year - h.StartYear)]?.Rate ?? 0);
-            g.QcdTaxSaved = Math.Round(qcdRow.Qcd / qcdRow.Index * qcdRate);
+            // A QCD keeps the gift out of income entirely; compare with giving cash from the same IRA money.
+            if (qcdRow.Fed is { } qf)
+            {
+                var co = h.Co[Math.Min(h.Co.Length - 1, qcdRow.Year - h.StartYear)];
+                var with = Tax.Compute(qcdRow.TaxIn, qf, co).Total;
+                var y = qcdRow.TaxIn; y.Ordinary += qcdRow.QcdFull; y.P1.PensionIncome += qcdRow.QcdFull; y.Charitable += qcdRow.QcdFull;
+                g.QcdTaxSaved = Math.Round(Math.Max(0, Tax.Compute(y, qf, co).Total - with) / qcdRow.Index);
+            }
         }
-        if (p.Giving.Annual > 0 && g.Itemized < g.StandardDeduction)
+        if (p.Giving.Annual > 0 && thisRow.Fed is { } tf)
         {
-            // Bunch N years of giving into one year (e.g. through a donor-advised fund) and take the standard deduction in between.
-            var best = 0.0; var bestN = 0;
+            // Bunch N years of giving into one year through a donor-advised fund, nothing in between, on the full 2026+
+            // rules (0.5%-of-AGI floor, the non-itemizer deduction you'd give up in off years — DAF gifts don't qualify —,
+            // the 35% cap in the 37% bracket), against giving the same amount directly every year.
+            var co = h.Co[0];
+            var x = thisRow.TaxIn;
+            var gift = p.Giving.Annual * thisRow.Index;
+            double TaxWith(double charity, bool daf) { var y = x; y.Charitable = charity; y.CharityViaDaf = daf; return Tax.Compute(y, tf, co).Total; }
+            var annualTax = TaxWith(gift, false);
+            double best = 0; var bestN = 0;
             for (var n = 2; n <= 5; n++)
             {
-                var bunched = p.Giving.Annual * n + p.Giving.OtherItemized;
-                var extra = Math.Max(0, bunched - g.StandardDeduction);
-                var saved = extra * Math.Max(0.12, marginal) / n;
+                var bunched = (TaxWith(gift * n, true) + (n - 1) * TaxWith(0, false)) / n;
+                var saved = annualTax - bunched;
                 if (saved > best) { best = saved; bestN = n; }
             }
-            g.BunchingTaxSaved = Math.Round(best);
-            g.BunchYears = bestN;
+            g.BunchingTaxSaved = Math.Round(best / thisRow.Index);
+            g.BunchYears = best >= 100 ? bestN : 0;
         }
         g.Note = p.Giving.Annual <= 0 ? "No charitable giving entered." :
             qcdRow is not null ? $"From {qcdRow.Year} give from your IRA as Qualified Charitable Distributions (up to {M(fed.QcdLimit)} a year, indexed): they count toward RMDs and never show up in income, which also helps with IRMAA and Social Security taxation."
-            : g.BunchYears > 0 ? $"Your itemized deductions are below the standard deduction; bunching {g.BunchYears} years of giving into one (a donor-advised fund makes this easy) would save about {M(g.BunchingTaxSaved)} a year."
-            : "Giving already itemizes; keep receipts.";
+            : g.BunchYears > 0 ? $"Bunching {g.BunchYears} years of giving into one year through a donor-advised fund (itemizing that year, standard deduction in between) saves about {M(g.BunchingTaxSaved)} a year on the 2026 rules (gifts count only above 0.5% of AGI; non-itemizers deduct up to {M(joint ? 2000 : 1000)} of direct cash gifts, which DAF gifts don't get)."
+            : "Bunching doesn't beat giving every year here: with the standard deduction, the senior deduction and the non-itemizer charity deduction, give directly each year and keep receipts.";
         return g;
     }
 
@@ -276,7 +307,7 @@ public static class Advisor
             Eligible = eligible, Limit = Math.Round(limit), Contributing = Math.Round(contributing),
             Note = !eligible ? "Not HSA-eligible (needs a high-deductible health plan and no Medicare). If you'll have an HDHP before Medicare, max it out: it's the only account that's tax-free in, while growing, and out for medical costs."
                 : contributing < limit ? $"You can put {M(limit - contributing)} more into the HSA this year (until the filing deadline). Invest it, pay medical bills out of pocket if you can, and keep receipts to reimburse yourself tax-free later."
-                : "You're maxing the HSA. Invest it for growth and keep receipts; stop contributing 6 months before Medicare starts (Part A is backdated up to 6 months).",
+                : "You're maxing the HSA. Invest it for growth and keep receipts. Contributions end when Medicare starts: at 65, stop with the month before you turn 65; if you work past 65 on an employer HDHP and delay Medicare, stop 6 months before you enroll (Part A is backdated up to 6 months, never before 65). Claiming Social Security from 65 starts Part A automatically.",
         };
     }
 
@@ -295,7 +326,8 @@ public static class Advisor
             {
                 Person = string.IsNullOrWhiteSpace(x.Name) ? "You" : x.Name, Turns65 = turns.ToString("yyyy-MM-dd"),
                 IepStart = iepStart.ToString("yyyy-MM-dd"), IepEnd = iepEnd.ToString("yyyy-MM-dd"),
-                HsaStop = x.HsaEligible ? (working ? "6 months before you enroll in Part A" : month.AddMonths(-6).ToString("yyyy-MM-dd")) : "",
+                // Medicare at 65: the last eligible month is the one before you turn 65. Delayed past 65: 6 months before Part A.
+                HsaStop = x.HsaEligible ? (working ? "6 months before you enroll in Part A (or start Social Security)" : month.AddDays(-1).ToString("yyyy-MM-dd")) : "",
                 Note = working ? "Still working with employer coverage (20+ employees): you can delay Part B without penalty and enroll within 8 months of coverage ending; consider Part A at 65 unless you contribute to an HSA."
                     : "Enroll during the 7-month Initial Enrollment Period (3 months before the month you turn 65 to 3 months after) to avoid the lifelong Part B penalty (10% for each 12 months late). Signing up in the first 3 months means coverage starts the month you turn 65.",
             });
@@ -390,14 +422,14 @@ public static class Advisor
             list.Add(new Recommendation
             {
                 Id = "roth-this-year", Priority = 1, Category = "tax", Title = $"Convert about {M(res.Roth.ThisYearAmount)} to Roth by Dec 31",
-                Detail = $"{RothName(res.Roth.Recommended)} this year costs about {M(res.Roth.ThisYearTax)} in tax now; over the plan the strategy leaves heirs about {M(res.Roth.Strategies.FirstOrDefault(s => s.Id == res.Roth.Recommended)?.LegacyDelta ?? 0)} more after tax than not converting. Pay the tax from taxable money, not the IRA. Conversions can't be undone, so confirm the amount with your CPA after year-end income is known.",
+                Detail = $"{RothName(res.Roth.Recommended)} this year costs about {M(res.Roth.ThisYearTax)} in federal and state tax now ({res.Roth.ThisYearRate:P0} of the amount, counting Social Security taxation and phase-outs); over the plan the strategy leaves heirs about {M(res.Roth.Strategies.FirstOrDefault(s => s.Id == res.Roth.Recommended)?.LegacyDelta ?? 0)} more after tax than not converting. Pay the tax from taxable money, not the IRA. Conversions can't be undone, so confirm the amount with your CPA after year-end income is known.",
                 Impact = res.Roth.ThisYearAmount, ImpactLabel = "convert", Consult = "CPA", Deadline = yearEnd,
             });
         else if (res.Roth.Recommended != "none" && res.Roth.Plan.Count > 0)
             list.Add(new Recommendation
             {
                 Id = "roth-window", Priority = 2, Category = "tax", Title = $"Plan Roth conversions {res.Roth.Window}",
-                Detail = $"{RothName(res.Roth.Recommended)} in the low-income years between retirement and RMDs (starting {res.Roth.Plan[0].Year}, about {M(res.Roth.Plan[0].Amount)} that year).",
+                Detail = $"{RothName(res.Roth.Recommended)} (starting {res.Roth.Plan[0].Year}, about {M(res.Roth.Plan[0].Amount)} that year for about {M(res.Roth.Plan[0].Tax)} of tax, {res.Roth.Plan[0].Rate:P0}).",
                 Impact = res.Roth.Strategies.FirstOrDefault(s => s.Id == res.Roth.Recommended)?.LegacyDelta ?? 0, ImpactLabel = "more for heirs after tax", Consult = "CPA",
             });
         var ss = res.SocialSecurity;
@@ -497,7 +529,8 @@ public static class Advisor
     public static string RothName(string id) => id switch
     {
         "bracket12" => "Filling the 12% bracket", "bracket22" => "Filling the 22% bracket", "bracket24" => "Filling the 24% bracket",
-        "irmaa0" => "Converting up to the 22% bracket while staying under IRMAA", "irmaa1" => "Converting up to the 24% bracket, up to IRMAA tier 1", _ => "Not converting",
+        "irmaa0" => "Converting up to the 22% bracket while staying under IRMAA", "irmaa1" => "Converting up to the 24% bracket, up to IRMAA tier 1",
+        "bracket22rmd" => "Filling the 22% bracket until RMDs start", "bracket24rmd" => "Filling the 24% bracket until RMDs start", _ => "Not converting",
     };
 
     private static List<ActionItem> ActionsFor(PlanResult res, RetirementProfile p, RetirementProfile raw, DateOnly today, Household h)
@@ -529,7 +562,7 @@ public static class Advisor
         {
             var s = DateOnly.Parse(m.IepStart, CultureInfo.InvariantCulture);
             Add(s, $"{m.Person}: Medicare enrollment window opens", m.Note, "healthcare");
-            if (DateOnly.TryParse(m.HsaStop, CultureInfo.InvariantCulture, out var hs)) Add(hs, $"{m.Person}: stop HSA contributions", "Part A is backdated up to 6 months when you enroll after 65.", "healthcare");
+            if (DateOnly.TryParse(m.HsaStop, CultureInfo.InvariantCulture, out var hs)) Add(hs.AddMonths(-1), $"{m.Person}: last HSA contributions", $"Medicare starts the month you turn 65, so HSA contributions stop after {hs:MMMM yyyy}; the year's limit is prorated by eligible months.", "healthcare");
         }
         foreach (var (person, i) in new[] { (p.Primary, 0), (p.Married ? p.Spouse : null, 1) })
         {

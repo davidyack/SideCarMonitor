@@ -28,43 +28,80 @@ card state `%LOCALAPPDATA%\SideCarMonitor\retirement-cards.json`.
 
 **Projection** (`Projection.Run`): one call simulates one life, year by year from this calendar year until the last
 person reaches their life expectancy (default 95; the longevity test uses 100). Cash flows happen at the start of each
-year, then the accounts grow.
+year, then the accounts grow. **The first year is only the rest of this calendar year** (`Household.FirstYearFraction`,
+e.g. 26/365 on Dec 6): wages, contributions, Social Security, spending, healthcare, debt payments, the RMD share and
+growth are prorated (one-off goals and sales are not), but the tax year is whole: tax is figured on the full year's
+income (portfolio draws annualized) and the year-0 tax cash flow is the prorated regular tax plus the full tax of the
+one-off items (a conversion, a sale). `thisYear` reports what has to happen by Dec 31 on the full year's income.
 
 - Work: wages and business (self-employment) profit, in today's dollars with an optional real raise, until each
   person's retirement age (partial first year from the birth month). 401(k) deferrals (pre-tax / Roth split), employer
-  match, IRA, HSA (until 65), business-plan and taxable savings come out of pay. Payroll tax on wages; self-employment
-  tax on business profit (half deductible). Leftover pay is assumed spent unless `strategy.saveSurplus`.
+  match, IRA, HSA, business-plan and taxable savings come out of pay. HSA contributions stop when Medicare starts: at 65,
+  or, when working past 65 on an employer plan (`employerCoverage`), 6 months before Part A starts (it's backdated up
+  to 6 months, never before 65; claiming Social Security from 65 starts Part A), prorated by month. Payroll tax on each
+  person's wages; self-employment tax on business profit (half deductible); the 0.9% additional Medicare tax on the
+  couple's combined wages over $250k ($200k single) plus SE earnings over the threshold left after wages (Form 8959;
+  not indexed). Leftover pay is assumed spent unless `strategy.saveSurplus`.
 - Social Security: PIA at full retirement age from the SSA statement (or estimated from earnings with the bend-point
   formula), adjusted for claiming age (5/9% a month for 36 months early then 5/12%; 2/3% a month delayed credit to 70),
-  spousal excess (50% of the other's PIA less your own, 25/36% then 5/12% a month early, no delayed credits, only once
-  the worker has filed) and the survivor benefit after a death (the deceased's benefit, at least 82.5% of PIA when they
-  claimed early; reduced to 71.5% at 60). Benefits rise with inflation (COLA). Earnings-test withholding isn't modeled.
+  spousal excess (50% of the other's PIA less your own, 25/36% then 5/12% a month early, no delayed credits; it starts
+  at the later of your own filing and the worker's and is reduced for your age then; a spouse with no work record —
+  PIA 0 — gets it alone) and the survivor benefit after a death (POMS RS 00615.320: 100% of the deceased's PIA, plus
+  delayed credits if they claimed late or died after FRA unclaimed, reduced for the survivor's age to 71.5% at 60, and
+  only then capped by the widow(er)'s limit — the larger of the deceased's reduced benefit and 82.5% of PIA — when the
+  deceased claimed early). Benefits rise with inflation (COLA). **Earnings test** (20 CFR 404.415-.435): before the FRA
+  year $1 withheld per $2 of wages + net SE earnings over the lower limit ($24,480 in 2026), in the FRA year $1 per $3
+  over the higher limit ($65,160) counting only months before FRA; in the grace year (the first year of benefits) no
+  withholding for months not worked; withholding is charged to the whole family benefit on the worker's record (own
+  first, then the spouse's spousal benefit; POMS RS 02501.095); the months withheld raise the benefit from the year
+  after FRA (reduction factor refigured, 20 CFR 404.412), and survivor benefits use the refigured claim.
 - Pensions / annuities: nominal from their start age with their own COLA and survivor percentage.
 - Spending: essential + discretionary (discretionary falls `discretionaryDeclineAfter75` a year from 75: the "spending
   smile"), goals (one-off or repeating, essential or not), giving, debts (amortized), healthcare: pre-65 coverage per
-  person after leaving work; from 65, Medicare Part B and the Part D IRMAA surcharge from the tables on MAGI from two
-  years before, plus Medigap/Advantage + Part D + out-of-pocket from the profile; all growing at healthcare inflation
-  (5% default). The survivor spends `survivorSpendingPct` (80%) of the couple's spending.
+  person after leaving work (by month, before 65); from Medicare (65, or retirement when employer coverage continues
+  past 65), Part B and the Part D IRMAA surcharge from the tables, plus Medigap/Advantage + Part D + out-of-pocket from
+  the profile; all growing at healthcare inflation (5% default). **IRMAA** looks back two years at the return filed for
+  that year: the first two plan years use `priorMagi` (the last two returns' MAGI with their filing status; when missing,
+  year 0 has no surcharge, year 1 uses this year's projected MAGI, and a headline warning asks for them); later years use
+  the projection's own MAGI, always with the thresholds of the lookback return's filing status (so a survivor's
+  premiums use the joint table for the two years after the death; SSA-44 could change that). The survivor spends
+  `survivorSpendingPct` (80%) of the couple's spending.
 - RMDs from the Uniform Lifetime Table from the SECURE 2.0 start age (73 for 1951-1959, 75 for 1960+). QCDs from 70½
   cover giving from the IRA (up to the indexed limit), count toward the RMD and aren't income.
-- Roth conversions (`strategy.rothConversion`): `bracket` fills ordinary taxable income to the top of the target
-  bracket; `irmaa` does the same but, from 63 (IRMAA's two-year lookback), keeps MAGI under the chosen IRMAA tier;
-  `fixed` converts a set amount; `auto` (default) compares the strategies (none, 12%, 22%, 24%, 22% under IRMAA, 24% up
-  to tier 1) and plans with the one that leaves the most after tax for heirs without costing more than 2 points of
-  success (and at least $5,000 better than not converting). Window: from retirement (or now) to the year before RMDs.
-- Withdrawals (`strategy.withdrawal`): HSA first for healthcare; then cash above the bucket target (or the whole bucket
+- Roth conversions (`strategy.rothConversion`): `bracket` converts the largest amount whose **final** ordinary taxable
+  income stays at or under the top of the target bracket; `irmaa` also keeps MAGI under the chosen IRMAA tier less a
+  $2,000 margin (from 63, IRMAA's two-year lookback). The amount is solved on the full tax calculation (regula falsi on
+  `Tax.Compute`, never over the target), so the Social Security "tax torpedo", the senior-deduction phase-out, gains
+  pushed out of the 0% band and NIIT are all counted, and each year's conversion tax is the true difference (federal +
+  Colorado, with minus without; `roth.plan[].tax` and `.rate`). `fixed` converts a set amount; `auto` (default)
+  compares none, 12%, 22%, 24%, 22% under IRMAA, 24% up to tier 1, and 22% / 24% until RMDs, and plans with the one
+  that leaves the most after tax for heirs without costing more than 2 points of success (and at least $5,000 better
+  than not converting). Window: from the first year someone has stopped working, from both spouses' IRAs, through life
+  expectancy (`strategy.conversionEnd` = life), or until the year before the first RMDs (`rmd`).
+- Withdrawals (`strategy.withdrawal`): the HSA first for qualified costs only — out-of-pocket care, COBRA premiums
+  (`healthcare.cobraMonths` after leaving work), Medicare Part B / D / Advantage premiums and long-term care; not
+  individual-market premiums before 65 (`healthcare.pre65PremiumShare`, 70%) or Medigap (`healthcare.medigapShare`, 55%
+  of the extras); HSA money used for anything else comes last, taxed (+20% before 65). Then cash above the bucket target (or the whole bucket
   after a losing year for stocks); then `conventional` taxable → pre-tax → Roth, `proportional` across all three, or
   `bracket` pre-tax up to the top of the target bracket first. Taxable sales realize gains pro rata to basis.
-- Taxes: federal (Social Security taxable portion per Pub. 915, standard deduction with 65+ additions and the
-  2025-2028 senior deduction — $6,000 per person less 6% of MAGI over $75k / $150k — or itemized giving +
-  other itemized; ordinary brackets; qualified dividends and gains stacked on top at 0/15/20%; 3.8% NIIT), Colorado
-  (federal taxable income less, per person 55-64 / 65+, the $20k / $24k pension-annuity-IRA subtraction and the Social
+- Taxes: federal (Social Security taxable portion per Pub. 915; standard deduction with 65+ additions plus, from 2026,
+  up to $1,000 / $2,000 of direct cash gifts for non-itemizers (IRC 170(p); not DAF gifts), or itemized: other itemized +
+  gifts above 0.5% of AGI (170(b)(1)(I)), reduced by 2/37 in the 37% bracket so they're worth at most 35% (§68); the
+  2025-2028 senior deduction on top — $6,000 per person less 6% of MAGI over $75k / $150k; the §199A QBI deduction on
+  net business profit less half the SE tax and plan contributions: 20%, limited to 20% of taxable income less net
+  capital gain, with the 50%-of-W-2-wages limit phasing in and specified service businesses (`businessSstb`) phasing
+  out over $75k / $150k above the threshold ($201,750 / $403,500 in 2026, Rev. Proc. 2025-32 §4.26), and the $400
+  minimum for $1,000+ of active QBI (199A(i)); ordinary brackets; qualified dividends and gains stacked on top at
+  0/15/20%; 3.8% NIIT), Colorado (federal taxable income plus the whole QBI deduction when AGI is over $500k / $1M joint
+  (C.R.S. 39-22-104(3)(o), made permanent by HB25B-1001), less, per person 55-64 / 65+, the $20k / $24k pension-annuity-IRA subtraction and the Social
   Security subtraction — all taxable SS at 65+, and at 55-64 when AGI ≤ $75k / $95k; flat 4.4% in 2026; Amendment 87's
   graduated brackets from 2027), payroll and SE tax. Taxes and withdrawals depend on each other, so each year is
   solved by fixed-point iteration (4 passes).
 - Taxable account: dividends (qualified) and bond interest are taxed every year and reinvested (raising basis).
-- Death (end of the year at the person's death age): IRAs roll to the survivor, single brackets the next year (the
-  "widow's penalty"), Social Security steps up to the survivor benefit, pensions pay the survivor percentage.
+- Death (end of the year at the person's death age): IRAs roll to the survivor, half of the jointly held taxable
+  account's and property's unrealized gain gets a stepped-up basis (IRC 1014 / 2040(b); taxable accounts of a married
+  couple are assumed joint), single brackets the next year (the "widow's penalty"), Social Security steps up to the
+  survivor benefit, pensions pay the survivor percentage.
 - Guardrails (`strategy.guardrails`, Guyton-Klinger on discretionary spending): cut 10% when the withdrawal rate is
   20% above where it started (not in the last 15 years); raise 10% when 20% below *and* the portfolio is above its
   real starting value (so Social Security starting isn't a reason to spend more); skip the inflation raise after a
@@ -78,13 +115,26 @@ path index, xoshiro256**), so results are deterministic and independent of threa
 
 - Parametric: annual lognormal returns per asset class (US stocks, international stocks, bonds, cash) with the
   correlation matrix (Cholesky), fat tails by default (multivariate Student-t, 5 degrees of freedom, scaled to unit
-  variance), and AR(1) inflation (mean 2.5%, sd 1.2%, persistence 0.6). The base (deterministic) case uses each class's
-  median return and mean inflation.
-- Historical: block bootstrap of 1928-2025 years keeping the sequence (random start, consecutive years, wrapping):
-  stocks = S&P 500 (international too: no long international series), bonds = the average of the 10-year Treasury and
-  Baa corporate returns, cash = T-bills, inflation = CPI-U Dec/Dec.
+  variance, each shock capped at ±5 standard deviations), and AR(1) inflation (mean 2.5%, sd 1.2%, persistence 0.6).
+  The base (deterministic) case uses each class's median return and mean inflation.
+- Historical: a stationary block bootstrap (Politis-Romano) of 1928-2025: runs of actual consecutive years with a
+  random length averaging 7 years, a new block at a random year when one ends or when 2025 is reached (history never
+  wraps into 1928); each year keeps its stocks, bonds, bills and CPI together. Stocks = S&P 500 (international too: no
+  long international series), bonds = the average of the 10-year Treasury and Baa corporate returns, cash = T-bills,
+  inflation = CPI-U Dec/Dec.
+- **Rolling historical periods** (`rolling`, a separate stress view): the plan run once for every actual start year
+  whose retirement gets at least 30 years of real history (1928-1996), from the primary's retirement; later years use
+  the base case. Overlapping periods aren't independent, so it's shown as "N of M periods last", not a probability.
+- Each path re-indexes the projected years' tax tables (brackets, deductions, LTCG breakpoints, IRMAA tiers, limits)
+  by its own realized CPI from the latest published table, so high-inflation paths keep real thresholds; Social
+  Security taxation thresholds, NIIT, additional Medicare, the senior deduction and the non-itemizer charity amounts
+  stay nominal, and the top IRMAA tier is indexed only from 2028.
 - Success = no year in which spending couldn't be met. The headline uses the model chosen in the profile
-  (parametric default); the confidence band spans both models and the sampling interval.
+  (parametric default). `successLow`–`successHigh` is the range across the two return models widened by the sampling
+  error — a model-risk range, not a confidence interval; `samplingError` is the ±95% Monte Carlo noise alone.
+- Data quality: gaps the plan fills with assumptions are listed in `headline.warnings` (missing birth date → assumed
+  55, Social Security not entered → estimated or none, taxable accounts without cost basis → no gains assumed, no
+  accounts, missing prior-year MAGI near Medicare).
 - Fan chart: 10/25/50/75/90th percentiles of investable assets in today's dollars per year. Ruin-age distribution:
   the primary's age at the first shortfall.
 - Sustainable spending at 80% / 90% confidence: bisection on a multiplier of essential + discretionary spending
@@ -103,9 +153,13 @@ taxable; estimated tax saved), tax-loss harvesting candidates in taxable account
 warning when the same ticker is held in an IRA), 0% capital-gains harvesting room by year, QCDs, bunching / donor-
 advised fund, business retirement plans for self-employment income (Solo 401(k): deferral + catch-up + 20% of net SE
 earnings within the 415(c) limit; SEP; a cash-balance estimate — illustrative, needs an actuary), HSA, Medicare
-enrollment dates (IEP 3 months before the 65th-birthday month to 3 after; HSA stop 6 months before Part A), insurance
+enrollment dates (IEP 3 months before the 65th-birthday month to 3 after; HSA contributions end the month before 65,
+or 6 months before Part A when Medicare is delayed past 65), insurance
 (survivor scenarios, life-insurance gap estimate, LTC self-insure test at Colorado costs), estate snapshot (exemption
-check, inherited-IRA 10-year rule tax for heirs, Roth share, step-up, document checklist). Then prioritized
+check, inherited-IRA 10-year rule tax for heirs, Roth share, step-up, document checklist). The 0% gain room is solved
+on the full calculation (the gains that add no federal tax, after the Social Security torpedo and the senior-deduction
+phase-out); QCD savings and DAF bunching are compared on the full 2026 rules (standard + senior deduction, non-itemizer
+deduction, 0.5% floor, 35% cap); marginal rates are true marginal rates (tax on the next $1,000). Then prioritized
 recommendations (with a line-item dollar impact and who to consult) and a 12-month action calendar.
 
 ## Assumptions and data sources
@@ -133,9 +187,19 @@ whether joint filers get different brackets weren't published when the table was
 HSA 55+ catch-up are statutory and weren't re-checked against a 2026 document. ssa.gov pages refused automated
 fetches; SSA figures come from its Federal Register notices and POMS.
 
-Years after the latest table are projected: indexed amounts grow at the assumed inflation; NIIT, Social Security
-taxation thresholds, the top IRMAA tier and the senior deduction (2025-2028 only) are not indexed by law. Part B
-premiums after the table years grow at healthcare inflation.
+Years after the latest table are projected: indexed amounts grow at each path's realized inflation (the mean on the
+base case); NIIT, additional Medicare, Social Security taxation thresholds and the senior deduction (2025-2028 only)
+are not indexed by law, and the top IRMAA tier is frozen through 2027 and CPI-indexed from 2028 (42 U.S.C.
+1395r(i)(5)(C)). The gift exclusion is indexed down to $1,000. Part B premiums after the table years grow at healthcare
+inflation from the latest table.
+
+| More sources | | |
+|---|---|---|
+| §199A | thresholds, OBBBA phase-in, $400 minimum | [Rev. Proc. 2025-32](https://www.irs.gov/pub/irs-drop/rp-25-32.pdf) §4.26, §2.12; [Rev. Proc. 2026-35](https://www.irs.gov/pub/irs-drop/rp-26-35.pdf) §3.28 ($208,300 / $416,600, $415 / $1,030) |
+| Colorado QBI addback | AGI over $500k / $1M joint | [HB25B-1001](https://leg.colorado.gov/bills/hb25B-1001), [DR 0104 book line 3](https://tax.colorado.gov/sites/tax/files/documents/DR0104_book_2024.pdf) |
+| Charity (2026+) | 170(p), 170(b)(1)(I), §68 | [26 USC 170](https://www.law.cornell.edu/uscode/text/26/170), [26 USC 68](https://www.law.cornell.edu/uscode/text/26/68) |
+| IRMAA top tier | frozen through 2027 | [42 USC 1395r(i)](https://www.law.cornell.edu/uscode/text/42/1395r) |
+| Earnings test | limits, grace year, family withholding | [SSA notice](https://www.govinfo.gov/content/pkg/FR-2025-11-03/pdf/2025-19763.pdf), [20 CFR 404.435](https://www.law.cornell.edu/cfr/text/20/404.435), [POMS RS 02501.095](https://secure.ssa.gov/poms.nsf/lnx/0302501095) |
 
 ## Updating the tables each year
 
@@ -174,7 +238,8 @@ the outbox with an Idempotency-Key; what-ifs are live-only (never queued).
 
 ### Result fields (`PlanResult`, source of truth: `src/SideCarTasks/Retirement/PlanResult.cs`)
 
-`headline` {success, successLow, successHigh, parametricSuccess, historicalSuccess, paths, model, verdict,
+`headline` {success, successLow, successHigh (range across return models), samplingError, warnings, parametricSuccess,
+historicalSuccess, paths, model, verdict,
 canRetireAnswer, retireAge, earliestRetireAge, currentSpending, sustainableSpending80, sustainableSpending90,
 essentialCoveredPct, guaranteedIncome, essentialNeed, guaranteedYear, lifetimeTax, lifetimeIrmaa, effectiveTaxRate,
 **netWorth, investable, liabilities, medianEndWealth, p10EndWealth, medianLegacy, baseLegacy**};
@@ -188,8 +253,11 @@ endTotal**, shortfall, stockPct}] (today's dollars except magi / taxableIncome, 
 `socialSecurity` {currentPrimary, currentSpouse, bestPrimary, bestSpouse, bestGain, grid [{primaryAge, spouseAge,
 lifetimeBenefits, lifetimeTax, **legacy**, legacyDelta}], curves [{label, claimAge, monthly, ages, cumulative}], notes};
 `roth` {strategies [{id, name, totalConverted, lifetimeTax, lifetimeIrmaa, heirsTax, **legacy**, legacyDelta,
-success}], recommended, applied, plan [{year, age, amount, bracket, irmaaTier, tax, magi}], thisYearAmount,
-thisYearTax, window}; `withdrawal` [{id, name, success, lifetimeTax, **legacy**, legacyDelta}],
+success}], recommended, applied, plan [{year, age, amount, bracket, irmaaTier, tax, rate, magi}], thisYearAmount,
+thisYearTax, thisYearRate, window}; `thisYear` {year, daysLeft, fractionLeft, rothConversion, conversionTax,
+conversionRate, rmd, qcd, gainHarvestRoom, taxableIncome, magi, marginalRate, bracket, irmaaHeadroom, notes};
+`rolling` {periods, survived, successRate, firstStart, lastStart, historyYears, worst [{startYear, survives, ruinAge,
+**endWealth**}], note}; `withdrawal` [{id, name, success, lifetimeTax, **legacy**, legacyDelta}],
 `withdrawalRecommended`; `guardrails` {fixedSuccess, guardrailsSuccess, worstCutPct, medianSpendingFixed,
 medianSpendingGuardrails, rule}; `bucket` {years, target, cashNow, coveredYears, ladder [{year, need, guaranteed, gap,
 covered, source}], maturities [{name, date, value}], refillRule, successWith, successWithout};
@@ -217,15 +285,17 @@ Workstream cards never state those totals (the kiosk redacts any figure within 1
 `filing` married|single, `state` (CO), `primary` / `spouse` {name, birthDate (yyyy-MM-dd), lifeExpectancy,
 retireAge, wages, businessIncome, raisePct, deferral401k, rothShare, employerMatch, iraContribution, iraIsRoth,
 hsaContribution, businessPlanContribution, taxableSavings, ssPia (monthly at FRA, 0 = estimate), ssClaimAge,
-noSocialSecurity, hsaEligible, employerCoverage}, `essentialSpending`, `discretionarySpending`,
+noSocialSecurity, hsaEligible, employerCoverage, businessSstb, businessW2Wages}, `priorMagi` [{year, magi, filing}]
+(the last two returns, for IRMAA), `essentialSpending`, `discretionarySpending`,
 `survivorSpendingPct`, `discretionaryDeclineAfter75`, `goals` [{id, name, kind, amount, year, repeat, every,
-essential}], `healthcare` {pre65PerPerson, medicareExtrasPerPerson, inflation, ltcPolicyDaily}, `income` [{id, name,
+essential}], `healthcare` {pre65PerPerson, medicareExtrasPerPerson, inflation, ltcPolicyDaily, pre65PremiumShare, cobraMonths,
+medigapShare}, `income` [{id, name,
 kind, owner, annual, startAge, endAge, cola, survivorPct, taxable, guaranteed}], `accounts` [{portfolioId, taxType
 (roth|pretax|taxable|hsa|cash), owner (0|1), include}], `outsideAssets` [{id, name, type (roth|pretax|taxable|hsa|cash|
 realEstate|business|insurance|other), owner, value, costBasis, stockPct, bondPct, cashPct, intlShare, growth, spendable,
 saleYear}], `liabilities` [{id, name, kind, balance, rate, monthlyPayment}], `strategy` {withdrawal, rothConversion
 (auto|none|bracket|irmaa|fixed), conversionBracket, conversionAmount, irmaaMaxTier, guardrails, bucketYears,
-saveSurplus}, `assumptions` {inflation, returnAdjust, classes {id: [mean, vol]}, heirsTaxRate, stockPctAtRetirement,
+saveSurplus, conversionEnd (life|rmd)}, `assumptions` {inflation, returnAdjust, classes {id: [mean, vol]}, heirsTaxRate, stockPctAtRetirement,
 stockPctAt85, paths, fatTails, model}, `giving` {annual, useQcd, otherItemized}, `estate` {beneficiariesReviewed,
 willReviewed, hasTrust, hasPoa, hasHealthcareDirective, lifeInsurance, legacyGoal}, `setupDone`, `updated`,
 `updatedBy`. Stocks portfolios with no entry in `accounts` are linked automatically with the tax type guessed from

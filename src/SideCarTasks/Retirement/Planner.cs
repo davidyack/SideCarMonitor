@@ -69,9 +69,13 @@ public static class Planner
         hl.ParametricSuccess = Math.Round(mcPar.Success, 4);
         hl.HistoricalSuccess = Math.Round(mcHist.Success, 4);
         hl.Success = Math.Round(head.Success, 4);
+        // Sampling error of the headline (binomial, 95%): Monte Carlo noise only. The low-high range is the spread between
+        // the two return models widened by that noise — a model-risk range, not a confidence interval.
         var ci = 1.96 * Math.Sqrt(head.Success * (1 - head.Success) / head.Paths);
-        hl.SuccessLow = Math.Round(Math.Max(0, Math.Min(Math.Min(mcPar.Success, mcHist.Success), head.Success - ci)), 4);
-        hl.SuccessHigh = Math.Round(Math.Min(1, Math.Max(Math.Max(mcPar.Success, mcHist.Success), head.Success + ci)), 4);
+        hl.SamplingError = Math.Round(ci, 4);
+        hl.SuccessLow = Math.Round(Math.Max(0, Math.Min(mcPar.Success, mcHist.Success) - ci), 4);
+        hl.SuccessHigh = Math.Round(Math.Min(1, Math.Max(mcPar.Success, mcHist.Success) + ci), 4);
+        hl.Warnings = DataWarnings(profile, p, accounts, h, today);
         hl.Paths = head.Paths;
         hl.Model = historicalHeadline ? "historical" : "parametric";
         hl.Verdict = head.Success >= 0.85 ? "On track" : head.Success >= 0.70 ? "Borderline" : "At risk";
@@ -105,12 +109,15 @@ public static class Planner
         (res.Withdrawal, res.WithdrawalRecommended) = CompareWithdrawal(planProfile, accounts, today, cmp, options.Seed, historicalHeadline);
         res.Guardrails = CompareGuardrails(planProfile, accounts, today, cmp * 2, options.Seed, historicalHeadline);
         res.Stress = StressTests(planProfile, accounts, today, h, cmp, options.Seed, head.Success, historicalHeadline);
-        res.Rmds = baseRun.Rows!.Where(r => r.Rmd > 0).Take(30).Select(r => new RmdOut
+        // The whole year's RMD (in the first year the projection only carries the rest of the year).
+        res.Rmds = baseRun.Rows!.Where(r => r.RmdFull > 0).Take(30).Select(r => new RmdOut
         {
-            Year = r.Year, Age = r.Ages[0], Amount = Math.Round(r.Rmd / r.Index), Qcd = Math.Round(r.Qcd / r.Index),
+            Year = r.Year, Age = r.Ages[0], Amount = Math.Round((r.RmdFull - r.QcdFull) / r.Index), Qcd = Math.Round(r.QcdFull / r.Index),
         }).ToList();
+        res.Rolling = RollingFor(h, head.Success);
 
         Advisor.Analyze(res, p, planProfile, accounts, today, h, baseRun, cmp, options.Seed);
+        res.ThisYear = ThisYearFor(res, h, baseRun.Rows!, today);
         res.Assumptions = AssumptionsOutFrom(p, h);
         res.Seconds = Math.Round(sw.Elapsed.TotalSeconds, 2);
         return res;
@@ -180,6 +187,85 @@ public static class Planner
     }
 
     // ---- Pieces ----
+
+    /// <summary>Inputs the plan had to fill with assumptions, shown with the headline instead of silently defaulting.</summary>
+    public static List<string> DataWarnings(RetirementProfile raw, RetirementProfile p, IReadOnlyList<AccountBalance> accounts, Household h, DateOnly today)
+    {
+        var w = new List<string>();
+        var people = new[] { (p.Primary, raw.Primary, 0), (p.Married ? p.Spouse : null, raw.Spouse, 1) };
+        foreach (var (x, r, i) in people)
+        {
+            if (x is null) continue;
+            var who = i == 0 ? "Your" : (string.IsNullOrWhiteSpace(x.Name) ? "Your spouse's" : x.Name + "'s");
+            if (r?.BirthDate is null) w.Add($"{who} birth date is missing; the plan assumes age {today.Year - h.BirthYear[i]} (born January {h.BirthYear[i]}). Every date in the plan depends on it.");
+            if (!x.NoSocialSecurity && x.SsPia <= 0)
+                w.Add(x.Wages + x.BusinessIncome > 0
+                    ? $"{who} Social Security benefit isn't entered; it's estimated at about ${Math.Round(h.Pia[i]):N0}/month from current earnings. Enter the full-retirement-age figure from the my Social Security statement."
+                    : $"{who} Social Security benefit isn't entered and there are no earnings to estimate it from, so {(h.Married ? "only a spousal benefit is" : "no benefit is")} counted. Enter the figure from the my Social Security statement, or mark no Social Security.");
+        }
+        var noBasis = accounts.Where(a => a.TaxType == TaxTypes.Taxable && a.CostBasis is null && a.Value > 1000).Select(a => a.Name).ToList();
+        noBasis.AddRange(p.OutsideAssets.Where(o => o.Type == TaxTypes.Taxable && o.CostBasis is null && o.Value > 1000).Select(o => o.Name));
+        if (noBasis.Count > 0)
+            w.Add($"No cost basis for {string.Join(", ", noBasis.Take(4))}{(noBasis.Count > 4 ? $" and {noBasis.Count - 4} more" : "")}: the plan assumes no unrealized gains there, which understates capital-gains tax on withdrawals.");
+        if (accounts.Count == 0 && p.OutsideAssets.Count == 0) w.Add("No accounts are linked or entered, so the plan has no savings to draw on.");
+        var medicareSoon = Enumerable.Range(0, 2).Any(i => h.HasPerson[i] && today.Year + 1 - h.BirthYear[i] >= 65);
+        if (medicareSoon && (double.IsNaN(h.PriorMagi[0]) || double.IsNaN(h.PriorMagi[1])))
+            w.Add($"Medicare premiums for {today.Year} and {today.Year + 1} depend on your {today.Year - 2} and {today.Year - 1} tax returns (IRMAA); enter those years' MAGI so the surcharge isn't estimated.");
+        return w;
+    }
+
+    private static RollingOut RollingFor(Household h, double headSuccess)
+    {
+        var runs = MonteCarlo.Rolling(h);
+        var o = new RollingOut();
+        if (runs.Count == 0) return o;
+        o.Periods = runs.Count;
+        o.Survived = runs.Count(r => r.Result.Success);
+        o.SuccessRate = Math.Round(o.Survived / (double)o.Periods, 3);
+        o.FirstStart = runs[0].Start; o.LastStart = runs[^1].Start;
+        var fromT = Math.Max(0, h.PrimaryRetireYear - h.StartYear);
+        o.HistoryYears = Math.Min(h.Years - fromT, Tables.History[^1].Year - o.LastStart + 1);
+        o.Worst = runs.OrderBy(r => r.Result.Success ? 1 : 0).ThenBy(r => r.Result.Success ? r.Result.EndLiquidReal : r.Result.RuinYear)
+            .Take(5).Select(r => new RollingPeriod { StartYear = r.Start, Survives = r.Result.Success, RuinAge = r.Result.Success ? null : r.Result.RuinAge, EndWealth = Math.Round(r.Result.EndLiquidReal) }).ToList();
+        var later = h.Years - fromT > o.HistoryYears ? $" Each period uses at least {o.HistoryYears} years of actual history from your retirement; years after 2025 use the base-case returns." : "";
+        o.Note = $"Retiring into each actual start year {o.FirstStart}–{o.LastStart}: {o.Survived} of {o.Periods} periods last.{later} These overlapping periods aren't independent, so read this as a stress view beside the {headSuccess:P0} simulated success, not a probability.";
+        return o;
+    }
+
+    /// <summary>What has to happen by Dec 31, on the whole year's income.</summary>
+    private static ThisYearOut ThisYearFor(PlanResult res, Household h, List<YearRow> rows, DateOnly today)
+    {
+        var o = new ThisYearOut { Year = today.Year, FractionLeft = Math.Round(h.FirstYearFraction, 4) };
+        o.DaysLeft = (int)Math.Round(h.FirstYearFraction * (DateTime.IsLeapYear(today.Year) ? 366 : 365));
+        var r = rows.FirstOrDefault(y => y.Year == today.Year);
+        if (r is null) return o;
+        o.RothConversion = Math.Round(r.Conversion / r.Index);
+        o.ConversionTax = Math.Round(r.ConversionTax / r.Index);
+        o.ConversionRate = r.Conversion > 1 ? Math.Round(r.ConversionTax / r.Conversion, 4) : 0;
+        o.Rmd = Math.Round((r.RmdFull - r.QcdFull) / r.Index);
+        o.Qcd = Math.Round(r.QcdFull / r.Index);
+        o.TaxableIncome = Math.Round(r.TaxableIncome);
+        o.Magi = Math.Round(r.Magi);
+        o.Bracket = r.Bracket;
+        o.GainHarvestRoom = res.GainHarvest.FirstOrDefault(g => g.Year == today.Year)?.Room ?? 0;
+        if (r.Fed is { } f)
+        {
+            o.MarginalRate = Math.Round(Tax.MarginalRateOn(r.TaxIn, f, h.Co[0]), 4);
+            // Premiums two years from now look back at this year's return.
+            var t2 = Math.Min(h.Years - 1, 2);
+            if (Enumerable.Range(0, 2).Any(i => h.HasPerson[i] && today.Year + 2 - h.BirthYear[i] >= 65))
+            {
+                var head = Tax.IrmaaHeadroom(h.Fed[t2], r.TaxIn.Joint, r.Magi);
+                o.IrmaaHeadroom = double.IsInfinity(head) ? null : Math.Round(head);
+            }
+        }
+        if (o.RothConversion > 0) o.Notes.Add($"Convert about ${o.RothConversion:N0} by Dec 31: it adds about ${o.ConversionTax:N0} of federal and state tax ({o.ConversionRate:P0} of the amount, counting Social Security taxation and deduction phase-outs).");
+        if (o.Rmd + o.Qcd > 0) o.Notes.Add($"This year's required distribution is about ${o.Rmd + o.Qcd:N0} in all (whatever you've already taken counts); QCDs count toward it.");
+        if (o.GainHarvestRoom >= 1000) o.Notes.Add($"About ${o.GainHarvestRoom:N0} of long-term gains can still be realized at no federal tax this year.");
+        if (o.IrmaaHeadroom is { } ih && ih < 25000) o.Notes.Add($"Income is ${ih:N0} below the next Medicare IRMAA tier for {today.Year + 2} premiums; keep extra income (conversions, gains) under it.");
+        o.Notes.Add("The projection's first year covers only the rest of this year; these figures use the whole year's income as estimated from your profile, so confirm against your actual year-to-date numbers.");
+        return o;
+    }
 
     internal static double[] R0(double[] a) => a.Select(x => Math.Round(x)).ToArray();
 
@@ -348,10 +434,12 @@ public static class Planner
     [
         ("none", "No conversions"), ("bracket12", "Fill the 12% bracket"), ("bracket22", "Fill the 22% bracket"),
         ("bracket24", "Fill the 24% bracket"), ("irmaa0", "22% bracket, stay under IRMAA"), ("irmaa1", "24% bracket, up to IRMAA tier 1"),
+        ("bracket22rmd", "Fill the 22% bracket until RMDs"), ("bracket24rmd", "Fill the 24% bracket until RMDs"),
     ];
 
     internal static void ApplyRoth(RetirementProfile x, string id)
     {
+        x.Strategy.ConversionEnd = id.EndsWith("rmd", StringComparison.Ordinal) ? "rmd" : "life";
         switch (id)
         {
             case "none": x.Strategy.RothConversion = "none"; break;
@@ -360,6 +448,8 @@ public static class Planner
             case "bracket24": x.Strategy.RothConversion = "bracket"; x.Strategy.ConversionBracket = 0.24; break;
             case "irmaa0": x.Strategy.RothConversion = "irmaa"; x.Strategy.ConversionBracket = 0.22; x.Strategy.IrmaaMaxTier = 0; break;
             case "irmaa1": x.Strategy.RothConversion = "irmaa"; x.Strategy.ConversionBracket = 0.24; x.Strategy.IrmaaMaxTier = 1; break;
+            case "bracket22rmd": x.Strategy.RothConversion = "bracket"; x.Strategy.ConversionBracket = 0.22; break;
+            case "bracket24rmd": x.Strategy.RothConversion = "bracket"; x.Strategy.ConversionBracket = 0.24; break;
         }
     }
 
@@ -393,21 +483,19 @@ public static class Planner
         a.Plan = chosen.Run.Rows!.Where(y => y.Conversion > 1).Select(y => new RothYear
         {
             Year = y.Year, Age = y.Ages[0], Amount = Math.Round(y.Conversion / y.Index), Bracket = y.Bracket, IrmaaTier = y.IrmaaTier,
-            Tax = Math.Round(EstimateConversionTax(y) / y.Index), Magi = Math.Round(y.Magi),
+            Tax = Math.Round(EstimateConversionTax(y) / y.Index), Rate = y.Conversion > 1 ? Math.Round(y.ConversionTax / y.Conversion, 4) : 0, Magi = Math.Round(y.Magi),
         }).ToList();
         var thisYear = a.Plan.FirstOrDefault(y => y.Year == today.Year);
         a.ThisYearAmount = thisYear?.Amount ?? 0;
         a.ThisYearTax = thisYear?.Tax ?? 0;
+        a.ThisYearRate = thisYear?.Rate ?? 0;
         if (a.Plan.Count > 0) a.Window = $"{a.Plan[0].Year}–{a.Plan[^1].Year}";
         return a;
     }
 
-    /// <summary>Rough tax on a year's conversion: the amount at that year's marginal federal + state rate.</summary>
-    internal static double EstimateConversionTax(YearRow y)
-    {
-        var state = y.TaxableIncome > 0 ? y.StateTax / Math.Max(1, y.TaxableIncome) : 0.044;
-        return y.Conversion * (y.Bracket + state);
-    }
+    /// <summary>The tax a year's conversion adds: federal + state tax with it minus without it, from the full calculation
+    /// (so Social Security taxation, the senior-deduction phase-out, gains pushed out of the 0% band and NIIT count).</summary>
+    internal static double EstimateConversionTax(YearRow y) => Math.Max(0, y.ConversionTax);
 
     // ---- Withdrawal order ----
 
@@ -540,7 +628,11 @@ public static class Planner
         a.Notes.Add($"Tax tables through {Tables.LatestFederalYear} are the published figures; later years are indexed at {h.InflMean * 100:0.#}% inflation (NIIT, Social Security taxation thresholds and the top IRMAA tier aren't indexed by law).");
         a.Notes.Add("Colorado's graduated rates from 2027 (Amendment 87) are used as reported; check once the result is certified.");
         a.Notes.Add("Base-case projections use each asset class's median (geometric) return; Monte Carlo varies returns and inflation around these assumptions.");
-        a.Notes.Add("Social Security earnings-test withholding before full retirement age isn't modeled (it's repaid later as a higher benefit).");
+        a.Notes.Add("Later years' tax brackets, deductions and IRMAA tiers are indexed by each simulated future's own inflation (CPI), not the average.");
+        a.Notes.Add("The Social Security earnings test withholds benefits claimed before full retirement age while working ($1 per $2 over the limit, $1 per $3 in the FRA year, family benefits included); the withheld months raise the benefit at FRA.");
+        a.Notes.Add("The first projection year is the rest of this calendar year (flows prorated); tax for it is figured on the whole year.");
+        a.Notes.Add("The historical model is a stationary block bootstrap of 1928-2025 (blocks of about 7 actual consecutive years, never wrapping 2025 into 1928); the rolling-periods view shows every actual start year separately.");
+        a.Notes.Add("At the first death, half of jointly held taxable accounts and property gets a stepped-up basis; the HSA pays only qualified costs (not individual-market premiums before 65 except COBRA, nor Medigap).");
         return a;
     }
 }

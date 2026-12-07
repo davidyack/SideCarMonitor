@@ -47,6 +47,19 @@ public sealed class Household
     public readonly double[] ClaimAge = new double[2];
     public readonly int[] RmdAge = new int[2];
     public readonly bool[] HasPerson = new bool[2];
+    public readonly bool[] EmployerCoverage = new bool[2];
+    /// <summary>Age (decimal) when HSA contributions must stop: 65 when Medicare starts at 65; when Medicare is delayed
+    /// past 65 (employer coverage), 6 months before Part A starts (it's backdated up to 6 months, never before 65).</summary>
+    public readonly double[] HsaStopAge = new double[2];
+    /// <summary>Age (decimal) when Medicare premiums start (65, or retirement when employer coverage continues past 65).</summary>
+    public readonly double[] MedicareStartAge = new double[2];
+    public readonly bool[] BusinessSstb = new bool[2];
+    public readonly double[] BusinessW2 = new double[2];
+    /// <summary>The projection's first year is only the rest of this calendar year: this fraction of it (Dec 6 → 26/365).</summary>
+    public double FirstYearFraction = 1;
+    /// <summary>MAGI as filed for the year before the plan starts [0] and two years before [1] (IRMAA lookback); NaN = unknown.</summary>
+    public readonly double[] PriorMagi = [double.NaN, double.NaN];
+    public readonly bool[] PriorMagiJoint = new bool[2];
 
     public double Essential, Discretionary, SurvivorPct, DiscDecline, Giving, OtherItemized;
     public bool UseQcd;
@@ -54,6 +67,8 @@ public sealed class Household
     public double[] GoalDisc = [];
     public double[] Extra = [];
     public double Pre65, MedExtras, HealthInfl, HealthFactor = 1;
+    public double Pre65PremiumShare = 0.7, MedigapShare = 0.55;
+    public int CobraMonths;
     public (int Person, int Age, int Years, double Annual)? Ltc;
     public double LtcPolicyAnnual;
 
@@ -99,12 +114,20 @@ public sealed class Household
     public double ReturnAdjust;
     public double HeirsRate;
 
-    // Tables by plan year (indexed at the assumed inflation)
+    // Tables by plan year (indexed at the assumed mean inflation; each Monte Carlo path re-indexes projected years by its
+    // own realized inflation, see Projection.)
     public FederalYear[] Fed = [];
+    /// <summary>Cumulative mean inflation from the latest published table year to each plan year (1 for published years).</summary>
+    public double[] FedFactor = [];
     public ColoradoYear?[] Co = [];
 
     public int Age(int p, int year) => year - BirthYear[p];
     public int PrimaryRetireYear => (int)Math.Floor(BirthYear[0] + RetireAge[0]);
+    public int RetireYear(int p) => (int)Math.Floor(BirthYear[p] + (BirthMonth[p] - 1) / 12.0 + RetireAge[p]);
+
+    /// <summary>Price index at the start of plan year <paramref name="t"/> on the mean-inflation path (today = 1; the
+    /// first year is a stub, so year 1 starts <see cref="FirstYearFraction"/> of a year from now). Negative t extrapolates.</summary>
+    public double MeanIndex(int t, double rate) => t <= 0 ? Math.Pow(1 + rate, t) : Math.Pow(1 + rate, FirstYearFraction + t - 1);
 
     /// <summary>The first year nobody in the household works any more.</summary>
     public int LastRetireYear => HasPerson[1] ? Math.Max(PrimaryRetireYear, (int)Math.Floor(BirthYear[1] + RetireAge[1])) : PrimaryRetireYear;
@@ -114,6 +137,8 @@ public sealed class Household
         ov ??= new Overrides();
         var p = profile;
         var h = new Household { StartYear = today.Year, Married = p.Married };
+        var daysInYear = DateTime.IsLeapYear(today.Year) ? 366 : 365;
+        h.FirstYearFraction = Math.Clamp((daysInYear - today.DayOfYear + 1) / (double)daysInYear, 1.0 / daysInYear, 1);
         var people = new[] { p.Primary, p.Married ? p.Spouse : null };
         var mkt = Tables.Market;
         for (var i = 0; i < 2; i++)
@@ -141,6 +166,18 @@ public sealed class Household
             h.Pia[i] = x.NoSocialSecurity ? 0 : x.SsPia > 0 ? x.SsPia : SocialSecurity.EstimatePia(x.Wages + x.BusinessIncome, fed);
             h.ClaimAge[i] = x.SsClaimAge;
             h.RmdAge[i] = Tables.RmdStartAge(bd.Year);
+            h.EmployerCoverage[i] = x.EmployerCoverage;
+            h.BusinessSstb[i] = x.BusinessSstb;
+            h.BusinessW2[i] = Math.Min(x.BusinessW2Wages, Math.Max(0, x.BusinessIncome) * 4);
+            // Working past 65 on an employer plan, Medicare can wait until work ends; claiming Social Security from 65 starts
+            // Part A automatically (which ends HSA eligibility, but not the employer plan, so premiums still wait).
+            if (x.EmployerCoverage && x.RetireAge > 65)
+            {
+                h.MedicareStartAge[i] = x.RetireAge;
+                var partA = x.NoSocialSecurity ? x.RetireAge : Math.Min(x.RetireAge, Math.Max(65, x.SsClaimAge));
+                h.HsaStopAge[i] = Math.Max(65, partA - 0.5);
+            }
+            else { h.MedicareStartAge[i] = 65; h.HsaStopAge[i] = 65; }
         }
         var lastYear = Enumerable.Range(0, 2).Where(i => h.HasPerson[i]).Max(i => h.BirthYear[i] + h.DeathAge[i]);
         h.Years = Math.Clamp(lastYear - h.StartYear + 1, 1, 80);
@@ -169,6 +206,15 @@ public sealed class Household
         h.HealthFactor = ov.HealthcareFactor;
         h.Ltc = ov.Ltc;
         h.LtcPolicyAnnual = p.Healthcare.LtcPolicyDaily * 365;
+        h.Pre65PremiumShare = p.Healthcare.Pre65PremiumShare;
+        h.MedigapShare = p.Healthcare.MedigapShare;
+        h.CobraMonths = p.Healthcare.CobraMonths;
+        for (var k = 0; k < 2; k++)
+            if (p.PriorMagi.FirstOrDefault(m => m.Year == today.Year - 1 - k) is { } pm)
+            {
+                h.PriorMagi[k] = pm.Magi;
+                h.PriorMagiJoint[k] = pm.Filing == "married";
+            }
         foreach (var s in p.Income)
             if (s.Owner == 0 || h.HasPerson[1])
                 h.Streams.Add(new Stream(s.Owner, s.Annual, s.StartAge, s.EndAge, s.Cola, s.SurvivorPct, s.Taxable, s.Guaranteed));
@@ -235,8 +281,13 @@ public sealed class Household
         h.ConvBracket = st.ConversionBracket;
         h.ConvAmount = st.ConversionAmount;
         h.IrmaaMaxTier = st.IrmaaMaxTier;
-        h.ConvStartYear = Math.Max(h.StartYear, h.PrimaryRetireYear);
-        h.ConvEndYear = h.BirthYear[0] + h.RmdAge[0] - 1;
+        // Conversions from the first year someone has stopped working, through life expectancy (or, with "rmd", until the
+        // year before the first RMDs); the bracket / IRMAA targets and the strategy comparison decide how much is worth it.
+        var firstRetire = Enumerable.Range(0, 2).Where(i => h.HasPerson[i]).Min(i => h.RetireYear(i));
+        h.ConvStartYear = Math.Max(h.StartYear, firstRetire);
+        h.ConvEndYear = st.ConversionEnd == "rmd"
+            ? Enumerable.Range(0, 2).Where(i => h.HasPerson[i]).Min(i => h.BirthYear[i] + h.RmdAge[i]) - 1
+            : h.StartYear + h.Years - 1;
         h.ConvByYear = ov.ConversionByYear;
         h.Guardrails = st.Guardrails;
         h.BucketYears = st.BucketYears;
@@ -263,11 +314,23 @@ public sealed class Household
         h.HeirsRate = a2.HeirsTaxRate;
 
         h.Fed = new FederalYear[h.Years];
+        h.FedFactor = new double[h.Years];
         h.Co = new ColoradoYear?[h.Years];
+        var latest = Tables.LatestFederalYear;
+        var baseFed = Tables.Federal(latest);
+        var tl = latest - h.StartYear;
+        var ta = Math.Max(latest, FederalYear.IrmaaTopFrozenThrough) - h.StartYear;
         for (var t = 0; t < h.Years; t++)
         {
-            h.Fed[t] = Tables.Federal(h.StartYear + t, h.InflMean);
-            h.Co[t] = p.State == "CO" ? Tables.Colorado(h.StartYear + t) : null;
+            var y = h.StartYear + t;
+            if (y <= latest) { h.Fed[t] = Tables.Federal(y); h.FedFactor[t] = 1; }
+            else
+            {
+                h.FedFactor[t] = h.MeanIndex(t, h.InflMean) / h.MeanIndex(tl, h.InflMean);
+                var top = y > latest + Math.Max(0, ta - tl) ? h.MeanIndex(t, h.InflMean) / h.MeanIndex(ta, h.InflMean) : 1;
+                h.Fed[t] = baseFed.Index(y, h.FedFactor[t], top);
+            }
+            h.Co[t] = p.State == "CO" ? Tables.Colorado(y) : null;
         }
         return h;
     }

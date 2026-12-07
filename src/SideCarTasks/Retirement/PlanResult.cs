@@ -45,6 +45,57 @@ public sealed class PlanResult
     public List<Recommendation> Recommendations { get; set; } = [];
     public List<ActionItem> Actions { get; set; } = [];
     public AssumptionsOut Assumptions { get; set; } = new();
+    /// <summary>What has to happen by December 31 this year, on the full year's income.</summary>
+    public ThisYearOut ThisYear { get; set; } = new();
+    /// <summary>Every complete historical retirement period (rolling start years), as a stress view beside the bootstrap.</summary>
+    public RollingOut Rolling { get; set; } = new();
+}
+
+/// <summary>This calendar year's decisions (the projection's first year is only the rest of the year, but the tax year is
+/// the whole year: these figures use the full year's income).</summary>
+public sealed class ThisYearOut
+{
+    public int Year { get; set; }
+    public int DaysLeft { get; set; }
+    public double FractionLeft { get; set; }
+    public double RothConversion { get; set; }
+    /// <summary>Federal + Colorado tax the conversion adds (with Social Security taxation and deduction phase-outs).</summary>
+    public double ConversionTax { get; set; }
+    public double ConversionRate { get; set; }
+    /// <summary>The year's whole RMD (whatever part is already taken counts toward it).</summary>
+    public double Rmd { get; set; }
+    public double Qcd { get; set; }
+    /// <summary>Long-term gains that can still be realized this year with no added federal tax.</summary>
+    public double GainHarvestRoom { get; set; }
+    public double TaxableIncome { get; set; }
+    public double Magi { get; set; }
+    /// <summary>Federal + state tax on the next $1,000 of ordinary income (true marginal rate, incl. phase-ins).</summary>
+    public double MarginalRate { get; set; }
+    public double Bracket { get; set; }
+    /// <summary>MAGI that still fits under the next IRMAA tier (premiums two years from now); null when no one will be on Medicare then.</summary>
+    public double? IrmaaHeadroom { get; set; }
+    public List<string> Notes { get; set; } = [];
+}
+
+public sealed class RollingPeriod
+{
+    public int StartYear { get; set; }
+    public bool Survives { get; set; }
+    public int? RuinAge { get; set; }
+    [Total] public double EndWealth { get; set; }
+}
+
+public sealed class RollingOut
+{
+    public int Periods { get; set; }
+    public int Survived { get; set; }
+    public double SuccessRate { get; set; }
+    public int FirstStart { get; set; }
+    public int LastStart { get; set; }
+    /// <summary>Plan years covered by actual history in every period (later years use the base-case returns).</summary>
+    public int HistoryYears { get; set; }
+    public List<RollingPeriod> Worst { get; set; } = [];
+    public string Note { get; set; } = "";
 }
 
 public sealed class HouseholdInfo
@@ -74,6 +125,8 @@ public sealed class PersonInfo
 public sealed class Headline
 {
     public double Success { get; set; }
+    /// <summary>Range of the success rate across the two return models (parametric and historical block bootstrap),
+    /// widened by the sampling error. Not a confidence interval.</summary>
     public double SuccessLow { get; set; }
     public double SuccessHigh { get; set; }
     public double ParametricSuccess { get; set; }
@@ -94,6 +147,10 @@ public sealed class Headline
     public double LifetimeTax { get; set; }
     public double LifetimeIrmaa { get; set; }
     public double EffectiveTaxRate { get; set; }
+    /// <summary>± half-width of the 95% sampling interval of the headline success rate (Monte Carlo noise only).</summary>
+    public double SamplingError { get; set; }
+    /// <summary>Gaps in the inputs that the plan filled with assumptions (shown with the headline).</summary>
+    public List<string> Warnings { get; set; } = [];
     [Total] public double NetWorth { get; set; }
     [Total] public double Investable { get; set; }
     [Total] public double Liabilities { get; set; }
@@ -206,7 +263,19 @@ public sealed class RothStrategyOut
     public double Success { get; set; }
 }
 
-public sealed class RothYear { public int Year { get; set; } public int Age { get; set; } public double Amount { get; set; } public double Bracket { get; set; } public int IrmaaTier { get; set; } public double Tax { get; set; } public double Magi { get; set; } }
+public sealed class RothYear
+{
+    public int Year { get; set; }
+    public int Age { get; set; }
+    public double Amount { get; set; }
+    public double Bracket { get; set; }
+    public int IrmaaTier { get; set; }
+    /// <summary>Federal + state tax the conversion adds (today's dollars), from the full tax calculation.</summary>
+    public double Tax { get; set; }
+    /// <summary>Tax ÷ amount: the conversion's true marginal rate.</summary>
+    public double Rate { get; set; }
+    public double Magi { get; set; }
+}
 
 public sealed class RothAnalysis
 {
@@ -216,6 +285,7 @@ public sealed class RothAnalysis
     public List<RothYear> Plan { get; set; } = [];
     public double ThisYearAmount { get; set; }
     public double ThisYearTax { get; set; }
+    public double ThisYearRate { get; set; }
     public string Window { get; set; } = "";
 }
 

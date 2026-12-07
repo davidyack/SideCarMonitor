@@ -39,9 +39,18 @@ internal static class RetirementCharts
         Text = text, FontSize = size, Foreground = color is null ? Res<Brush>("MutedText") : B(color), FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
     };
 
+    /// <summary>A value at <paramref name="i"/>, or 0 past the end / for NaN and infinity (charts must never get either).</summary>
+    private static double At(double[]? a, int i) => a is not null && i >= 0 && i < a.Length && double.IsFinite(a[i]) ? a[i] : 0;
+
+    /// <summary>A finite point (a NaN or infinite coordinate in a Polyline / Polygon breaks WinUI layout).</summary>
+    private static Point Pt(double x, double y) => new(double.IsFinite(x) ? Math.Clamp(x, -100_000, 100_000) : 0, double.IsFinite(y) ? Math.Clamp(y, -100_000, 100_000) : 0);
+
     /// <summary>A ring gauge: the success probability as an arc, the confidence band as a thinner arc outside it.</summary>
     public static FrameworkElement Gauge(double success, double low, double high, double size, string caption)
     {
+        success = double.IsFinite(success) ? Math.Clamp(success, 0, 1) : 0;
+        low = double.IsFinite(low) ? Math.Clamp(low, 0, 1) : success;
+        high = double.IsFinite(high) ? Math.Clamp(high, 0, 1) : success;
         var canvas = new Canvas { Width = size, Height = size };
         var stroke = size * 0.11;
         var r = (size - stroke) / 2 - size * 0.04;
@@ -92,7 +101,7 @@ internal static class RetirementCharts
         var bottom = 18 * s;
         var n = labels.Length;
         var width = left + n * (barWidth + gap) + 10 * s;
-        var max = Math.Max(1, Enumerable.Range(0, n).Max(i => Math.Max(stacks.Sum(x => Math.Max(0, x.Values[i])), lines.Count == 0 ? 0 : lines.Max(l => l.Values[i]))));
+        var max = Math.Max(1, Enumerable.Range(0, n).Select(i => Math.Max(stacks.Sum(x => Math.Max(0, At(x.Values, i))), lines.Count == 0 ? 0 : lines.Max(l => At(l.Values, i)))).DefaultIfEmpty(1).Max());
         max = Nice(max);
         var plotH = height - bottom - 6 * s;
         var canvas = new Canvas { Width = width, Height = height, Background = new SolidColorBrush(Colors.Transparent) };
@@ -103,7 +112,7 @@ internal static class RetirementCharts
             double acc = 0;
             foreach (var st in stacks)
             {
-                var v = Math.Max(0, st.Values[i]);
+                var v = Math.Max(0, At(st.Values, i));
                 if (v <= 0) continue;
                 var h = v / max * plotH;
                 var rect = new Rectangle { Width = barWidth, Height = Math.Max(1, h), Fill = B(st.Color) };
@@ -116,7 +125,7 @@ internal static class RetirementCharts
             {
                 var hit = new Rectangle { Width = barWidth + gap, Height = plotH, Fill = new SolidColorBrush(Colors.Transparent) };
                 var idx = i;
-                hit.Tapped += (_, _) => onTap(idx);
+                hit.Tapped += (_, _) => { try { onTap(idx); } catch { /* a tap must never take the kiosk down */ } };
                 Canvas.SetLeft(hit, x - gap / 2);
                 Canvas.SetTop(hit, 4 * s);
                 canvas.Children.Add(hit);
@@ -134,7 +143,7 @@ internal static class RetirementCharts
             var pl = new Polyline { Stroke = B(l.Color), StrokeThickness = 2 * s, IsHitTestVisible = false };
             if (l.Color == Tax) pl.StrokeDashArray = [3, 2];
             for (var i = 0; i < n; i++)
-                pl.Points.Add(new Point(left + i * (barWidth + gap) + gap / 2 + barWidth / 2, 4 * s + plotH - l.Values[i] / max * plotH));
+                pl.Points.Add(Pt(left + i * (barWidth + gap) + gap / 2 + barWidth / 2, 4 * s + plotH - At(l.Values, i) / max * plotH));
             canvas.Children.Add(pl);
         }
         return new ScrollViewer { Content = canvas, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
@@ -149,19 +158,20 @@ internal static class RetirementCharts
         var n = ages.Length;
         var canvas = new Canvas { Width = width, Height = height };
         if (n < 2) return canvas;
-        var max = Nice(Math.Max(1, p90.Concat(compare ?? []).Max()));
+        var max = Nice(Math.Max(1, p90.Concat(compare ?? []).Where(double.IsFinite).DefaultIfEmpty(1).Max()));
         AxisLines(canvas, left, width, plotH, max, axis, s);
         double X(int i) => left + i * plotW / (n - 1);
         double Y(double v) => 4 * s + plotH - Math.Clamp(v, 0, max) / max * plotH;
-        canvas.Children.Add(Band(p10, p90, X, Y, B(SsPrimary, 0.18)));
-        canvas.Children.Add(Band(p25, p75, X, Y, B(SsPrimary, 0.32)));
+        double[] Fit(double[] a) => Enumerable.Range(0, n).Select(i => At(a, i)).ToArray();
+        canvas.Children.Add(Band(Fit(p10), Fit(p90), X, Y, B(SsPrimary, 0.18)));
+        canvas.Children.Add(Band(Fit(p25), Fit(p75), X, Y, B(SsPrimary, 0.32)));
         var med = new Polyline { Stroke = B(SsPrimary), StrokeThickness = 2.5 * s };
-        for (var i = 0; i < n; i++) med.Points.Add(new Point(X(i), Y(p50[i])));
+        for (var i = 0; i < Math.Min(n, p50.Length); i++) med.Points.Add(Pt(X(i), Y(At(p50, i))));
         canvas.Children.Add(med);
         if (compare is { Length: > 1 })
         {
             var cmp = new Polyline { Stroke = B(Conversion), StrokeThickness = 2 * s, StrokeDashArray = [4, 2] };
-            for (var i = 0; i < Math.Min(n, compare.Length); i++) cmp.Points.Add(new Point(X(i), Y(compare[i])));
+            for (var i = 0; i < Math.Min(n, compare.Length); i++) cmp.Points.Add(Pt(X(i), Y(At(compare, i))));
             canvas.Children.Add(cmp);
         }
         for (var i = 0; i < n; i += Math.Max(1, n / 8))
@@ -177,8 +187,8 @@ internal static class RetirementCharts
     private static Polygon Band(double[] lo, double[] hi, Func<int, double> x, Func<double, double> y, Brush fill)
     {
         var poly = new Polygon { Fill = fill };
-        for (var i = 0; i < hi.Length; i++) poly.Points.Add(new Point(x(i), y(hi[i])));
-        for (var i = lo.Length - 1; i >= 0; i--) poly.Points.Add(new Point(x(i), y(lo[i])));
+        for (var i = 0; i < hi.Length; i++) poly.Points.Add(Pt(x(i), y(At(hi, i))));
+        for (var i = lo.Length - 1; i >= 0; i--) poly.Points.Add(Pt(x(i), y(At(lo, i))));
         return poly;
     }
 
@@ -204,13 +214,13 @@ internal static class RetirementCharts
         var left = 46 * s; var bottom = 18 * s; var plotH = height - bottom - 6 * s; var plotW = width - left - 8 * s;
         var canvas = new Canvas { Width = width, Height = height };
         if (xs.Length < 2) return canvas;
-        var max = Nice(Math.Max(1, series.Max(x => x.Values.DefaultIfEmpty(0).Max())));
+        var max = Nice(Math.Max(1, series.Select(x => x.Values.Where(double.IsFinite).DefaultIfEmpty(0).Max()).DefaultIfEmpty(1).Max()));
         AxisLines(canvas, left, width, plotH, max, axis, s);
         double X(int i) => left + i * plotW / (xs.Length - 1);
         foreach (var se in series)
         {
             var pl = new Polyline { Stroke = B(se.Color), StrokeThickness = 2.5 * s };
-            for (var i = 0; i < Math.Min(xs.Length, se.Values.Length); i++) pl.Points.Add(new Point(X(i), 4 * s + plotH - se.Values[i] / max * plotH));
+            for (var i = 0; i < Math.Min(xs.Length, se.Values.Length); i++) pl.Points.Add(Pt(X(i), 4 * s + plotH - At(se.Values, i) / max * plotH));
             canvas.Children.Add(pl);
         }
         for (var i = 0; i < xs.Length; i += Math.Max(1, xs.Length / 8))
@@ -253,7 +263,7 @@ internal static class RetirementCharts
                     Child = new TextBlock { Text = text(r, c), FontSize = 9 * s, Foreground = new SolidColorBrush(Colors.White), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontWeight = isBest ? FontWeights.Bold : FontWeights.Normal },
                 };
                 var (rr, cc) = (r, c);
-                if (onTap is not null) cellB.Tapped += (_, _) => onTap(rr, cc);
+                if (onTap is not null) cellB.Tapped += (_, _) => { try { onTap(rr, cc); } catch { /* never crash on a tap */ } };
                 Grid.SetRow(cellB, r + 1); Grid.SetColumn(cellB, c + 1);
                 g.Children.Add(cellB);
             }
@@ -267,9 +277,9 @@ internal static class RetirementCharts
         var s = Scale;
         var panel = new StackPanel { Spacing = 4 * s };
         var bar = new Grid { Height = height, CornerRadius = new CornerRadius(3 * s) };
-        var total = Math.Max(0.0001, parts.Sum(p => p.Pct));
+        var total = Math.Max(0.0001, parts.Where(p => double.IsFinite(p.Pct) && p.Pct > 0).Sum(p => p.Pct));
         var col = 0;
-        foreach (var p in parts.Where(p => p.Pct > 0))
+        foreach (var p in parts.Where(p => double.IsFinite(p.Pct) && p.Pct > 0)) // GridLength(NaN / infinity) throws
         {
             bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(p.Pct / total, GridUnitType.Star) });
             var r = new Rectangle { Fill = B(p.Color) };
@@ -308,7 +318,7 @@ internal static class RetirementCharts
     /// <summary>Rounds an axis maximum up to 1, 2, 2.5 or 5 × a power of ten.</summary>
     public static double Nice(double v)
     {
-        if (v <= 0) return 1;
+        if (!double.IsFinite(v) || v <= 0) return 1;
         var p = Math.Pow(10, Math.Floor(Math.Log10(v)));
         foreach (var m in new[] { 1, 2, 2.5, 5, 10 }) if (m * p >= v) return m * p;
         return 10 * p;

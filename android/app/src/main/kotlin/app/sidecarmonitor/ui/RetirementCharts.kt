@@ -106,7 +106,7 @@ internal val retIncomeSeries = listOf(
 
 /** A round number at or above [v] (1, 2, 2.5, 5 × 10^n). */
 internal fun retNiceCeil(v: Double): Double {
-    if (v <= 0 || v.isNaN()) return 1.0
+    if (v <= 0 || !v.isFinite()) return 1.0
     val e = floor(log10(v))
     val f = v / 10.0.pow(e)
     val n = when { f <= 1 -> 1.0; f <= 2 -> 2.0; f <= 2.5 -> 2.5; f <= 5 -> 5.0; else -> 10.0 }

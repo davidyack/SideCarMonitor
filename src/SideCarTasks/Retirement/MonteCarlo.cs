@@ -44,14 +44,23 @@ public struct Rng
 /// <summary>
 /// Return generators and the Monte Carlo runner. Parametric: correlated lognormal annual returns per asset class
 /// (Cholesky of the correlation matrix), optionally with fat tails (Student-t shocks scaled to unit variance), and
-/// AR(1) stochastic inflation. Historical: a block bootstrap of 1928-2025 years that keeps the sequence (a random start
-/// year, then consecutive years, wrapping), stocks = S&P 500, bonds = the average of the 10-year Treasury and Baa
-/// corporate returns, cash = T-bills, inflation = CPI. Every path has its own seed (base seed + path index), so results
-/// don't depend on thread scheduling.
+/// AR(1) stochastic inflation; Student-t shocks are capped at ±5 standard deviations so one draw can't produce a
+/// return no market has ever had. Historical: a stationary block bootstrap (Politis-Romano 1994) of the 1928-2025 years:
+/// blocks of consecutive real years with a random length averaging <see cref="MeanBlockYears"/> years, a new block at a
+/// random year when a block ends or history runs out (never wrapping 2025 into 1928, which would invent a sequence),
+/// each year keeping its own stocks, bonds, bills and CPI together. Stocks = S&P 500, bonds = the average of the 10-year
+/// Treasury and Baa corporate returns, cash = T-bills, inflation = CPI. Every path has its own seed (base seed + path
+/// index), so results don't depend on thread scheduling. <see cref="Rolling"/> is the separate deterministic view of
+/// every actual historical start year.
 /// </summary>
 public static class MonteCarlo
 {
     public const ulong DefaultSeed = 20261206;
+    /// <summary>Mean block length of the stationary bootstrap (years): long enough to keep multi-year bear markets and
+    /// inflation regimes, short enough to mix eras.</summary>
+    public const double MeanBlockYears = 7;
+    /// <summary>Cap on a fat-tailed shock, in standard deviations.</summary>
+    public const double MaxShock = 5;
 
     /// <summary>The deterministic base case: each class at its median (geometric) return, inflation at its mean.</summary>
     public static ReturnPath Expected(Household h)
@@ -100,7 +109,7 @@ public static class MonteCarlo
                 for (var k = 0; k < df; k++) { var n = rng.Normal(); c += n * n; }
                 chi = Math.Sqrt(c / df);
             }
-            for (var k = 0; k < 4; k++) z[k] = rng.Normal() / (h.FatTails && df > 2 ? chi / tScale : 1);
+            for (var k = 0; k < 4; k++) z[k] = Math.Clamp(rng.Normal() / (h.FatTails && df > 2 ? chi / tScale : 1), -MaxShock, MaxShock);
             for (var i = 0; i < 4; i++) { double s = 0; for (var j = 0; j <= i; j++) s += chol[i, j] * z[j]; e[i] = s; }
             for (var k = 0; k < 4; k++)
             {
@@ -112,39 +121,72 @@ public static class MonteCarlo
         }
     }
 
+    /// <summary>One historical bootstrap path. With <paramref name="startYear"/>: that year's actual sequence (no new
+    /// blocks), continuing at random years only if history runs out.</summary>
     public static void Historical(Household h, ref Rng rng, ReturnPath p, int? startYear = null)
     {
         var hist = Tables.History;
         var n = hist.Count;
-        var s = startYear is { } y ? Math.Max(0, hist.ToList().FindIndex(x => x.Year == y)) : rng.Next(n);
+        var fixedStart = startYear is { } y ? Math.Max(0, IndexOf(hist, y)) : -1;
+        var s = fixedStart >= 0 ? fixedStart : rng.Next(n);
+        var pNew = 1 / MeanBlockYears;
         for (var t = 0; t < p.Years; t++)
         {
-            var x = hist[(s + t) % n];
-            var adj = h.ReturnAdjust;
-            p.R[t * 4] = x.Stocks + adj;
-            p.R[t * 4 + 1] = x.Stocks + adj;
-            p.R[t * 4 + 2] = (x.Bonds + x.Baa) / 2 + adj;
-            p.R[t * 4 + 3] = x.Bills;
-            p.Inflation[t] = x.Cpi;
+            if (t > 0)
+            {
+                // A new block when this one ends (probability 1/L each year) or when history runs out.
+                if (s + 1 >= n || (fixedStart < 0 && rng.NextDouble() < pNew)) s = rng.Next(n);
+                else s++;
+            }
+            Set(p, t, hist[s], h.ReturnAdjust);
         }
     }
 
+    private static int IndexOf(IReadOnlyList<HistoryYear> hist, int year)
+    {
+        for (var i = 0; i < hist.Count; i++) if (hist[i].Year == year) return i;
+        return -1;
+    }
+
+    private static void Set(ReturnPath p, int t, HistoryYear x, double adj)
+    {
+        p.R[t * 4] = x.Stocks + adj;
+        p.R[t * 4 + 1] = x.Stocks + adj;
+        p.R[t * 4 + 2] = (x.Bonds + x.Baa) / 2 + adj;
+        p.R[t * 4 + 3] = x.Bills;
+        p.Inflation[t] = x.Cpi;
+    }
+
     /// <summary>Historical sequence starting in <paramref name="historyYear"/> from the primary's retirement year on;
-    /// years before retirement use the expected returns.</summary>
-    public static ReturnPath HistoricalFromRetirement(Household h, int historyYear)
+    /// years before retirement, and years after 2025 (history doesn't wrap), use the expected returns.</summary>
+    public static ReturnPath HistoricalFromRetirement(Household h, int historyYear) =>
+        HistoricalFrom(h, historyYear, Math.Max(0, h.PrimaryRetireYear - h.StartYear));
+
+    /// <summary>The actual history from <paramref name="historyYear"/> laid onto plan years from <paramref name="fromT"/>;
+    /// other years use the base-case returns.</summary>
+    public static ReturnPath HistoricalFrom(Household h, int historyYear, int fromT)
     {
         var p = Expected(h);
         var hist = Tables.History;
-        var idx = hist.ToList().FindIndex(x => x.Year == historyYear);
+        var idx = IndexOf(hist, historyYear);
         if (idx < 0) return p;
-        var start = Math.Max(0, h.PrimaryRetireYear - h.StartYear);
-        for (var t = start; t < h.Years; t++)
-        {
-            var x = hist[(idx + t - start) % hist.Count];
-            p.R[t * 4] = x.Stocks; p.R[t * 4 + 1] = x.Stocks; p.R[t * 4 + 2] = (x.Bonds + x.Baa) / 2; p.R[t * 4 + 3] = x.Bills;
-            p.Inflation[t] = x.Cpi;
-        }
+        for (var t = fromT; t < h.Years && idx + t - fromT < hist.Count; t++)
+            Set(p, t, hist[idx + t - fromT], h.ReturnAdjust);
         return p;
+    }
+
+    /// <summary>Rolling historical periods: the plan run deterministically once for every start year whose retirement
+    /// years get at least <paramref name="minHistoryYears"/> of actual history (from the primary's retirement; later
+    /// years use the base case). Returns (start year, result) for each.</summary>
+    public static List<(int Start, PathResult Result)> Rolling(Household h, int minHistoryYears = 30)
+    {
+        var hist = Tables.History;
+        var fromT = Math.Max(0, h.PrimaryRetireYear - h.StartYear);
+        var span = Math.Max(1, Math.Min(minHistoryYears, h.Years - fromT));
+        var list = new List<(int, PathResult)>();
+        for (var i = 0; i + span <= hist.Count; i++)
+            list.Add((hist[i].Year, Projection.Run(h, HistoricalFrom(h, hist[i].Year, fromT))));
+        return list;
     }
 
     public sealed class Summary

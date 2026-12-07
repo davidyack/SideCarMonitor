@@ -65,7 +65,27 @@ data class RetPlan(
     val recommendations: List<RetRecommendation> = emptyList(),
     val actions: List<RetAction> = emptyList(),
     val assumptions: RetAssumptions = RetAssumptions(),
+    val thisYear: RetThisYear = RetThisYear(),
+    val rolling: RetRolling = RetRolling(),
 )
+
+/** What has to happen by December 31, on the whole year's income. */
+@Serializable
+data class RetThisYear(
+    val year: Int = 0, val daysLeft: Int = 0, val fractionLeft: Double = 0.0, val rothConversion: Double = 0.0, val conversionTax: Double = 0.0,
+    val conversionRate: Double = 0.0, val rmd: Double = 0.0, val qcd: Double = 0.0, val gainHarvestRoom: Double = 0.0, val taxableIncome: Double = 0.0,
+    val magi: Double = 0.0, val marginalRate: Double = 0.0, val bracket: Double = 0.0, val irmaaHeadroom: Double? = null, val notes: List<String> = emptyList(),
+)
+
+/** Every complete historical retirement period. [RetRollingPeriod.endWealth] is a [Total]. */
+@Serializable
+data class RetRolling(
+    val periods: Int = 0, val survived: Int = 0, val successRate: Double = 0.0, val firstStart: Int = 0, val lastStart: Int = 0,
+    val historyYears: Int = 0, val worst: List<RetRollingPeriod> = emptyList(), val note: String = "",
+)
+
+@Serializable
+data class RetRollingPeriod(val startYear: Int = 0, val survives: Boolean = false, val ruinAge: Int? = null, val endWealth: Double = 0.0)
 
 @Serializable
 data class RetHousehold(
@@ -87,6 +107,7 @@ data class RetHeadline(
     val currentSpending: Double = 0.0, val sustainableSpending80: Double = 0.0, val sustainableSpending90: Double = 0.0,
     val essentialCoveredPct: Double = 0.0, val guaranteedIncome: Double = 0.0, val essentialNeed: Double = 0.0, val guaranteedYear: Int = 0,
     val lifetimeTax: Double = 0.0, val lifetimeIrmaa: Double = 0.0, val effectiveTaxRate: Double = 0.0,
+    val samplingError: Double = 0.0, val warnings: List<String> = emptyList(),
     // [Total]
     val netWorth: Double = 0.0, val investable: Double = 0.0, val liabilities: Double = 0.0, val medianEndWealth: Double = 0.0,
     val p10EndWealth: Double = 0.0, val medianLegacy: Double = 0.0, val baseLegacy: Double = 0.0,
@@ -146,7 +167,7 @@ data class RetSsCurve(val label: String = "", val claimAge: Double = 0.0, val mo
 @Serializable
 data class RetRoth(
     val strategies: List<RetRothStrategy> = emptyList(), val recommended: String = "none", val applied: String = "none",
-    val plan: List<RetRothYear> = emptyList(), val thisYearAmount: Double = 0.0, val thisYearTax: Double = 0.0, val window: String = "",
+    val plan: List<RetRothYear> = emptyList(), val thisYearAmount: Double = 0.0, val thisYearTax: Double = 0.0, val thisYearRate: Double = 0.0, val window: String = "",
 )
 
 @Serializable
@@ -156,7 +177,7 @@ data class RetRothStrategy(
 )
 
 @Serializable
-data class RetRothYear(val year: Int = 0, val age: Int = 0, val amount: Double = 0.0, val bracket: Double = 0.0, val irmaaTier: Int = 0, val tax: Double = 0.0, val magi: Double = 0.0)
+data class RetRothYear(val year: Int = 0, val age: Int = 0, val amount: Double = 0.0, val bracket: Double = 0.0, val irmaaTier: Int = 0, val tax: Double = 0.0, val rate: Double = 0.0, val magi: Double = 0.0)
 
 @Serializable
 data class RetStrategy(val id: String = "", val name: String = "", val success: Double = 0.0, val lifetimeTax: Double = 0.0, val legacy: Double = 0.0, val legacyDelta: Double = 0.0)

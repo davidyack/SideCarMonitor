@@ -5,23 +5,71 @@
     "https://tax.colorado.gov/sites/tax/files/documents/ITT_Social_Security_Pensions_and_Annuities_Jan_2025.pdf (pension/annuity subtraction $20,000 at 55-64, $24,000 at 65+, per spouse; IRA/SEP/SIMPLE distributions qualify; full Social Security subtraction at 65+, and at 55-64 from 2025 when AGI is at most $75,000 single / $95,000 joint)",
     "https://content.leg.colorado.gov/sites/default/files/june-2026-forecast-for-posting-accessible_0.pdf (Legislative Council June 2026 forecast: no TABOR temporary rate cut in 2026 or 2027)",
     "https://leg.colorado.gov/ballots/graduated-income-tax-2/files/blue-book (Amendment 87, graduated rates from tax year 2027)",
-    "https://leg.colorado.gov/bills/sb25-136 (removing the pension subtraction caps: postponed indefinitely)"
+    "https://leg.colorado.gov/bills/sb25-136 (removing the pension subtraction caps: postponed indefinitely)",
+    "https://leg.colorado.gov/bills/hb25B-1001 (HB25B-1001 removes the 2026 sunset of C.R.S. 39-22-104(3)(o): the full federal QBI deduction is added back when federal AGI is over $500,000, or $1,000,000 on a joint return; a cliff, not a phase-out; not for Schedule F filers)"
   ],
   "note": "Amendment 87 (November 2026) passed according to news reports; an official certified result wasn't found when this file was written (December 2026), and the Blue Book doesn't say whether joint filers get different brackets, so the same brackets are used for every filing status. Re-check in early 2027.",
   "years": [
     {
       "year": 2026,
       "rate": 0.044,
-      "pensionSubtraction": { "age55to64": 20000, "age65plus": 24000 },
-      "socialSecurity": { "fullFrom": 65, "fullFrom55IfAgiUnderSingle": 75000, "fullFrom55IfAgiUnderJoint": 95000 }
+      "pensionSubtraction": {
+        "age55to64": 20000,
+        "age65plus": 24000
+      },
+      "socialSecurity": {
+        "fullFrom": 65,
+        "fullFrom55IfAgiUnderSingle": 75000,
+        "fullFrom55IfAgiUnderJoint": 95000
+      },
+      "qbiAddback": {
+        "agiSingle": 500000,
+        "agiJoint": 1000000
+      }
     },
     {
       "year": 2027,
       "rate": 0.044,
-      "brackets": [[0, 0.037], [25000, 0.042], [100000, 0.044], [500000, 0.074], [750000, 0.079], [1000000, 0.084]],
+      "brackets": [
+        [
+          0,
+          0.037
+        ],
+        [
+          25000,
+          0.042
+        ],
+        [
+          100000,
+          0.044
+        ],
+        [
+          500000,
+          0.074
+        ],
+        [
+          750000,
+          0.079
+        ],
+        [
+          1000000,
+          0.084
+        ]
+      ],
       "bracketsStatus": "Amendment 87 per news reports; not yet certified",
-      "pensionSubtraction": { "age55to64": 20000, "age65plus": 24000 },
-      "socialSecurity": { "fullFrom": 65, "fullFrom55IfAgiUnderSingle": 75000, "fullFrom55IfAgiUnderJoint": 95000 }
+      "pensionSubtraction": {
+        "age55to64": 20000,
+        "age65plus": 24000
+      },
+      "socialSecurity": {
+        "fullFrom": 65,
+        "fullFrom55IfAgiUnderSingle": 75000,
+        "fullFrom55IfAgiUnderJoint": 95000
+      },
+      "qbiAddback": {
+        "agiSingle": 500000,
+        "agiJoint": 1000000
+      }
     }
   ],
   "longTermCare": {

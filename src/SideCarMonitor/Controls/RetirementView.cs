@@ -81,7 +81,13 @@ public sealed partial class RetirementView : UserControl
         root.AddHandler(PointerWheelChangedEvent, new PointerEventHandler((_, _) => Interacted?.Invoke()), handledEventsToo: true);
         Content = root;
         _whatIfTimer.Tick += (_, _) => { _whatIfTimer.Stop(); _ = RunWhatIfAsync(); };
-        SizeChanged += (_, e) => { if (Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 40) Render(); };
+        // Re-render on a real width change, after the layout pass (re-rendering inside SizeChanged can cycle layout).
+        SizeChanged += (_, e) =>
+        {
+            if (Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 40 && _section != "profile")
+                DispatcherQueue?.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, Render);
+        };
+        Failed = (what, ex) => { try { _status.Text = $"⚠ {what}: {ex.Message}"; } catch { } };
     }
 
     public void Initialize(RetirementService? svc, RetirementAdvisor? advisor)
@@ -138,6 +144,9 @@ public sealed partial class RetirementView : UserControl
         return s;
     }
 
+    /// <summary>Where a failing button shows its error (set by the view; a handler must never take the kiosk down).</summary>
+    private static Action<string, Exception>? Failed;
+
     private static Button Btn(string text, string brush, Action onClick, string glyph = "")
     {
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -149,7 +158,11 @@ public sealed partial class RetirementView : UserControl
             CornerRadius = Res<CornerRadius>("SmallCorner"), Background = Res<Brush>(brush), Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
         };
         AutomationProperties.SetName(b, text);
-        b.Click += (_, _) => onClick();
+        b.Click += (_, _) =>
+        {
+            try { onClick(); }
+            catch (Exception ex) { Failed?.Invoke(text, ex); }
+        };
         return b;
     }
 
@@ -199,7 +212,16 @@ public sealed partial class RetirementView : UserControl
         RenderStatus();
         _body.Children.Clear();
         if (_svc is null) return;
-        var r = _svc.Results;
+        try { RenderBody(); }
+        catch (Exception ex)
+        {
+            _body.Children.Add(Card(Txt("⚠ Couldn't show this part of the plan: " + ex.Message, color: B(Bad))));
+        }
+    }
+
+    private void RenderBody()
+    {
+        var r = _svc!.Results;
         if (_section == "profile") { RenderProfile(); return; }
         if (r is null || !r.Ready)
         {
@@ -232,8 +254,9 @@ public sealed partial class RetirementView : UserControl
         var gauge = Gauge(h.Success, h.SuccessLow, h.SuccessHigh, 170 * s, h.Verdict);
         var gaugeCard = Card(Stack(
             Txt("Probability of success", "FontTitle", bold: true), gauge,
-            Muted($"Range {P(h.SuccessLow)}–{P(h.SuccessHigh)} · market model {P(h.ParametricSuccess)} · history 1928–2025 {P(h.HistoricalSuccess)}"),
-            Muted($"{h.Paths:N0} simulated lifetimes to age {r.Household.People.Max(p => p.LifeExpectancy)}")), SuccessColor(h.Success));
+            Muted($"Range across models {P(h.SuccessLow)}–{P(h.SuccessHigh)} · market model {P(h.ParametricSuccess)} · history 1928–2025 {P(h.HistoricalSuccess)}"
+                + (h.SamplingError > 0 ? $" · ±{(h.SamplingError * 100).ToString("0.#", Us)} pts sampling" : "")),
+            Muted($"{h.Paths:N0} simulated lifetimes to age {r.Household.People.Select(p => p.LifeExpectancy).DefaultIfEmpty(95).Max()}")), SuccessColor(h.Success));
         var answer = Card(Stack(
             Txt($"Can I retire at {h.RetireAge:0.#}?", "FontTitle", bold: true),
             Txt(h.CanRetireAnswer),
@@ -244,6 +267,11 @@ public sealed partial class RetirementView : UserControl
             Muted($"Guaranteed income (Social Security + pensions) covers {P(Math.Min(h.EssentialCoveredPct, 9.99))} of essential spending incl. healthcare from {h.GuaranteedYear}: {M(h.GuaranteedIncome)} of {M(h.EssentialNeed)} a year."),
             CoverBar(h.EssentialCoveredPct)));
         _body.Children.Add(Columns(gaugeCard, answer));
+        var warnings = h.Warnings.Where(w => !string.IsNullOrWhiteSpace(w)).Distinct().ToList();
+        if (warnings.Count > 0)
+            _body.Children.Add(Card(Stack(new UIElement[] { Txt("Filled in with assumptions", bold: true, color: B(Mid)) }
+                .Concat(warnings.Select(w => Txt("⚠ " + w, color: B(Mid)))).ToArray()), Mid));
+        if (ThisYearCard(r) is { } thisYear) _body.Children.Add(thisYear);
 
         var buckets = r.Buckets.Where(b => b.Pct > 0).Select(b => (b.Label, BucketColor(b.Type), b.Pct, T(b.Value))).ToList();
         _body.Children.Add(Columns(
@@ -255,6 +283,26 @@ public sealed partial class RetirementView : UserControl
                 .Concat(r.Recommendations.Take(4).Select(RecRow))
                 .Append(Btn("All actions", "PanelBorder", () => { _section = "actions"; Render(); })).ToArray()))));
         if (r.Problems.Count > 0) _body.Children.Add(Card(Stack(new UIElement[] { Txt("To make the plan sharper", bold: true) }.Concat(r.Problems.Select(p => Muted("• " + p, "FontBody"))).ToArray())));
+    }
+
+    /// <summary>What has to happen by December 31, on the whole year's income (hidden when there's nothing to do).</summary>
+    private UIElement? ThisYearCard(PlanResult r)
+    {
+        var t = r.ThisYear;
+        if (t is null || t.Year <= 0) return null;
+        var lines = new List<string>();
+        if (t.RothConversion >= 0.5) lines.Add($"Roth conversion: {M(t.RothConversion)}, adding about {M(t.ConversionTax)} in tax" + (t.ConversionRate > 0 ? $" ({P(t.ConversionRate, 1)} on it)" : "") + ".");
+        if (t.Rmd >= 0.5) lines.Add($"Required minimum distribution for the year: {M(t.Rmd)}" + (t.Qcd >= 0.5 ? $" (QCDs of {M(t.Qcd)} count toward it)" : "") + ".");
+        else if (t.Qcd >= 0.5) lines.Add($"Give {M(t.Qcd)} as QCDs straight from the IRA.");
+        if (t.GainHarvestRoom >= 0.5) lines.Add($"Long-term gains you can still realize with no added federal tax: {M(t.GainHarvestRoom)}.");
+        if (t.MarginalRate > 0) lines.Add($"Marginal rate on the next $1,000: {P(t.MarginalRate, 1)} federal + state" + (t.Bracket > 0 ? $" ({P(t.Bracket)} bracket)." : "."));
+        if (t.IrmaaHeadroom is { } ih && double.IsFinite(ih)) lines.Add($"MAGI room before the next Medicare premium tier ({t.Year + 2} premiums): {M(ih)}.");
+        lines.AddRange(t.Notes.Where(n => !string.IsNullOrWhiteSpace(n)));
+        if (lines.Count == 0) return null;
+        var c = Stack(Txt($"This year (by Dec 31, {t.Year})", "FontTitle", bold: true),
+            Muted((t.DaysLeft > 0 ? $"{t.DaysLeft} days left. " : "") + "These use the whole year's income" + (t.TaxableIncome >= 0.5 ? $" (taxable income about {M(t.TaxableIncome)}, MAGI {M(t.Magi)})." : ".")));
+        foreach (var l in lines) c.Children.Add(Txt("• " + l));
+        return Card(c, "#3B82F6");
     }
 
     private static string BucketColor(string type) => type switch
@@ -277,6 +325,7 @@ public sealed partial class RetirementView : UserControl
     private static UIElement CoverBar(double pct)
     {
         var g = new Grid { Height = 10 * RetirementCharts.Scale, CornerRadius = new CornerRadius(4 * RetirementCharts.Scale), Background = B("#2A3139") };
+        if (!double.IsFinite(pct)) pct = 0; // GridLength(NaN) throws
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Clamp(pct, 0.001, 1), GridUnitType.Star) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(0.001, 1 - Math.Min(1, pct)), GridUnitType.Star) });
         g.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle { Fill = B(pct >= 0.8 ? Good : pct >= 0.5 ? Mid : Bad) });
@@ -288,7 +337,7 @@ public sealed partial class RetirementView : UserControl
         var s = Stack(Txt($"{x.Priority}. {x.Title}", bold: true));
         var sub = new List<string>();
         if (x.Impact > 0 && x.ImpactLabel.Length > 0) sub.Add($"{M(x.Impact)} {x.ImpactLabel}");
-        if (x.Deadline is { } d) sub.Add($"by {DateOnly.Parse(d, CultureInfo.InvariantCulture):MMM d}");
+        if (x.Deadline is { } d && DateOnly.TryParse(d, CultureInfo.InvariantCulture, out var dd)) sub.Add($"by {dd:MMM d}");
         if (x.Consult is { } c) sub.Add($"with your {c}");
         if (sub.Count > 0) s.Children.Add(Muted(string.Join(" · ", sub)));
         return s;
@@ -299,7 +348,7 @@ public sealed partial class RetirementView : UserControl
     private void RenderCashFlow(PlanResult r)
     {
         var ys = r.Years;
-        var labels = ys.Select(y => $"{y.Ages[0]}").ToArray();
+        var labels = ys.Select(y => y.Ages.Length > 0 ? $"{y.Ages[0]}" : $"{y.Year}").ToArray();
         double[] V(Func<YearOut, double> f) => ys.Select(f).ToArray();
         var stacks = new List<Series>
         {
@@ -311,6 +360,7 @@ public sealed partial class RetirementView : UserControl
         var detail = new TextBlock { FontSize = F("FontBody"), TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) };
         void Tap(int i)
         {
+            if (i < 0 || i >= ys.Count) return;
             var y = ys[i];
             detail.Text = $"{y.Year} (age {string.Join("/", y.Ages)}): income — work {M(y.Wages + y.Business)}, Social Security {M(y.SsPrimary + y.SsSpouse)}, pensions {M(y.Pensions)}, RMDs {M(y.Rmd + y.Qcd)}; " +
                           $"withdrawals — taxable {M(y.WdTaxable)}, pre-tax {M(y.WdPretax)}, Roth {M(y.WdRoth)}, cash/HSA {M(y.WdCash + y.WdHsa)}; Roth conversion {M(y.Conversion)}. " +
@@ -396,14 +446,15 @@ public sealed partial class RetirementView : UserControl
         var roth = r.Roth;
         var strat = Stack(Txt("Roth conversions", "FontTitle", bold: true),
             Txt(roth.Recommended == "none" ? "Converting doesn't pay off enough in your plan." : $"Recommended: {Advisor.RothName(roth.Recommended).ToLowerInvariant()}{(roth.Window.Length > 0 ? $", {roth.Window}" : "")}." +
-                (roth.ThisYearAmount > 0 ? $" This year: about {M(roth.ThisYearAmount)} (tax ≈ {M(roth.ThisYearTax)})." : "")));
+                (roth.ThisYearAmount > 0 ? $" This year: about {M(roth.ThisYearAmount)} (tax ≈ {M(roth.ThisYearTax)}" + (roth.ThisYearRate > 0 ? $", {P(roth.ThisYearRate, 1)}" : "") + ")." : "")));
         strat.Children.Add(Table(["Strategy", "Converted", "Lifetime tax", "IRMAA", "Heirs' tax", "After-tax vs none", "Success"],
             roth.Strategies.Select(x => new[] { (x.Id == roth.Recommended ? "★ " : "") + x.Name, M(x.TotalConverted), M(x.LifetimeTax), M(x.LifetimeIrmaa), M(x.HeirsTax), Signed(x.LegacyDelta), P(x.Success) })));
         if (roth.Plan.Count > 0)
         {
             strat.Children.Add(Txt("Conversion plan", bold: true));
-            strat.Children.Add(Table(["Year", "Age", "Convert", "Bracket", "IRMAA tier", "Tax"],
-                roth.Plan.Take(14).Select(y => new[] { y.Year.ToString(Us), y.Age.ToString(Us), M(y.Amount), P(y.Bracket), y.IrmaaTier == 0 ? "standard" : $"tier {y.IrmaaTier}", M(y.Tax) })));
+            strat.Children.Add(Table(["Year", "Age", "Convert", "Bracket", "IRMAA tier", "Tax", "Rate"],
+                roth.Plan.Take(14).Select(y => new[] { y.Year.ToString(Us), y.Age.ToString(Us), M(y.Amount), P(y.Bracket), y.IrmaaTier == 0 ? "standard" : $"tier {y.IrmaaTier}", M(y.Tax), y.Rate > 0 ? P(y.Rate, 1) : "–" })));
+            strat.Children.Add(Muted("Tax = what the conversion adds (federal + state, incl. Social Security taxation and phase-outs); rate = tax ÷ amount."));
         }
         _body.Children.Add(Card(strat));
 
@@ -475,6 +526,16 @@ public sealed partial class RetirementView : UserControl
             grid.Children.Add(card);
         }
         _body.Children.Add(Card(Stack(Txt("Stress tests", "FontTitle", bold: true), grid)));
+        if (r.Rolling is { Periods: > 0 } ro)
+        {
+            var rc = Stack(Txt("Every historical retirement period", "FontTitle", bold: true),
+                Txt($"{ro.Survived} of {ro.Periods} retirements starting {ro.FirstStart}–{ro.LastStart} last ({P(ro.SuccessRate)})."
+                    + (ro.HistoryYears > 0 ? $" Each uses {ro.HistoryYears} years of actual history." : "")));
+            if (ro.Worst.Count > 0)
+                rc.Children.Add(Table(["Starting in", "Outcome", "Left at the end"], ro.Worst.Select(w => new[] { w.StartYear.ToString(Us), w.Survives ? "lasts" : w.RuinAge is { } a ? $"runs out at {a}" : "runs short", T(w.EndWealth) })));
+            if (ro.Note.Length > 0) rc.Children.Add(Muted(ro.Note));
+            _body.Children.Add(Card(rc));
+        }
         var gr = r.Guardrails;
         _body.Children.Add(Columns(
             Card(Stack(Txt("Spending guardrails", "FontTitle", bold: true),

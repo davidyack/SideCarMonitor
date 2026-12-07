@@ -14,7 +14,10 @@
     "hsa": "https://www.irs.gov/pub/irs-drop/rp-25-19.pdf (Rev. Proc. 2025-19; the 55+ catch-up of $1,000 is statutory, IRC 223(b)(3))",
     "sep": "https://www.irs.gov/publications/p560 (25% of compensation, about 20% of net self-employment earnings; not re-verified for this year)",
     "estate": "https://www.irs.gov/pub/irs-drop/rp-25-32.pdf",
-    "qcd": "https://www.irs.gov/pub/irs-drop/n-25-67.pdf (IRC 408(d)(8) indexed limit)"
+    "qcd": "https://www.irs.gov/pub/irs-drop/n-25-67.pdf (IRC 408(d)(8) indexed limit)",
+    "qbi": "https://www.irs.gov/pub/irs-drop/rp-25-32.pdf (Rev. Proc. 2025-32 sec. 4.26 thresholds; sec. 2.12 OBBBA $75,000/$150,000 phase-in and the $400 minimum for $1,000+ of active QBI, IRC 199A(i))",
+    "charitable": "https://www.law.cornell.edu/uscode/text/26/170 (170(p) non-itemizer $1,000/$2,000, cash to 170(b)(1)(A) charities, not DAFs; 170(b)(1)(I) 0.5% floor) ; https://www.law.cornell.edu/uscode/text/26/68 (2/37 limitation in the 37% bracket); OBBBA secs. 70424-70425, tax years after 2025",
+    "irmaaTopTier": "https://www.law.cornell.edu/uscode/text/42/1395r (i)(3)(C) and (i)(5)(C): top tier frozen through 2027, CPI-U indexed from 2028"
   },
   "ordinary": {
     "single": [
@@ -246,5 +249,19 @@
     "exclusion": 15000000,
     "annualGiftExclusion": 19000,
     "topRate": 0.4
+  },
+  "qbi": {
+    "thresholdSingle": 201750,
+    "thresholdJoint": 403500,
+    "phaseInSingle": 75000,
+    "phaseInJoint": 150000,
+    "minimumDeduction": 400,
+    "minimumActiveQbi": 1000
+  },
+  "charitable": {
+    "nonItemizerSingle": 1000,
+    "nonItemizerJoint": 2000,
+    "itemizerFloorPctOfAgi": 0.005,
+    "itemizedBenefitCapRate": 0.35
   }
 }
