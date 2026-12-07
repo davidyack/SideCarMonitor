@@ -784,6 +784,8 @@ public static partial class PortfolioConcerns
         }
     }
 
+    public static string SectorEtfFor(string sector) => SectorEtf(sector);
+
     private static string SectorEtf(string sector) => sector switch
     {
         "Technology" => "XLK", "Energy" => "XLE", "Financial Services" => "XLF", "Healthcare" => "XLV", "Industrials" => "XLI",

@@ -28,7 +28,7 @@ public sealed partial class StocksPage : UserControl
     private static double Font(string key) => Res<double>(key);
     private static readonly CultureInfo Us = CultureInfo.GetCultureInfo("en-US");
 
-    private enum View { Overview, Portfolio, Holding, AddPortfolio, RenamePortfolio, HoldingForm, Review, Screenshots, AddToPortfolio }
+    private enum View { Overview, Portfolio, Holding, AddPortfolio, RenamePortfolio, HoldingForm, Review, Screenshots, AddToPortfolio, Drill }
 
     // Privacy: the account totals (the total across portfolios and each portfolio's value, and the portfolio value
     // sparkline) show as Masked until the eye is tapped; today's change, gains / losses and per-holding values always show.
@@ -103,7 +103,13 @@ public sealed partial class StocksPage : UserControl
         public decimal? Rate;
         public bool NoQuote;                // a stock that didn't quote, turned into Other with the file's price
         public decimal? FilePrice;          // the file's price per share (used when a stock turns out not to quote)
+        public DateOnly? Acquired;          // earliest lot / acquired date when the file has one
+        public List<TaxLot>? Lots;          // tax lots from a cost-basis export
     }
+
+    // "Update cost basis only": the review only sets cost basis (and acquired / lots) on holdings already in the
+    // portfolio; shares never change, nothing is added or removed.
+    private bool _basisMode;
 
     private readonly TextBlock _title = new() { FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly TextBlock _subtitle = new() { TextTrimming = TextTrimming.CharacterEllipsis };
@@ -287,11 +293,13 @@ public sealed partial class StocksPage : UserControl
         switch (_view)
         {
             case View.Overview: HomeRequested?.Invoke(); break;
+            case View.Drill: DrillBack(); break;
             case View.Portfolio: _tab = Tab.Accounts; Go(View.Overview); break;
             case View.Holding or View.RenamePortfolio or View.AddToPortfolio: Go(View.Portfolio); break;
             case View.HoldingForm: Go(_editing is not null && _symbol is not null ? View.Holding : _pid is not null && _svc?.Find(_pid) is not null ? View.Portfolio : View.Overview); break;
-            case View.Review: Go(_reviewTarget is not null && _svc?.Find(_reviewTarget) is not null ? View.Portfolio : View.Overview); break;
+            case View.Review: _basisMode = false; Go(_reviewTarget is not null && _svc?.Find(_reviewTarget) is not null ? View.Portfolio : View.Overview); break;
             case View.Screenshots:
+                if (!_shotsAdding) _basisMode = false;
                 _shots.Clear();
                 Go(_shotsAdding ? View.Review : _shotsTarget is not null && _svc?.Find(_shotsTarget) is not null ? View.Portfolio : View.Overview);
                 break;
@@ -324,6 +332,7 @@ public sealed partial class StocksPage : UserControl
             case View.Review: RenderReview(); break;
             case View.Screenshots: RenderScreenshots(); break;
             case View.AddToPortfolio: RenderAddToPortfolio(); break;
+            case View.Drill: RenderDrill(); break;
         }
         _scroll.ChangeView(null, top ? 0 : offset, null, disableAnimation: true);
     }
@@ -677,9 +686,12 @@ public sealed partial class StocksPage : UserControl
         _subtitle.Text = "Stocks, ETFs, cash, CDs and bonds, or anything else with a price";
         var row = new StackPanel { Spacing = 8 };
         row.Children.Add(Wide(Btn("", "Enter a holding", "TileCobalt", () => { _editing = null; _symbol = null; _form.Clear(); _formKind = HoldingKinds.Stock; Go(View.HoldingForm); })));
-        row.Children.Add(Wide(Btn("", "Import a CSV from your broker", "TileSteel", () => _ = ImportCsvAsync(p.Id))));
-        row.Children.Add(Wide(Btn("", "Read screenshots of your holdings", "TileSteel", () => _ = ImportScreenshotAsync(p.Id, paste: false))));
-        row.Children.Add(Wide(Btn("", "Paste a screenshot from the clipboard", "TileSteel", () => _ = ImportScreenshotAsync(p.Id, paste: true))));
+        row.Children.Add(Wide(Btn("", "Import a CSV from your broker", "TileSteel", () => { _basisMode = false; _ = ImportCsvAsync(p.Id); })));
+        row.Children.Add(Wide(Btn("", "Read screenshots of your holdings", "TileSteel", () => { _basisMode = false; _ = ImportScreenshotAsync(p.Id, paste: false); })));
+        row.Children.Add(Wide(Btn("", "Paste a screenshot from the clipboard", "TileSteel", () => { _basisMode = false; _ = ImportScreenshotAsync(p.Id, paste: true); })));
+        row.Children.Add(Label("Update cost basis only (never changes shares)"));
+        row.Children.Add(Wide(Btn("", "From a cost-basis or gain/loss export (CSV)", "TileSteel", () => { _basisMode = true; _ = ImportCsvAsync(p.Id); })));
+        row.Children.Add(Wide(Btn("", "From screenshots of a cost-basis page", "TileSteel", () => { _basisMode = true; _ = ImportScreenshotAsync(p.Id, paste: false); })));
         row.Children.Add(Wide(Btn("", "Cancel", "PanelBorder", () => Go(View.Portfolio))));
         _body.Children.Add(row);
     }
@@ -796,6 +808,14 @@ public sealed partial class StocksPage : UserControl
         priceRow.Children.Add(Figure("Day change", q?.Change is { } ch ? $"{Arrow(ch)} {Money(ch, signed: true)} ({Pct(q.ChangePercent)})" : "--", q?.Change));
         if (q?.TradeTime is { } tt) priceRow.Children.Add(Figure("Last trade", tt.ToLocalTime().ToString(tt.ToLocalTime().Date == DateTime.Today ? "h:mm tt" : "ddd MMM d h:mm tt", Us), null));
         _body.Children.Add(Panel(priceRow));
+        if (Drilldowns is not null)
+        {
+            var scen = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            scen.Children.Add(Btn("", "Scenarios: exit, trim, hold, add, double", "TileCobalt", () => OpenDrill($"/api/stocks/scenarios/{Uri.EscapeDataString(h.Symbol)}?portfolio={Uri.EscapeDataString(v.Portfolio.Id)}")));
+            if (Insights?.RiskShareOf(h.Symbol) is { } rs && snap.Total.Holdings.FirstOrDefault(x => x.Symbol == h.Symbol)?.Weight is { } twAll)
+                scen.Children.Add(Caption($"{twAll:0.#}% of the money · {rs:0.#}% of the portfolio's risk", rs >= 2 * (double)twAll && rs >= 8 ? "TileAmber" : "MutedText"));
+            _body.Children.Add(scen);
+        }
 
         // Chart with range chips.
         var chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -1064,6 +1084,7 @@ public sealed partial class StocksPage : UserControl
         _form["price"] = Num(h.Price);
         _form["rate"] = Num(h.Rate);
         _form["maturity"] = h.Maturity?.ToString("yyyy-MM-dd") ?? "";
+        _form["pays"] = h.CouponFrequency ?? "";
         _form["acquired"] = h.Acquired?.ToString("yyyy-MM-dd") ?? "";
         _form["note"] = h.Note ?? "";
         Go(View.HoldingForm);
@@ -1188,6 +1209,16 @@ public sealed partial class StocksPage : UserControl
             Pair("Face value", Field("face", "e.g. 10,000", number: true), "Price (% of par)", Field("price", "e.g. 99.85", number: true));
             Pair("Or current value", Field("value", "Optional", number: true), "Total cost", Field("total", "Optional", number: true));
             Pair("Rate (%)", Field("rate", "e.g. 4.5", number: true), "Maturity", DateField("maturity", "Maturity date"));
+            var pays = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            foreach (var (fid, flabel) in new[] { ("", "Auto (by term)") }.Concat(SideCarTasks.CouponFrequency.All.Select(f => (f, SideCarTasks.CouponFrequency.Label(f)))))
+                pays.Children.Add(Btn("", flabel, FormText("pays") == fid ? "TileCobalt" : "PanelBorder", () => { _form["pays"] = fid; Render(top: false); }));
+            form.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            form.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var paysLabel = Label("Pays interest (auto: semiannual over a year, at maturity for a year or less)");
+            Grid.SetRow(paysLabel, nextRow); Grid.SetColumnSpan(paysLabel, 2); form.Children.Add(paysLabel);
+            var paysRow = HScroll(pays);
+            Grid.SetRow(paysRow, nextRow + 1); Grid.SetColumnSpan(paysRow, 2); form.Children.Add(paysRow);
+            nextRow += 2;
             first = name;
         }
         else
@@ -1261,6 +1292,7 @@ public sealed partial class StocksPage : UserControl
                 var terms = HoldingKinds.ParseTerms(name);
                 holding.Rate ??= terms.Rate;
                 holding.Maturity ??= terms.Maturity;
+                holding.CouponFrequency = SideCarTasks.CouponFrequency.Normalize(FormText("pays"));
                 holding.CostPerShare = StockImportReview.FixedUnitCost(total, null, face);
                 holding.Acquired = null;
                 break;
@@ -1364,7 +1396,7 @@ public sealed partial class StocksPage : UserControl
             try { text = await File.ReadAllTextAsync(file.Path); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { _note = $"Couldn't read {file.Name}."; Render(top: true); return; }
         }
-        var result = HoldingsCsv.Parse(text);
+        var result = _basisMode ? HoldingsCsv.ParseBasis(text) : HoldingsCsv.Parse(text);
         StartReview(target, result.Rows, $"{file.Name} ({result.Format})", result.Warnings);
     }
 
@@ -1601,7 +1633,22 @@ public sealed partial class StocksPage : UserControl
             Maturity = x.Maturity,
             Rate = x.Rate,
             FilePrice = r.Price ?? HoldingKinds.PriceFromValue(HoldingKinds.Other, r.Value, r.Shares),
+            Acquired = x.Acquired,
+            Lots = x.Lots?.ToList(),
         };
+    }
+
+    /// <summary>The review's "Cost basis" note for a row against the holding already in the target portfolio:
+    /// "new" (none before), "changed" (different), or null (same, unknown or not held).</summary>
+    private string? BasisNote(ReviewRow r)
+    {
+        if (_reviewTarget is not { } t || _svc?.Find(t) is not { } p || r.Kind == HoldingKinds.Cash) return null;
+        var cost = HoldingsCsv.Number(r.Cost) ?? (r.TotalCost is { } tc && HoldingsCsv.Number(r.Shares) is { } n && n > 0 ? tc / n : null);
+        if (cost is not > 0) return null;
+        var held = p.Holdings.FirstOrDefault(h => h.Symbol.Equals(StockMath.NormalizeSymbol(r.Symbol), StringComparison.OrdinalIgnoreCase));
+        if (held is null) return _basisMode ? "not held: skipped" : null;
+        if (held.CostPerShare is not { } old) return $"new ({cost.Value.ToString("0.00##", Us)}/sh)";
+        return Math.Abs(old - cost.Value) > 0.005m ? $"changed ({old.ToString("0.00##", Us)} → {cost.Value.ToString("0.00##", Us)})" : null;
     }
 
     /// <summary>Re-encodes any picture as a JPEG no bigger than 2400 px on the long side (what Vision reads best).</summary>
@@ -1689,14 +1736,15 @@ public sealed partial class StocksPage : UserControl
 
     private void RenderReview()
     {
-        _title.Text = "Review import";
-        _subtitle.Text = $"{_review.Count} row{(_review.Count == 1 ? "" : "s")} from {_reviewSource} · nothing is saved until you tap Save";
+        _title.Text = _basisMode ? "Update cost basis" : "Review import";
+        _subtitle.Text = $"{_review.Count} row{(_review.Count == 1 ? "" : "s")} from {_reviewSource} · " + (_basisMode ? "only cost basis changes: shares never do" : "nothing is saved until you tap Save");
+        if (_basisMode && _reviewTarget is null) _reviewTarget = _pid ?? _svc!.Portfolios.FirstOrDefault()?.Id;
 
         // Where it goes.
         var target = new StackPanel { Spacing = 8 };
         target.Children.Add(Label("Save into"));
         var chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        chips.Children.Add(Btn("", "New portfolio", _reviewTarget is null ? "TileCobalt" : "PanelBorder", () => { _reviewTarget = null; Render(top: false); }));
+        chips.Children.Add(Btn("", "New portfolio", _reviewTarget is null ? "TileCobalt" : "PanelBorder", () => { _reviewTarget = null; Render(top: false); }) is var np && !_basisMode ? np : new Button { Visibility = Visibility.Collapsed });
         foreach (var p in _svc!.Portfolios)
             chips.Children.Add(Btn("", p.Name, _reviewTarget == p.Id ? "TileCobalt" : "PanelBorder", () => { _reviewTarget = p.Id; Render(top: false); }));
         target.Children.Add(HScroll(chips));
@@ -1706,6 +1754,8 @@ public sealed partial class StocksPage : UserControl
             name.TextChanged += (_, _) => _reviewNewName = name.Text;
             target.Children.Add(name);
         }
+        else if (_basisMode)
+            target.Children.Add(Caption("Sets cost basis (and the acquired date and lots when the file has them) on holdings already in this portfolio. Shares, holdings and everything else stay as they are.", "MutedText"));
         else
         {
             // Re-importing the same account: update what's already there instead of adding to it.
@@ -1810,7 +1860,8 @@ public sealed partial class StocksPage : UserControl
             }
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             var flag = Flag(r);
-            if (flag is not null) info.Children.Add(Text("⚠ " + flag, "FontCaption", flag is "No cost basis" or "Checking…" ? "MutedText" : "TileAmber"));
+            if (flag is not null && !_basisMode) info.Children.Add(Text("⚠ " + flag, "FontCaption", flag is "No cost basis" or "Checking…" ? "MutedText" : "TileAmber"));
+            if (BasisNote(r) is { } bn) info.Children.Add(Text("Cost basis: " + bn + (r.Lots is { Count: > 1 } lots ? $" · {lots.Count} lots" : "") + (r.Acquired is { } acq ? $" · since {acq.ToString("MMM yyyy", Us)}" : ""), "FontCaption", "AccentText"));
             var desc = (r.Kind == HoldingKinds.Stock ? _reviewQuotes?.GetValueOrDefault(StockMath.NormalizeSymbol(r.Symbol))?.Description : null) ?? r.Description;
             var pictureNote = r.Picture > 0 && manyPictures ? $"Picture {r.Picture}" : null;
             var terms = r.Kind == HoldingKinds.Fixed
@@ -1878,13 +1929,27 @@ public sealed partial class StocksPage : UserControl
         if (_saveButton?.Content is StackPanel sp && sp.Children.OfType<TextBlock>().FirstOrDefault() is { } t)
         {
             var n = _review.Count(r => r.Include);
-            t.Text = n == 0 ? "Tick holdings to save" : $"Save {n} holding{(n == 1 ? "" : "s")}";
+            t.Text = n == 0 ? "Tick holdings to save" : _basisMode ? $"Update cost basis on {n} holding{(n == 1 ? "" : "s")}" : $"Save {n} holding{(n == 1 ? "" : "s")}";
             _saveButton.IsEnabled = n > 0;
         }
     }
 
     private void SaveReview()
     {
+        if (_basisMode)
+        {
+            if (_reviewTarget is not { } bt || _svc!.Find(bt) is null) { _note = "Pick the portfolio to update."; Render(top: true); return; }
+            var rows = _review.Where(r => r.Include && r.Kind != HoldingKinds.Cash).Select(r => new StocksService.BasisRow(r.Symbol, r.Kind, r.Description, HoldingsCsv.Number(r.Shares), r.Maturity,
+                r.TotalCost, HoldingsCsv.Number(r.Cost), r.Acquired, r.Lots)).ToList();
+            var outcome = _svc.UpdateBasis(bt, rows);
+            _pid = bt;
+            _note = $"Updated cost basis on {outcome.Updated} holding{(outcome.Updated == 1 ? "" : "s")}" + (outcome.Unchanged > 0 ? $", {outcome.Unchanged} already right" : "") +
+                    (outcome.NotHeld.Count > 0 ? $"; not in this portfolio: {string.Join(", ", outcome.NotHeld.Take(8))}" : "") + ". Shares weren't changed.";
+            _review = [];
+            _basisMode = false;
+            Go(View.Portfolio);
+            return;
+        }
         var holdings = ReviewHoldings(out var skipped);
         if (holdings.Count == 0) { _note = "Nothing to save: tick rows with a symbol (or name) and an amount."; Render(top: true); return; }
         var existing = _reviewTarget is { } t && _svc!.Find(t) is not null;
@@ -1918,7 +1983,7 @@ public sealed partial class StocksPage : UserControl
             if (r.Kind == HoldingKinds.Stock)
             {
                 if (sym.Length == 0 || sym.Contains(' ')) { skipped++; continue; }
-                holdings.Add(new StocksService.Holding { Symbol = sym, Shares = n.Value, CostPerShare = cost is >= 0 ? cost : null, Note = note });
+                holdings.Add(new StocksService.Holding { Symbol = sym, Shares = n.Value, CostPerShare = cost is >= 0 ? cost : null, Note = note, Acquired = r.Acquired, Lots = r.Lots });
                 continue;
             }
             var key = HoldingKinds.KeyFor(r.Kind, sym.Contains(' ') ? "" : sym, r.Description);

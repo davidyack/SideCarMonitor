@@ -844,6 +844,7 @@ public sealed partial class Gateway : IAsyncDisposable
         MapWorkStream(app);
         MapScheduled(app);
         MapStocks(app);
+        MapDrilldowns(app);
         MapRetirement(app); // Retirement planner (Gateway.Retirement.cs)
         // What the phone's home tiles show: unread signal and the newest one per feed, and the house at a glance.
         app.MapGet("/api/summary", async () =>

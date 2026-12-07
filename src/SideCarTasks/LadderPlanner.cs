@@ -3,7 +3,7 @@ using System.Globalization;
 namespace SideCarTasks;
 
 /// <summary>One CD / bond in the ladder (face value, coupon %, maturity); <see cref="Account"/> is the account's name.</summary>
-public sealed record LadderCd(string Symbol, string? Name, string Account, decimal Face, decimal? Rate, DateOnly Maturity, string? PortfolioId = null);
+public sealed record LadderCd(string Symbol, string? Name, string Account, decimal Face, decimal? Rate, DateOnly Maturity, string? PortfolioId = null, string? CouponFrequency = null);
 
 /// <summary>A yield curve point: years to maturity and yield in percent.</summary>
 public sealed record CurvePoint(double Years, double Yield);
@@ -25,9 +25,9 @@ public sealed record LadderInput
 }
 
 public sealed record LadderMove(string Source, string? Name, DateOnly Available, decimal Amount, int RungYear, double TermYears, double Rate);
-public sealed record LadderYear(int Year, decimal Face, decimal? AvgRate, bool Thin, bool Heavy, bool Target);
+public sealed record LadderYearRow(int Year, decimal Face, decimal? AvgRate, bool Thin, bool Heavy, bool Target);
 public sealed record LadderMonth(DateOnly Month, decimal Face);
-public sealed record LadderShape(IReadOnlyList<LadderYear> Years, IReadOnlyList<LadderMonth> NextMonths, double AvgMaturityYears, decimal IncomePerYear,
+public sealed record LadderShape(IReadOnlyList<LadderYearRow> Years, IReadOnlyList<LadderMonth> NextMonths, double AvgMaturityYears, decimal IncomePerYear,
     decimal MaturingNext12, double ShareWithin24Months, decimal IncomeAtRiskPerPoint);
 public sealed record EarlySale(int Year, decimal Excess);
 public sealed record LadderPlan(string Id, string Label, string Description, IReadOnlyList<LadderMove> Moves, LadderShape After, IReadOnlyList<EarlySale> EarlySales,
@@ -92,7 +92,7 @@ public static class LadderPlanner
     {
         var future = items.Where(i => i.Face > 0).ToList();
         var byYear = future.GroupBy(i => Math.Max(today.Year, i.Maturity.Year)).ToDictionary(g => g.Key, g => g.ToList());
-        var years = new List<LadderYear>();
+        var years = new List<LadderYearRow>();
         if (byYear.Count > 0 || target is not null)
         {
             var first = Math.Min(byYear.Count > 0 ? byYear.Keys.Min() : int.MaxValue, target is { } t1 ? today.Year + t1.First : int.MaxValue);
@@ -107,7 +107,7 @@ public static class LadderPlanner
                 var rated = l.Where(i => i.Rate is not null).ToList();
                 decimal? rate = rated.Count > 0 ? Math.Round((decimal)rated.Sum(i => i.Rate!.Value * (double)i.Face) / Math.Max(1m, rated.Sum(i => i.Face)), 2) : null;
                 var isTarget = target is { } t && y >= today.Year + t.First && y <= today.Year + t.Last;
-                years.Add(new LadderYear(y, Math.Round(face, 0), rate, y > today.Year && avg > 0 && face < avg * 0.5m, y > today.Year && avg > 0 && face > avg * 1.75m, isTarget));
+                years.Add(new LadderYearRow(y, Math.Round(face, 0), rate, y > today.Year && avg > 0 && face < avg * 0.5m, y > today.Year && avg > 0 && face > avg * 1.75m, isTarget));
             }
         }
         var months = new List<LadderMonth>();
@@ -249,4 +249,38 @@ public static class LadderPlanner
     }
 
     public static string Money(decimal v) => (v < 0 ? "-" : "") + "$" + Math.Abs(Math.Round(v)).ToString("#,0", Us);
+
+    /// <summary>
+    /// The U.S. Treasury's daily par yield curve CSV (home.treasury.gov, "Date","1 Mo","1.5 Month","2 Mo","3 Mo",…,"30 Yr";
+    /// newest row first): the newest dated row as curve points (years, yield %). Null when nothing parses.
+    /// </summary>
+    public static (DateOnly Date, List<CurvePoint> Points)? ParseTreasuryCsv(string? csv)
+    {
+        if (string.IsNullOrWhiteSpace(csv)) return null;
+        var lines = csv.Replace("\r", "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        if (lines.Length < 2) return null;
+        static string[] Cells(string l) => l.Split(',').Select(c => c.Trim().Trim('"')).ToArray();
+        var head = Cells(lines[0]);
+        var years = head.Select(h =>
+        {
+            var parts = h.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2 || !double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var n)) return (double?)null;
+            var unit = parts[1].ToLowerInvariant();
+            return unit.StartsWith("mo") ? n / 12 : unit.StartsWith("yr") || unit.StartsWith("year") ? n : unit.StartsWith("wk") || unit.StartsWith("week") ? n / 52 : null;
+        }).ToArray();
+        (DateOnly, List<CurvePoint>)? best = null;
+        foreach (var line in lines.Skip(1))
+        {
+            var c = Cells(line);
+            if (c.Length == 0 || !DateTime.TryParse(c[0], CultureInfo.GetCultureInfo("en-US"), DateTimeStyles.None, out var dt)) continue;
+            var pts = new List<CurvePoint>();
+            for (var i = 1; i < c.Length && i < years.Length; i++)
+                if (years[i] is { } y && double.TryParse(c[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && v > 0 && v < 25)
+                    pts.Add(new CurvePoint(Math.Round(y, 4), v));
+            if (pts.Count < 3) continue;
+            var d = DateOnly.FromDateTime(dt);
+            if (best is null || d > best.Value.Item1) best = (d, pts.OrderBy(p => p.Years).ToList());
+        }
+        return best;
+    }
 }

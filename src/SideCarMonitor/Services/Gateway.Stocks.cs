@@ -105,6 +105,8 @@ public sealed partial class Gateway
                 maturitySummary = iv?.Maturities,
                 // Concerns & recommended actions: rule findings (masked, by severity), the advisor's verdict and changes.
                 concerns = iv?.Concerns,
+                // Risk, position by position: percentages; riskBlocks is the panel as a drill-down document's blocks.
+                risk = iv?.Risk, riskBlocks = Drilldowns?.RiskBlocks(),
             },
             portfolios = snap.Portfolios.Select(v => new
             {
@@ -160,6 +162,10 @@ public sealed partial class Gateway
                     daysToMaturity = HoldingKinds.DaysToMaturity(held?.Maturity, DateOnly.FromDateTime(DateTime.Today)),
                     maturityNote = HoldingKinds.MaturityNote(held?.Maturity, DateOnly.FromDateTime(DateTime.Today)),
                     monitor = held?.Monitored == true, canMonitor = StocksService.CanMonitor(kind),
+                    riskShare = Insights?.RiskShareOf(h.Symbol),
+                    couponFrequency = kind == HoldingKinds.Fixed ? held?.CouponFrequency : null,
+                    pays = kind == HoldingKinds.Fixed ? CouponFrequency.Label(CouponFrequency.Effective(held?.CouponFrequency, held?.Maturity)) : null,
+                    lots = held?.Lots?.Count,
                 };
             }),
         };
@@ -273,7 +279,18 @@ public sealed partial class Gateway
             Acquired = b.ContainsKey("acquired") ? Date(b, "acquired") : existing?.Acquired, Note = note,
             Kind = manual ? kind : null, Name = name, Price = price, AsOf = manual ? asOf : null,
             Maturity = kind == HoldingKinds.Fixed ? maturity : null, Rate = kind == HoldingKinds.Fixed ? rate : null,
+            CouponFrequency = kind != HoldingKinds.Fixed ? null : b.ContainsKey("couponFrequency") ? CouponFrequency.Normalize(Str(b, "couponFrequency")) : existing?.CouponFrequency,
+            Lots = existing?.Lots,
         }, null);
+    }
+
+    /// <summary>Tax lots from a row ({lots: [{acquired, shares, cost}]}), at most 200; null without any.</summary>
+    private static List<TaxLot>? LotsFrom(JsonObject o)
+    {
+        if (o["lots"] is not JsonArray a || a.Count == 0) return null;
+        var lots = a.OfType<JsonObject>().Take(200).Select(l => (Shares: Dec(l, "shares"), Cost: Dec(l, "cost"), Date: Date(l, "acquired")))
+            .Where(l => l.Shares is > 0 && l.Cost is >= 0).Select(l => new TaxLot(l.Date, l.Shares!.Value, l.Cost!.Value)).ToList();
+        return lots.Count > 0 ? lots : null;
     }
 
     private static bool PositionFiles_IsBad(string symbol) => SideCarTasks.PositionFiles.FileName(symbol) is null;
@@ -315,6 +332,7 @@ public sealed partial class Gateway
             symbol = r.Symbol, description = r.Description, shares = r.Shares, costPerShare = r.CostPerShare, totalCost = r.TotalCost,
             isCash = r.IsCash, account = r.Account, known = r.Known, include = r.Include, flag = r.Flag, picture = r.Picture,
             kind = r.Kind, price = r.Price, value = R(r.Value), maturity = r.Maturity?.ToString("yyyy-MM-dd"), rate = r.Rate,
+            acquired = r.Acquired?.ToString("yyyy-MM-dd"), lots = r.Lots?.Select(l => new { acquired = l.Acquired?.ToString("yyyy-MM-dd"), shares = l.Shares, cost = l.Cost }),
         }),
         pictures,
     };
@@ -331,7 +349,7 @@ public sealed partial class Gateway
         var kind = Str(o, "kind") is { } k ? HoldingKinds.Normalize(k) : (B("isCash") ?? false) ? HoldingKinds.Cash : HoldingKinds.Stock;
         return new ReviewedHolding(sym, Cut("description", 200), Dec(o, "shares"), Dec(o, "costPerShare"), Dec(o, "totalCost"),
             kind == HoldingKinds.Cash, Cut("account", 100), B("known"), B("include") ?? false, Cut("flag", 120), picture,
-            kind, Dec(o, "price"), Dec(o, "value"), Date(o, "maturity"), Dec(o, "rate"));
+            kind, Dec(o, "price"), Dec(o, "value"), Date(o, "maturity"), Dec(o, "rate"), Date(o, "acquired"), LotsFrom(o));
     }
 
     private void MapStocks(WebApplication app)
@@ -517,6 +535,18 @@ public sealed partial class Gateway
             if (b is null) return err!;
             if (b["rows"] is not JsonArray rows || rows.Count == 0) return Refuse("No rows to save");
             if (rows.Count > 500) return Refuse("That's more than 500 rows");
+            // mode "basis" ("Update cost basis only"): sets cost basis / acquired / lots on holdings already in the
+            // portfolio (matched like replace mode); never changes shares, never adds or removes holdings.
+            if (string.Equals(Str(b, "mode"), "basis", StringComparison.OrdinalIgnoreCase))
+            {
+                if (s.Find(id) is null) return Refuse("That portfolio doesn't exist", 404);
+                var basisRows = rows.OfType<JsonObject>().Where(o => o["include"] is not JsonValue iv || !iv.TryGetValue<bool>(out var inc) || inc)
+                    .Select(o => new StocksService.BasisRow(Str(o, "symbol") ?? "", Str(o, "kind"), Str(o, "name") ?? Str(o, "description"),
+                        Dec(o, "shares") ?? Dec(o, "faceValue"), Date(o, "maturity"), Dec(o, "totalCost"), Dec(o, "costPerShare") ?? Dec(o, "costBasisPerShare"), Date(o, "acquired"), LotsFrom(o)))
+                    .ToList();
+                var outcome = s.UpdateBasis(id, basisRows);
+                return Results.Json(new { ok = true, id, updated = outcome.Updated, unchanged = outcome.Unchanged, notHeld = outcome.NotHeld, saved = outcome.Updated });
+            }
             var holdings = new List<StocksService.Holding>();
             var skipped = new List<string>();
             var monitorFlags = new List<(string Symbol, bool On)>();
@@ -525,6 +555,7 @@ public sealed partial class Gateway
                 if (row is not JsonObject o) continue;
                 var (h, error) = HoldingFrom(o);
                 if (h is null) { skipped.Add($"{Str(o, "symbol") ?? "?"}: {error}"); continue; }
+                if (LotsFrom(o) is { } lots) h.Lots = lots;
                 holdings.Add(h);
                 if (MonitorFlag(o) is { } mon) monitorFlags.Add((h.Symbol, mon));
             }
@@ -641,7 +672,8 @@ public sealed partial class Gateway
                 catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException) { return Refuse("That request isn't valid JSON"); }
             }
             if (text.Trim().Length == 0) return Refuse("The file is empty");
-            var result = HoldingsCsv.Parse(text);
+            // ?basis=1: a cost-basis / lot-detail export for "Update cost basis only".
+            var result = req.Query["basis"] == "1" ? HoldingsCsv.ParseBasis(text) : HoldingsCsv.Parse(text);
             return Results.Json(await ReviewJson(result.Format, result.Rows, result.Warnings, ct));
         });
 

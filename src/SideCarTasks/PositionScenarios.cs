@@ -74,7 +74,7 @@ public sealed record AnalogResult(double Threshold, double CurrentDrawdown, int 
 
 public sealed record ScenarioView(string Action, string Headline, string Text, string Confidence, decimal? AddBelow, decimal? ConfirmAbove);
 
-public sealed record ScenarioResult(string Symbol, decimal Price, ScenarioDistribution Distribution, IReadOnlyList<ScenarioAction> Actions, AnalogResult? Analogs,
+public sealed record PositionScenarioResult(string Symbol, decimal Price, ScenarioDistribution Distribution, IReadOnlyList<ScenarioAction> Actions, AnalogResult? Analogs,
     ScenarioView Recommendation, double DrawdownPct, bool Downtrend, decimal? Sma50, decimal? Sma200, double? GainPct, IReadOnlyList<string> Notes);
 
 /// <summary>
@@ -215,7 +215,7 @@ public static class PositionScenarios
     public static string Term(DateOnly? acquired, DateOnly today) =>
         acquired is not { } a ? "unknown" : today > a.AddYears(1) ? "long" : "short";
 
-    public static ScenarioResult Run(ScenarioInput input)
+    public static PositionScenarioResult Run(ScenarioInput input)
     {
         var notes = new List<string>();
         var (vol, expected, own, obs) = Estimate(input);
@@ -306,7 +306,7 @@ public static class PositionScenarios
         var view = Recommend(input, actions, dist, dd, downtrend, sma50, analogs, obs);
         if (!input.Rates.FromPlan) notes.Add("Tax uses assumed rates (" + input.Rates.Note + "); set up Retirement for yours.");
         if (input.TaxType is null) notes.Add("This account's tax type isn't set in Retirement: taxes are shown as if it were taxable.");
-        return new ScenarioResult(input.Symbol, price, dist, actions, analogs, view, Math.Round(dd, 1), downtrend, sma50 is { } a50 ? Math.Round(a50, 2) : null,
+        return new PositionScenarioResult(input.Symbol, price, dist, actions, analogs, view, Math.Round(dd, 1), downtrend, sma50 is { } a50 ? Math.Round(a50, 2) : null,
             sma200 is { } a200 ? Math.Round(a200, 2) : null, gainPct is { } g ? Math.Round(g, 1) : null, notes);
     }
 

@@ -186,6 +186,12 @@ public sealed class StocksSettings
     public int InsightsDailyTurns { get; set; } = 6;
     /// <summary>When the story is rewritten on trading days, Eastern time: after the open, midday, after the close.</summary>
     public string InsightsTimes { get; set; } = "10:00,12:30,16:30";
+    /// <summary>Position Scenarios analyst turns (scn-) a day, its own small budget; each symbol's analysis is cached for hours.</summary>
+    public int ScenariosDailyTurns { get; set; } = 8;
+    /// <summary>Hours an analyst view on a holding is reused before Scenarios researches it again.</summary>
+    public double ScenariosCacheHours { get; set; } = 4;
+    /// <summary>Risk tolerance when there's no retirement plan: conservative (6–8% volatility), moderate (9–11%) or growth (12–15%).</summary>
+    public string RiskTolerance { get; set; } = "moderate";
 }
 
 /// <summary>The master copy of the notes the desk and phone apps sync with (see NoteStore).</summary>

@@ -46,6 +46,8 @@ public sealed class StocksService
         public bool? Monitor { get; set; }
         /// <summary>Tax lots (date, shares, total cost) when a cost-basis import had them; null otherwise (older files).</summary>
         public List<TaxLot>? Lots { get; set; }
+        /// <summary>CD / bond interest frequency (<see cref="SideCarTasks.CouponFrequency"/>); null = by term (semiannual over a year, else at maturity).</summary>
+        public string? CouponFrequency { get; set; }
 
         [JsonIgnore] public bool Monitored => Monitor == true && HoldingKinds.Normalize(Kind) is HoldingKinds.Stock or HoldingKinds.Fixed;
 
@@ -171,14 +173,14 @@ public sealed class StocksService
         "This is a screenshot of a brokerage account's holdings or positions. Extract every position and reply with strict JSON only: " +
         "an array of objects {\"symbol\": string or null, \"name\": string or null, \"kind\": \"stock\" | \"cash\" | \"fixed\" | \"other\", " +
         "\"shares\": number or null, \"price\": number or null, \"currentValue\": number or null, \"costBasisPerShare\": number or null, " +
-        "\"totalCost\": number or null, \"maturity\": \"YYYY-MM-DD\" or null, \"rate\": number or null}. " +
+        "\"totalCost\": number or null, \"acquired\": \"YYYY-MM-DD\" or null, \"maturity\": \"YYYY-MM-DD\" or null, \"rate\": number or null, \"couponFrequency\": \"monthly\" | \"quarterly\" | \"semiannual\" | \"annual\" | \"maturity\" or null}. " +
         "kind: \"stock\" for stocks and ETFs, \"cash\" for cash, core cash, sweep and money-market funds, \"fixed\" for CDs, bonds, notes " +
         "and T-bills, \"other\" for mutual funds and anything else. Use the ticker symbol exactly as shown (not the company name); for a " +
         "CD or bond use its CUSIP if shown, else null; for cash use the money-market ticker if shown, else null. name is the description " +
         "as shown. shares is the quantity held (can be fractional; for a CD or bond the face value / par amount). price is the last price " +
         "as shown (for a CD or bond the price as a percent of par, e.g. 99.85). currentValue is the market value as shown (for cash, the " +
         "amount). costBasisPerShare is the average cost per share if it is shown, totalCost the total cost basis if it is shown; otherwise " +
-        "null. maturity and rate (coupon %, e.g. 4.5) for CDs and bonds when shown, including inside the description. " +
+        "null (on a cost-basis or unrealized gain/loss page, the cost basis column is totalCost and average cost / cost per share is costBasisPerShare). acquired is the purchase / open date when shown (the earliest if several lots). maturity, rate (coupon %, e.g. 4.5) and couponFrequency (how often interest pays) for CDs and bonds when shown, including inside the description. " +
         "Never work out cost from the price, market value or gain. Leave out totals rows and pending activity; include cash, money-market, " +
         "CD and bond rows. If no holdings are visible, reply []. Reply with the JSON array and nothing else.";
 
@@ -225,6 +227,7 @@ public sealed class StocksService
                 // Imported basis wins when present; never blank out a basis (or lots) the import didn't carry.
                 h.CostPerShare ??= p.Holdings[old].CostPerShare;
                 h.Lots ??= p.Holdings[old].Lots;
+                h.CouponFrequency ??= p.Holdings[old].CouponFrequency;
                 // A holding held under another key (e.g. FI-… and now its CUSIP): the import's key wins; one already
                 // held under the import's key is folded in rather than duplicated.
                 p.Holdings[old] = h;
@@ -298,7 +301,10 @@ public sealed class StocksService
         Edit(id, p =>
         {
             var copy = updated.Copy();
-            copy.Monitor ??= p.Holdings.FirstOrDefault(h => h.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase))?.Monitor;
+            var before = p.Holdings.FirstOrDefault(h => h.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase));
+            copy.Monitor ??= before?.Monitor;
+            // Lots stay while shares and cost are unchanged (an edit of the note or price keeps them).
+            if (copy.Lots is null && before?.Lots is { } lots && before.Shares == copy.Shares && before.CostPerShare == copy.CostPerShare) copy.Lots = lots.ToList();
             p.Holdings.RemoveAll(h => h.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase));
             MergeInto(p, copy);
         });
@@ -363,6 +369,7 @@ public sealed class StocksService
         if (h.Symbol.Length == 0) return;
         if (h.KindOrStock == HoldingKinds.Stock) h.Kind = null;
         else if (h.KindOrStock == HoldingKinds.Cash) h.Price = null;
+        if (h.KindOrStock == HoldingKinds.Fixed) h.CouponFrequency = SideCarTasks.CouponFrequency.Normalize(h.CouponFrequency) ?? SideCarTasks.CouponFrequency.Infer(h.Name);
         var existing = p.Holdings.FirstOrDefault(x => x.Symbol == h.Symbol);
         if (existing is null) { p.Holdings.Add(h); return; }
         var m = StockMath.Combine(existing.Input(), h.Input());
@@ -378,6 +385,7 @@ public sealed class StocksService
         existing.Name ??= h.Name;
         existing.Maturity = h.Maturity ?? existing.Maturity;
         existing.Rate = h.Rate ?? existing.Rate;
+        existing.CouponFrequency = h.CouponFrequency ?? existing.CouponFrequency;
     }
 
     private void Edit(string id, Action<Portfolio> change)
