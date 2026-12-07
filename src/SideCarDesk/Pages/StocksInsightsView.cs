@@ -289,7 +289,7 @@ public sealed partial class StocksPage
         if (Ins?["concerns"] is not JsonObject c) return null;
         var items = Arr(c, "items").OfType<JsonNode>().ToList();
         var sp = new StackPanel { Spacing = 10 };
-        if (Str(c, "verdict") is { Length: > 0 } verdict) sp.Children.Add(Heading(verdict, 18));
+        if (Str(c, "verdict") is { Length: > 0 } verdict) sp.Children.Add(TickerText.Tick(Heading(verdict, 18)));
         var changes = Arr(c, "changes").OfType<JsonNode>().ToList();
         if (changes.Count > 0)
         {
@@ -304,7 +304,7 @@ public sealed partial class StocksPage
                 head.ColumnDefinitions.Add(new ColumnDefinition());
                 head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 head.Children.Add(Colored($"{n}.", "AccentText", 15));
-                var t = Body(Str(ch, "title") ?? "", 15);
+                var t = TickerText.Tick(Body(Str(ch, "title") ?? "", 15));
                 t.FontWeight = FontWeights.SemiBold;
                 Grid.SetColumn(t, 1);
                 head.Children.Add(t);
@@ -312,7 +312,7 @@ public sealed partial class StocksPage
                 Grid.SetColumn(chip, 2);
                 head.Children.Add(chip);
                 row.Children.Add(head);
-                if (Str(ch, "why") is { Length: > 0 } why) row.Children.Add(Body(why, 13));
+                if (Str(ch, "why") is { Length: > 0 } why) row.Children.Add(TickerText.Tick(Body(why, 13)));
                 if (Str(ch, "tradeoff") is { Length: > 0 } to) row.Children.Add(Muted("Trade-off: " + to, 12));
                 if (Str(ch, "ask") is { Length: > 0 } ask) row.Children.Add(Muted("Ask your CPA / advisor: " + ask, 12));
                 if (Str(ch, "changeMyMind") is { Length: > 0 } cm) row.Children.Add(Muted("What would change my mind: " + cm, 12));
@@ -356,15 +356,15 @@ public sealed partial class StocksPage
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition());
         head.Children.Add(Chip(sev.ToUpperInvariant(), SeverityBrush(sev)));
-        var title = Body(Str(c, "title") ?? "", 15);
+        var title = TickerText.Tick(Body(Str(c, "title") ?? "", 15));
         title.FontWeight = FontWeights.SemiBold;
         Grid.SetColumn(title, 1);
         head.Children.Add(title);
         sp.Children.Add(head);
-        sp.Children.Add(Body(Str(c, "detail") ?? "", 13));
+        sp.Children.Add(TickerText.Tick(Body(Str(c, "detail") ?? "", 13)));
         var rec = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 13, IsTextSelectionEnabled = true };
         rec.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "What I'd do: ", FontWeight = FontWeights.SemiBold });
-        rec.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = Str(c, "recommendation") ?? "" });
+        TickerText.AddText(rec, rec.Inlines, Str(c, "recommendation") ?? "");
         sp.Children.Add(rec);
         var accounts = Arr(c, "accounts").Select(a => a?.GetValue<string>()).Where(a => !string.IsNullOrEmpty(a)).ToList();
         sp.Children.Add(Muted($"{Str(c, "category")} · {Str(c, "confidence")} confidence" + (accounts.Count > 0 ? " · " + string.Join(", ", accounts) : ""), 12));
@@ -449,7 +449,7 @@ public sealed partial class StocksPage
             sp.Children.Add(Row(new ProgressRing { IsActive = true, Width = 18, Height = 18 }, Muted("Writing today's story… (reads the market and news on your top movers; about a minute)", 14)));
         if (Str(s, "text") is { Length: > 0 } text)
         {
-            var body = Body(text, 17);
+            var body = TickerText.Tick(Body(text, 17));
             body.LineHeight = 26;
             sp.Children.Add(body);
         }
@@ -459,7 +459,7 @@ public sealed partial class StocksPage
         if (watch.Count > 0)
         {
             sp.Children.Add(Caps("Worth watching"));
-            foreach (var w in watch) sp.Children.Add(Body("•  " + w, 14));
+            foreach (var w in watch) sp.Children.Add(TickerText.Tick(Body("•  " + w, 14)));
         }
         var sources = Arr(s, "sources").Where(x => Str(x, "url") is not null).ToList();
         if (sources.Count > 0)

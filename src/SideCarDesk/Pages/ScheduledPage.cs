@@ -53,10 +53,10 @@ public sealed class ScheduledPage(Desk desk) : DeskPage(desk)
         if (Str(j, "originalRequest") is { Length: > 0 } asked) stack.Children.Add(Muted($"You asked: “{asked}”", 13));
         if (Str(j, "lastResult") is { Length: > 0 } last)
         {
-            var line = Muted($"Last ({Str(j, "lastRunText")}): {last}", 13);
+            var line = TickerText.Tick(Muted($"Last ({Str(j, "lastRunText")}): {last}", 13));
             if (Str(j, "lastStatus") is "error" or "missed") line.Foreground = Res("AlertBrush");
             stack.Children.Add(line);
-            if (Str(j, "lastBody") is { Length: > 0 } body) stack.Children.Add(Body(body, 14));
+            if (Str(j, "lastBody") is { Length: > 0 } body) stack.Children.Add(TickerText.Tick(Body(body, 14)));
         }
         if (status == "active")
         {

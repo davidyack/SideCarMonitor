@@ -181,7 +181,7 @@ public sealed class CalendarPage(Desk desk) : DeskPage(desk)
         var panel = new StackPanel { Spacing = 8 };
         panel.Children.Add(Heading(Str(b, "title") ?? "Brief", 20));
         panel.Children.Add(Muted($"{When(b, "at"):ddd h:mm tt}{(Flag(b, "dismissed") ? " · read" : "")}", 13));
-        var text = new TextBlock { Text = Str(b, "text") ?? "", TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = 15 };
+        var text = TickerText.Block(Str(b, "text") ?? "", 15);
         // Unread: show it all; read: fold it away.
         if (Flag(b, "dismissed"))
             panel.Children.Add(new Expander { Header = "Show the brief", Content = text, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch });

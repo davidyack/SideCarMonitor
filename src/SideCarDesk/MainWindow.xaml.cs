@@ -209,6 +209,11 @@ public sealed partial class MainWindow : Window
             ChatInput.SelectionStart = ChatInput.Text.Length;
             ChatInput.Focus(FocusState.Programmatic);
         };
+        // Tap-a-ticker: tickers in chat, Workstream, Activity and Stocks texts open a quick-look card.
+        TickerText.Desk = _desk;
+        TickerText.OpenInStocks = (sym, pid) => { if (PageFor("Stocks") is StocksPage sp) sp.OpenSymbol(sym, pid); Show("Stocks"); };
+        TickerText.OpenScenarios = (sym, pid) => { if (PageFor("Stocks") is StocksPage sp) sp.OpenScenarios(sym, pid); Show("Stocks"); };
+        _ = TickerText.RefreshKnownAsync();
         _notes?.Dispose();
         try { _notes = new NoteSync(_client); _desk.Notes = _notes; }
         catch (Exception ex) { Say($"Notes: couldn't start syncing ({ex.Message})", true); }
@@ -933,6 +938,8 @@ public sealed partial class MainWindow : Window
         if (_replyText is not null)
         {
             if (error is not null) _replyText.Text = string.IsNullOrEmpty(_replyText.Text) ? error : $"{_replyText.Text}\n\n{error}";
+            // The finished reply: tickers become links (streamed text stays plain while it grows).
+            if (_replyText.Text is { Length: > 0 } full) TickerText.Set(_replyText, full);
             if (_replyTools is not null)
             {
                 _replyTools.Text = string.Join(" · ", _tools.Distinct());
@@ -949,6 +956,7 @@ public sealed partial class MainWindow : Window
     private (TextBlock Text, TextBlock? Tools) AddBubble(string text, bool fromUser, IReadOnlyList<PendingImage>? images = null, bool local = false)
     {
         var body = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = 15 };
+        if (text.Length > 0) TickerText.Set(body, text);
         TextBlock? tools = null;
         var content = new StackPanel { Spacing = 4 };
         if (!fromUser)

@@ -178,7 +178,7 @@ public sealed class ActivityPage(Desk desk) : DeskPage(desk)
         _detail.Children.Clear();
         if (e is null) { _detail.Children.Add(Muted("Pick an event.")); return; }
         var id = Str(e, "id") ?? "";
-        _detail.Children.Add(Heading(TitleOf(e), 22));
+        _detail.Children.Add(TickerText.Tick(Heading(TitleOf(e), 22)));
         var facts = new List<string?>
         {
             When(e, "start")?.ToString("dddd, MMM d, h:mm:ss tt"),
@@ -190,8 +190,8 @@ public sealed class ActivityPage(Desk desk) : DeskPage(desk)
         if (Str(e, "attention") is { Length: > 0 } attention)
             _detail.Children.Add(new TextBlock { Text = attention, FontWeight = FontWeights.SemiBold, Foreground = Res(Flag(e, "alert") ? "AlertBrush" : "WarnBrush"), FontSize = 16 });
         if (Str(e, "ai") is { Length: > 0 } ai) _detail.Children.Add(new TextBlock { Text = ai, Foreground = Res("AccentText"), TextWrapping = TextWrapping.Wrap, FontSize = 15, IsTextSelectionEnabled = true });
-        if (Str(e, "description") is { Length: > 0 } seen) _detail.Children.Add(Body(seen));
-        if (Str(e, "detail") is { Length: > 0 } more && more != Str(e, "ai")) _detail.Children.Add(Body(more));
+        if (Str(e, "description") is { Length: > 0 } seen) _detail.Children.Add(TickerText.Tick(Body(seen)));
+        if (Str(e, "detail") is { Length: > 0 } more && more != Str(e, "ai")) _detail.Children.Add(TickerText.Tick(Body(more)));
 
         var shots = Arr(e, "snapshots").Select(n => n is JsonValue v && v.TryGetValue<int>(out var i) ? i : -1).Where(i => i >= 0).ToList();
         foreach (var n in shots)
