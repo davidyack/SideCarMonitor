@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Windows.ApplicationModel.DataTransfer;
 using static SideCarDesk.Pages.Ui;
@@ -500,6 +501,7 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
         if (Flag(t, "question")) flags.Add("question");
         if (Flag(t, "revision")) flags.Add("revision to review");
         if (Int(t, "draftVersion") > 0) flags.Add($"draft v{Int(t, "draftVersion")}");
+        if (Flag(t, "sidecarWorking")) flags.Add("SideCar working…");
         if (Flag(t, "help")) flags.Add("assistant helping");
         return string.Join(" · ", flags);
     }
@@ -661,6 +663,13 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
         head.Children.Add(close);
         c.Children.Add(head);
 
+        // SideCar is on one of your @SideCar notes: say so, and look again shortly for its reply.
+        if (Flag(t, "sidecarWorking"))
+        {
+            c.Children.Add(Card(Body("SideCar is working on your @SideCar note…"), "TileMauve"));
+            PollWhileWorking(id);
+        }
+
         var done = Str(t, "status") == "Done";
         var meta = new List<string> { $"{Str(t, "priority")} priority" };
         meta.Add(Str(t, "dateLabel") is { } dl ? (Flag(t, "hard") ? "Hard deadline " : "Target ") + dl + (Flag(t, "overdue") ? " (overdue)" : "") : "No date");
@@ -739,23 +748,67 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
 
         // Notes and history
         c.Children.Add(Muted("Notes and activity"));
-        var note = new TextBox { PlaceholderText = "Add a note", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 60 };
+        var note = new TextBox
+        {
+            PlaceholderText = "Add a note (type @SideCar to have SideCar work on it)", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 60,
+        };
         c.Children.Add(note);
+        // Typing "@" offers the mention; picking it asks SideCar to work on this to-do when the note is added.
+        var chip = Btn("@SideCar · ask SideCar to work on this", () =>
+        {
+            var (text, at) = SideCarTasks.TodoMentions.Insert(note.Text, note.SelectionStart);
+            note.Text = text;
+            note.SelectionStart = at;
+            note.Focus(FocusState.Programmatic);
+        }, background: "TileMauve");
+        chip.Visibility = Visibility.Collapsed;
+        note.TextChanged += (_, _) => chip.Visibility =
+            SideCarTasks.TodoMentions.PartialAt(note.Text, note.SelectionStart) is null ? Visibility.Collapsed : Visibility.Visible;
+        note.KeyDown += (_, e) =>
+        {
+            // Tab or Enter picks the suggestion while it shows.
+            if (chip.Visibility != Visibility.Visible || e.Key is not (Windows.System.VirtualKey.Tab or Windows.System.VirtualKey.Enter)) return;
+            var (text, at) = SideCarTasks.TodoMentions.Insert(note.Text, note.SelectionStart);
+            note.Text = text;
+            note.SelectionStart = at;
+            e.Handled = true;
+        };
+        c.Children.Add(chip);
         c.Children.Add(Actions(Btn("Add note", async () =>
         {
             if (note.Text.Trim().Length == 0) return;
-            await ActAsync(id, "note", "Note", new JsonObject { ["text"] = note.Text.Trim() });
+            var mention = SideCarTasks.TodoMentions.HasMention(note.Text);
+            await ActAsync(id, "note", "Note", new JsonObject { ["text"] = note.Text.Trim() },
+                done: mention ? "Note added. SideCar is working on your @SideCar note." : null);
         })));
         foreach (var h in Arr(d, "history"))
         {
-            var who = Str(h, "author") switch { "User" => "You", "Assistant" => "Assistant", _ => "SideCar" };
+            var reply = Str(h, "replyTo") is not null;
+            var who = Str(h, "author") switch { "User" => "You", "Assistant" => reply ? "SideCar (reply to your @SideCar note)" : "Assistant", _ => "SideCar" };
             var row = new Grid { ColumnSpacing = 8 };
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.Children.Add(new TextBlock
+            var line = new TextBlock
             {
-                Text = $"{Str(h, "at")} · {who}: {Str(h, "text")}", FontSize = 13, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                FontSize = 13, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
                 Foreground = Str(h, "kind") == "Activity" ? Res("MutedText") : Ui.Text,
+            };
+            line.Inlines.Add(new Run { Text = $"{Str(h, "at")} · " });
+            line.Inlines.Add(new Run { Text = who, FontWeight = reply ? FontWeights.SemiBold : FontWeights.Normal });
+            line.Inlines.Add(new Run { Text = ": " });
+            AddMentionRuns(line.Inlines, Str(h, "text") ?? "");
+            if (Str(h, "mention") switch
+                {
+                    SideCarTasks.TodoMentions.Queued => "  · SideCar will start shortly",
+                    SideCarTasks.TodoMentions.Working => "  · SideCar is working on it…",
+                    SideCarTasks.TodoMentions.Failed => "  · SideCar couldn't finish",
+                    _ => null,
+                } is { } state)
+                line.Inlines.Add(new Run { Text = state, Foreground = Res("MutedText") });
+            // SideCar's replies to your @SideCar notes get a mauve edge.
+            row.Children.Add(!reply ? line : new Border
+            {
+                BorderBrush = Res("TileMauve"), BorderThickness = new Thickness(3, 0, 0, 0), Padding = new Thickness(8, 0, 0, 0), Child = line,
             });
             if (Flag(h, "canUndo") && Str(h, "id") is { } entry)
             {
@@ -765,6 +818,38 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
             }
             c.Children.Add(row);
         }
+    }
+
+    /// <summary>Note text with every "@SideCar" in the accent colour.</summary>
+    private static void AddMentionRuns(InlineCollection inlines, string text)
+    {
+        var at = 0;
+        foreach (var (index, length) in SideCarTasks.TodoMentions.Spans(text))
+        {
+            if (index > at) inlines.Add(new Run { Text = text[at..index] });
+            inlines.Add(new Run { Text = text.Substring(index, length), Foreground = Res("AccentText"), FontWeight = FontWeights.SemiBold });
+            at = index + length;
+        }
+        if (at < text.Length) inlines.Add(new Run { Text = text[at..] });
+    }
+
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _workingTimer;
+
+    /// <summary>While SideCar works on an @SideCar note, reload the open to-do every 10 s until its reply is in.</summary>
+    private void PollWhileWorking(string id)
+    {
+        _workingTimer ??= Desk.Ui.CreateTimer();
+        _workingTimer.Interval = TimeSpan.FromSeconds(10);
+        _workingTimer.IsRepeating = false;
+        _workingTimer.Tick -= WorkingTick;
+        _workingTimer.Tick += WorkingTick;
+        _workingTimer.Stop();
+        _workingTimer.Start();
+    }
+
+    private void WorkingTick(object? sender, object e)
+    {
+        if (_selectedId is { } id && View.XamlRoot is not null) _ = LoadDetailAsync(id);
     }
 
     /// <summary>Edit title, details, priority, date and deadline kind (one "edit" action, version-checked).</summary>

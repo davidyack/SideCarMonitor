@@ -32,6 +32,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.withStyle
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -143,10 +151,14 @@ private fun TaskRowView(t: TaskRow, onClick: () -> Unit) {
 /** One task: decisions, question, deliverable (with Accept/Dismiss), switches, notes and history with Undo. */
 @Composable
 fun TaskDetailScreen(state: UiState, onAction: (String, Map<String, Any?>) -> Unit,
-                     dictate: (suspend () -> String)? = null, stopDictate: () -> Unit = {}, onBack: () -> Unit) {
+                     dictate: (suspend () -> String)? = null, stopDictate: () -> Unit = {}, onRefresh: () -> Unit = {}, onBack: () -> Unit) {
     val d = state.openTask ?: return
     val t = d.row
-    var note by remember(t.id) { mutableStateOf("") }
+    var note by remember(t.id) { mutableStateOf(TextFieldValue("")) }
+    // While SideCar works on an @SideCar note, look again every 10 s until its reply is in.
+    LaunchedEffect(t.id, t.sidecarWorking, d.history.size) {
+        if (t.sidecarWorking) { delay(10_000); onRefresh() }
+    }
     var answer by remember(t.id) { mutableStateOf("") }
     var editing by remember(t.id) { mutableStateOf(false) }
     var draft by remember(t.id, d.deliverable?.number) { mutableStateOf(d.deliverable?.content ?: "") }
@@ -170,6 +182,7 @@ fun TaskDetailScreen(state: UiState, onAction: (String, Map<String, Any?>) -> Un
             }
             d.details?.let { Text(it, fontSize = 16.sp) }
             state.taskMessage?.let { Banner(it, SideCarColors.Steel) }
+            if (t.sidecarWorking) Banner("SideCar is working on your @SideCar note\u2026", SideCarColors.Mauve)
 
             if (d.needsDecision) {
                 Banner(if (d.rolloverPaused) "Overdue, and automatic moves are paused. What should happen?"
@@ -217,15 +230,52 @@ fun TaskDetailScreen(state: UiState, onAction: (String, Map<String, Any?>) -> Un
 
             // Notes and activity
             Text("Notes and activity", color = SideCarColors.Muted, fontSize = 14.sp)
-            OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), placeholder = { Text("Add a note") })
+            OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(),
+                placeholder = { Text("Add a note (@SideCar asks SideCar to work on it)") })
+            // Typing "@" offers the mention; tapping it asks SideCar to work on this to-do when the note is added.
+            if (TodoMentions.partialAt(note.text, note.selection.start) != null) {
+                TaskButton("@SideCar \u00B7 ask SideCar to work on this", SideCarColors.Mauve) {
+                    val (text, caret) = TodoMentions.insert(note.text, note.selection.start)
+                    note = TextFieldValue(text, TextRange(caret))
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                dictate?.let { Box(Modifier.weight(1f)) { DictateButton(it, stopDictate) { said -> note = (note + " " + said).trim() } } }
-                Box(Modifier.weight(1f)) { TaskButton("Add note", SideCarColors.Cobalt) { if (note.isNotBlank()) { onAction("note", mapOf("text" to note)); note = "" } } }
+                dictate?.let { Box(Modifier.weight(1f)) { DictateButton(it, stopDictate) { said ->
+                    val text = (note.text + " " + said).trim()
+                    note = TextFieldValue(text, TextRange(text.length))
+                } } }
+                Box(Modifier.weight(1f)) { TaskButton("Add note", SideCarColors.Cobalt) {
+                    if (note.text.isNotBlank()) { onAction("note", mapOf("text" to note.text)); note = TextFieldValue("") }
+                } }
             }
             for (h in d.history) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val who = when (h.author) { "User" -> "You"; "Assistant" -> "Assistant"; else -> "SideCar" }
-                    Text("${h.at} · $who: ${h.text}", Modifier.weight(1f), fontSize = 14.sp,
+                    val reply = h.replyTo != null
+                    val who = when (h.author) { "User" -> "You"; "Assistant" -> if (reply) "SideCar (reply to your @SideCar note)" else "Assistant"; else -> "SideCar" }
+                    val mentionState = when (h.mention) {
+                        "queued" -> "  \u00B7 SideCar will start shortly"
+                        "working" -> "  \u00B7 SideCar is working on it\u2026"
+                        "failed" -> "  \u00B7 SideCar couldn't finish"
+                        else -> null
+                    }
+                    val line = buildAnnotatedString {
+                        append("${h.at} \u00B7 ")
+                        if (reply) withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(who) } else append(who)
+                        append(": ")
+                        var at = 0
+                        for ((start, len) in TodoMentions.spans(h.text)) {
+                            append(h.text.substring(at, start))
+                            withStyle(SpanStyle(color = MentionColor, fontWeight = FontWeight.SemiBold)) { append(h.text.substring(start, start + len)) }
+                            at = start + len
+                        }
+                        append(h.text.substring(at))
+                        mentionState?.let { withStyle(SpanStyle(color = SideCarColors.Muted)) { append(it) } }
+                    }
+                    // SideCar's replies to your @SideCar notes get a mauve edge.
+                    val mod = if (reply) Modifier.weight(1f).drawBehind {
+                        drawRect(SideCarColors.Mauve, size = androidx.compose.ui.geometry.Size(4.dp.toPx(), size.height))
+                    }.padding(start = 10.dp) else Modifier.weight(1f)
+                    Text(line, mod, fontSize = 14.sp,
                         color = if (h.kind == "Activity") SideCarColors.Muted else Color.White)
                     if (h.canUndo) {
                         Spacer(Modifier.width(8.dp))
@@ -254,6 +304,9 @@ private fun DictateButton(dictate: suspend () -> String, stop: () -> Unit, onTex
         }
     }
 }
+
+/** "@SideCar" in notes: the accent colour. */
+private val MentionColor = Color(0xFF6CB4FF)
 
 @Composable
 private fun Banner(text: String, color: Color) =

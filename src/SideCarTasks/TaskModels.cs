@@ -82,6 +82,15 @@ public sealed class TaskEntry
     public string Text { get; set; } = "";
     /// <summary>Set for automatic rollover activity entries (enables Undo).</summary>
     public RolloverRecord? Rollover { get; set; }
+
+    /// <summary>
+    /// For your notes that mention "@SideCar": queued, working, done or failed (<see cref="TodoMentions"/>).
+    /// Saved with the note, so it's worked on once.
+    /// </summary>
+    public string? Mention { get; set; }
+
+    /// <summary>On SideCar's reply to an @SideCar note: the id of the note it answers.</summary>
+    public string? ReplyTo { get; set; }
 }
 
 public sealed class RolloverRecord

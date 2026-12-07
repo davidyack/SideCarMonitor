@@ -158,7 +158,8 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.fillMaxSize().padding(end = if (chatDocked) 460.dp else 0.dp).safeDrawingPadding()) {
                         @Composable
                         fun taskDetail(onBack: () -> Unit) =
-                            TaskDetailScreen(state, vm::taskAction, dictate = { vm.dictate(state.openTask?.row?.id) }, stopDictate = vm::stopDictation, onBack = onBack)
+                            TaskDetailScreen(state, vm::taskAction, dictate = { vm.dictate(state.openTask?.row?.id) }, stopDictate = vm::stopDictation,
+                                onRefresh = { state.openTask?.row?.id?.let(vm::openTask) }, onBack = onBack)
                         @Composable
                         fun taskList(detail: (@Composable () -> Unit)? = null) = when (screen) {
                             Screen.Tasks -> TasksScreen(state, onOpen = vm::openTask, onAdd = vm::addTask,

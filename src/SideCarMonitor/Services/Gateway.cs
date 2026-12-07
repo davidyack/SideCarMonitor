@@ -1102,6 +1102,8 @@ public sealed partial class Gateway : IAsyncDisposable
         draftVersion = x.Deliverable.Current?.Number,
         question = x.PendingQuestionId is not null,
         revision = x.Deliverable.PendingRevision is not null,
+        // SideCar is working on (or about to work on) an @SideCar note of yours on this to-do.
+        sidecarWorking = SideCarTasks.TodoMentions.InProgress(x),
     };
 
     private static object TaskDetail(SideCarTasks.TaskService t, SideCarTasks.TaskItem x) => new
@@ -1126,6 +1128,8 @@ public sealed partial class Gateway : IAsyncDisposable
             kind = e.Kind.ToString(),
             text = e.Text,
             canUndo = e.Rollover is { Undone: false } r && r.VersionAfter == x.Version,
+            mention = e.Mention,   // your @SideCar note: queued | working | done | failed
+            replyTo = e.ReplyTo,   // SideCar's reply to that note
         }),
     };
 

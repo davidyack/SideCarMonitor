@@ -39,6 +39,8 @@ data class TaskRow(
     val draftVersion: Int? = null,
     val question: Boolean = false,
     val revision: Boolean = false,
+    /** SideCar is working on (or about to work on) one of your @SideCar notes on this to-do. */
+    val sidecarWorking: Boolean = false,
 )
 
 @Serializable
@@ -69,6 +71,10 @@ data class HistoryItem(
     val kind: String,
     val text: String,
     val canUndo: Boolean = false,
+    /** Your @SideCar note: queued | working | done | failed. */
+    val mention: String? = null,
+    /** On SideCar's reply: the note it answers. */
+    val replyTo: String? = null,
 )
 
 /** Weekly plan: Mon–Sun with tasks per day, overdue from earlier weeks, and undated tasks. */
