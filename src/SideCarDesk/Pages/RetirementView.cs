@@ -33,7 +33,7 @@ namespace SideCarDesk.Pages;
 ///   if (_ret is not null) _ret.Revealed = on;   // in SetReveal (and in Hidden via SetReveal(false))
 ///   in LoadAsync while the tab is showing: await _ret.RefreshAsync();
 /// </summary>
-public sealed class RetirementView
+public sealed partial class RetirementView
 {
     private static readonly CultureInfo Us = CultureInfo.GetCultureInfo("en-US");
     private const string Masked = "$•••••";
@@ -822,7 +822,7 @@ public sealed class RetirementView
 
     // ================================================================ Social Security
 
-    private void DrawSocialSecurity(PlanResult r)
+    private void DrawSsLegacy(PlanResult r)
     {
         var ss = r.SocialSecurity;
         var people = r.Household.People;
@@ -1477,7 +1477,7 @@ public sealed class RetirementView
             {
                 PortfolioId = id,
                 TaxType = TaxTypes.Normalize(Str(linked, "taxType") ?? Str(pf, "guessedTaxType") ?? TaxTypes.Guess(Str(pf, "name")) ?? TaxTypes.Taxable),
-                Owner = linked is null ? 0 : Int(linked, "owner"),
+                Owner = linked is null ? (pf["defaultOwner"] is JsonValue dv && dv.TryGetValue<int>(out var dOwn) ? dOwn : AccountOwners.Default(TaxTypes.Normalize(Str(pf, "guessedTaxType")), _edit.Married)) : Int(linked, "owner"),
                 Include = linked is null || linked["include"] is not JsonValue v || !v.TryGetValue<bool>(out var inc) || inc,
             });
         }
@@ -1755,21 +1755,6 @@ public sealed class RetirementView
         return sp;
     }
 
-    private UIElement SsFields()
-    {
-        var sp = new StackPanel { Spacing = 12 };
-        sp.Children.Add(Muted("From your my Social Security statement (ssa.gov): the monthly benefit at full retirement age. Leave 0 to estimate it from your earnings.", 13));
-        foreach (var (p, i) in People.Select((p, i) => (p, i)))
-        {
-            sp.Children.Add(Cap(Who(p, i == 0)));
-            sp.Children.Add(Fields(
-                Money("Monthly benefit at FRA", p.SsPia, v => p.SsPia = v, "PIA: the 'at full retirement age' figure on the statement, today's dollars. 0 = estimate.", 10_000),
-                Num("Claim at age", p.SsClaimAge, v => p.SsClaimAge = v, 62, 70, 1, "62 to 70. Each year of delay past full retirement age adds 8%.", 1),
-                Chk("Not covered by Social Security", p.NoSocialSecurity, v => p.NoSocialSecurity = v)));
-        }
-        return sp;
-    }
-
     /// <summary>The last two years' modified AGI as filed (Medicare IRMAA for this year and next looks back at them).</summary>
     private UIElement IrmaaFields()
     {
@@ -1807,7 +1792,12 @@ public sealed class RetirementView
             Money("Before 65, per person a year", e.Healthcare.Pre65PerPerson, v => e.Healthcare.Pre65PerPerson = v, "Coverage after leaving work: premiums plus typical out-of-pocket."),
             Money("From 65, extras per person a year", e.Healthcare.MedicareExtrasPerPerson, v => e.Healthcare.MedicareExtrasPerPerson = v, "Medigap / Advantage + Part D + out-of-pocket (Part B and IRMAA are added from the tables)."),
             PercentOrDefault("Healthcare inflation (%)", e.Healthcare.Inflation, v => e.Healthcare.Inflation = v, 0, 15, "Blank = the table default (5%)."),
-            Money("LTC policy daily benefit", e.Healthcare.LtcPolicyDaily, v => e.Healthcare.LtcPolicyDaily = v, "0 = no long-term-care insurance.", 2000)));
+            Money("LTC policy daily benefit", e.Healthcare.LtcPolicyDaily, v => e.Healthcare.LtcPolicyDaily = v, "0 = no long-term-care insurance.", 2000),
+            Percent("Pre-65 cost that is premium (%)", e.Healthcare.Pre65PremiumShare, v => e.Healthcare.Pre65PremiumShare = v, 0, 100, 5, "Default 70%. An HSA can't pay individual-market premiums; it can pay the rest (care you pay for)."),
+            Num("COBRA months after leaving work", e.Healthcare.CobraMonths, v => e.Healthcare.CobraMonths = (int)v, 0, 36, 1, "Default 0. Usually up to 18 months; an HSA can pay COBRA premiums."),
+            Percent("Medicare extras that are Medigap premium (%)", e.Healthcare.MedigapShare, v => e.Healthcare.MedigapShare = v, 0, 100, 5, "Default 55%. An HSA can't pay Medigap; it can pay Part B, Part D, Advantage premiums and care."),
+            Pick("Roth conversions run", [("life", "Through life expectancy (default)"), ("rmd", "Stop before RMDs start")], e.Strategy.ConversionEnd, v => e.Strategy.ConversionEnd = v, null, 300)));
+        sp.Children.Add(Muted("Stopping conversions before RMDs keeps them to the low-income years before required distributions; through life keeps filling the bracket later too.", 12));
         return sp;
     }
 
@@ -1832,8 +1822,8 @@ public sealed class RetirementView
             name.Children.Add(Muted($"{holdings} holding{(holdings == 1 ? "" : "s")}" + (Str(pf, "guessedTaxType") is { } g ? $" · looks {TaxTypes.Label(g)}" : ""), 12));
             var row = Fields(name,
                 Chk("Include in the plan", link.Include, v => link.Include = v),
-                Pick("Tax type", typeItems, link.TaxType, v => link.TaxType = v),
-                e.Married ? Pick("Owner", Owners, link.Owner.ToString(Us), v => link.Owner = v == "1" ? 1 : 0) : null);
+                Pick("Tax type", typeItems, link.TaxType, v => { link.TaxType = v; link.Owner = AccountOwners.Normalize(link.Owner, v, e.Married); }, Draw),
+                e.Married ? OwnerPick(link.TaxType, link.Owner, v => link.Owner = v) : null);
             sp.Children.Add(new Border { Child = row, BorderBrush = Res("PanelBorder"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 8, 0, 4) });
         }
         return sp;
@@ -1856,8 +1846,8 @@ public sealed class RetirementView
             var growthy = a.Type is "realEstate" or "business" or "other" or "insurance";
             var row = Fields(
                 Txt("Name", a.Name, v => a.Name = v),
-                Pick("Type", AssetTypes, a.Type, v => a.Type = v, Draw),
-                e.Married ? Pick("Owner", Owners, a.Owner.ToString(Us), v => a.Owner = v == "1" ? 1 : 0) : null,
+                Pick("Type", AssetTypes, a.Type, v => { a.Type = v; a.Owner = AccountOwners.Normalize(a.Owner, v, e.Married); }, Draw),
+                e.Married ? OwnerPick(a.Type, a.Owner, v => a.Owner = v) : null,
                 MaskedMoney("Value", a.Value, v => a.Value = v),
                 a.Type is "taxable" or "realEstate" or "business" ? MaskedMoney("Cost basis", a.CostBasis ?? 0, v => a.CostBasis = v, "For capital-gains tax when sold.") : null,
                 invested ? Num("Stocks %", a.StockPct, v => a.StockPct = v, 0, 100, 5) : null,
@@ -1886,6 +1876,7 @@ public sealed class RetirementView
                 MaskedMoney("Balance", l.Balance, v => l.Balance = v),
                 Percent("Interest rate (%)", l.Rate, v => l.Rate = v, 0, 30, 0.125),
                 Money("Monthly payment", l.MonthlyPayment, v => l.MonthlyPayment = v, null, 100_000),
+                e.Married ? OwnerPick("debt", l.Owner, v => l.Owner = v) : null,
                 SQuiet("Remove", () => { e.Liabilities.Remove(l); MarkDirty(); Draw(); }, ""));
             sp.Children.Add(new Border { Child = row, BorderBrush = Res("PanelBorder"), BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(0, 8, 0, 4) });
         }
@@ -2079,7 +2070,7 @@ public sealed class RetirementView
         foreach (var (p, i) in People.Select((p, i) => (p, i)))
         {
             var age = p.BirthDate is { } b ? (int)((DateTime.Today - b.ToDateTime(TimeOnly.MinValue)).TotalDays / 365.25) : (int?)null;
-            lines.Add($"{Who(p, i == 0)}{(age is { } a ? $", {a}" : "")}: retire at {Age(p.RetireAge)}, Social Security at {Age(p.SsClaimAge)}" + (p.SsPia > 0 ? $" ({M(p.SsPia)}/mo at FRA)" : " (estimated)") + $", plan to {p.LifeExpectancy}"
+            lines.Add($"{Who(p, i == 0)}{(age is { } a ? $", {a}" : "")}: retire at {Age(p.RetireAge)}, Social Security at {Age(p.SsClaimAge)}" + SsSummary(p) + $", plan to {p.LifeExpectancy}"
                 + (p.Wages + p.BusinessIncome > 0 ? $"; earns {K(p.Wages + p.BusinessIncome)} a year" : ""));
         }
         lines.Add($"Spending {K(e.EssentialSpending)} essential + {K(e.DiscretionarySpending)} discretionary a year; healthcare {K(e.Healthcare.Pre65PerPerson)} per person before 65");
