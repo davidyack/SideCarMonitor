@@ -258,7 +258,11 @@ public sealed class TaskService
     /// Adds a note. Your note while the assistant has a question open counts as the answer.
     /// Identical notes by the same author within 10 minutes are ignored (safe retries, no duplicates).
     /// </summary>
-    public TaskItem AddNote(Actor actor, string id, string text)
+    /// <param name="mentions">
+    /// False when the note comes through the agent's task tools: only a note you write yourself (kiosk, phone, desk,
+    /// voice) that mentions "@SideCar" queues SideCar's work on the to-do (<see cref="TodoMentions"/>).
+    /// </param>
+    public TaskItem AddNote(Actor actor, string id, string text, bool mentions = true)
     {
         if (string.IsNullOrWhiteSpace(text)) throw new TaskRuleException("The note is empty.");
         return Mutate(actor, id, null, t =>
@@ -267,8 +271,68 @@ public sealed class TaskService
             if (t.History.Any(e => e.Author == actor && e.Text == trimmed && _now() - e.At < TimeSpan.FromMinutes(10)))
                 return false;
             var kind = actor == Actor.User && t.PendingQuestionId is not null ? EntryKind.Answer : EntryKind.Note;
-            Log(t, actor, kind, trimmed);
+            var e = Log(t, actor, kind, trimmed);
+            if (mentions && t.Status == TodoStatus.Open && TodoMentions.Triggers(actor, kind, trimmed)) e.Mention = TodoMentions.Queued;
             if (actor == Actor.User) t.PendingQuestionId = null;
+            return true;
+        });
+    }
+
+    // ---- @SideCar notes -------------------------------------------------------------------------
+
+    /// <summary>Your @SideCar notes waiting for SideCar, oldest first.</summary>
+    public IReadOnlyList<(TaskItem Task, TaskEntry Note)> QueuedMentions() =>
+        _store.Read().Tasks
+            .SelectMany(t => t.History.Where(e => e.Mention == TodoMentions.Queued).Select(e => (t, e)))
+            .OrderBy(x => x.e.At).ToList();
+
+    /// <summary>
+    /// Moves an @SideCar note to another state (bookkeeping only: no version bump, so it never conflicts with your
+    /// edits). Returns false when the note isn't in <paramref name="from"/> (already taken, or gone).
+    /// </summary>
+    public bool SetMentionState(string taskId, string entryId, string from, string to) =>
+        _store.Update(Actor.System, d =>
+        {
+            var e = d.Tasks.FirstOrDefault(t => t.Id.Equals(taskId, StringComparison.OrdinalIgnoreCase))
+                    ?.History.FirstOrDefault(x => x.Id == entryId);
+            if (e is null || e.Mention != from) return false;
+            e.Mention = to;
+            return true;
+        });
+
+    /// <summary>
+    /// Notes that were being worked on when the kiosk stopped: marked failed (never run again on their own) and
+    /// returned, so the caller can say so on the to-do.
+    /// </summary>
+    public IReadOnlyList<(string TaskId, string EntryId)> FailInterruptedMentions()
+    {
+        if (!_store.Read().Tasks.Any(t => t.History.Any(e => e.Mention == TodoMentions.Working))) return [];
+        return _store.Update(Actor.System, d =>
+        {
+            var hit = new List<(string, string)>();
+            foreach (var t in d.Tasks)
+                foreach (var e in t.History.Where(e => e.Mention == TodoMentions.Working))
+                {
+                    e.Mention = TodoMentions.Failed;
+                    hit.Add((t.Id, e.Id));
+                }
+            return hit;
+        });
+    }
+
+    /// <summary>
+    /// SideCar's answer to one of your @SideCar notes: a note from the assistant marked as a reply to it, and the
+    /// note's state set to done (or failed) in the same save.
+    /// </summary>
+    public TaskItem AddMentionReply(string id, string replyTo, string text, bool failed)
+    {
+        if (string.IsNullOrWhiteSpace(text)) throw new TaskRuleException("The note is empty.");
+        return Mutate(Actor.Assistant, id, null, t =>
+        {
+            var e = Log(t, Actor.Assistant, EntryKind.Note, text.Trim());
+            e.ReplyTo = replyTo;
+            if (t.History.FirstOrDefault(x => x.Id == replyTo) is { } note && TodoMentions.IsActive(note.Mention))
+                note.Mention = failed ? TodoMentions.Failed : TodoMentions.Done;
             return true;
         });
     }
@@ -462,6 +526,7 @@ public sealed class TaskService
     /// <summary>Is this task eligible for a background review right now?</summary>
     public bool EligibleForReview(TaskItem t, bool explicitRequest) =>
         t.Status == TodoStatus.Open
+        && !TodoMentions.InProgress(t) // SideCar is already on it for your @SideCar note
         && (explicitRequest || (t.AssistantHelp && t.PendingQuestionId is null && t.Deliverable.PendingRevision is null
                                 && t.LastReviewFingerprint != Fingerprint(t)));
 
