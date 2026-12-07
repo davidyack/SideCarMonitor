@@ -103,7 +103,7 @@ public sealed partial class StocksPage
     {
         var t = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = size, IsTextSelectionEnabled = true };
         t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = label + ": ", FontWeight = FontWeights.SemiBold });
-        t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = text });
+        TickerText.AddText(t, t.Inlines, text);
         return t;
     }
 
@@ -287,7 +287,7 @@ public sealed partial class StocksPage
         if (facts.Count > 0)
         {
             sp.Children.Add(Caps("Facts"));
-            foreach (var f in facts) sp.Children.Add(Body("•  " + f, 13));
+            foreach (var f in facts) sp.Children.Add(TickerText.Tick(Body("•  " + f, 13)));
         }
         if (Str(pitch, "valuation") is { Length: > 0 } val) sp.Children.Add(Labelled("Valuation", val));
         var cats = Arr(pitch, "catalysts").OfType<JsonNode>().ToList();
@@ -305,7 +305,7 @@ public sealed partial class StocksPage
             {
                 var name = Str(c, "name") ?? "";
                 var brush = name switch { "bull" => "OkBrush", "bear" => "AlertBrush", _ => "TextFillColorPrimaryBrush" };
-                var thesis = Body(Str(c, "thesis") ?? "", 13);
+                var thesis = TickerText.Tick(Body(Str(c, "thesis") ?? "", 13));
                 AddRow(table, Cell(CultureInfo.InvariantCulture.TextInfo.ToTitleCase(name), 13, bold: true, brush: brush),
                     NumCell(D(c, "target") is { } tg ? Money(tg) : "--", size: 13),
                     NumCell(D(c, "probability") is { } pr ? $"{pr * 100:0}%" : "--", "MutedText", 13), thesis);

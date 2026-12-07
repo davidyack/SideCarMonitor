@@ -111,6 +111,13 @@ public static class SectorMap
     /// <summary>The static entry for a symbol (ETFs, funds, a few common names), or null.</summary>
     public static (string Sector, string? Theme)? Known(string symbol) => Static.TryGetValue(StockMath.NormalizeSymbol(symbol), out var e) ? e : null;
 
+    /// <summary>Every symbol the static map knows (ETFs, funds and a few common names), for tappable tickers.</summary>
+    public static IEnumerable<string> KnownSymbols => Static.Keys;
+
+    /// <summary>True when the static map knows this symbol as a fund (broad, international, bond, commodity or sector ETF).</summary>
+    public static bool IsKnownFund(string symbol) =>
+        Known(symbol) is { } k && (k.Sector is BroadUs or International or Bonds or Commodities || SectorFunds.Contains(StockMath.NormalizeSymbol(symbol)));
+
     /// <summary>The group a holding counts under: cash and CDs / bonds by kind; else the static map, then the sector
     /// from fundamentals, then "Other".</summary>
     public static string SectorFor(string symbol, string? kind, string? fundamentalsSector, string? name = null)

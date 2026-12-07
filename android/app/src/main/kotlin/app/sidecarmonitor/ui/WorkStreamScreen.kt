@@ -207,7 +207,7 @@ private fun WorkStreamDetail(c: WsCard, enabled: Boolean, busy: Boolean, onAct: 
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(c.title, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        TickerText(c.title, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         val extra = listOfNotNull(c.target.takeIf { it.isNotBlank() }?.let { "to $it" })
         Text((listOf(meta(c)) + extra).joinToString(" · "), fontSize = 13.sp, color = SideCarColors.Muted)
         if (busy) Text("Sending…", color = SideCarColors.Amber, fontSize = 14.sp)

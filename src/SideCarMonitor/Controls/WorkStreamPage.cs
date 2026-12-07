@@ -174,7 +174,9 @@ public sealed partial class WorkStreamPage : UserControl
 
     private void RenderDetail(CoWorkStream.Card c)
     {
-        _detail.Children.Add(new TextBlock { Text = c.Title, FontSize = Font("FontTitle"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        var heading = TickerText.Block(c.Title, Font("FontTitle"));
+        heading.FontWeight = FontWeights.SemiBold;
+        _detail.Children.Add(heading);
         _detail.Children.Add(Caption(Meta(c) + (c.Str("target") is { Length: > 0 } t ? $" · to {t}" : "") + (c.Str("source") is { Length: > 0 } s ? $" · from {s}" : ""), "MutedText"));
 
         // A decision: one Approve per option, recommended first and marked.
@@ -191,11 +193,11 @@ public sealed partial class WorkStreamPage : UserControl
         }
 
         if (c.Body.Length > 0)
-            _detail.Children.Add(new TextBlock { Text = VoiceService.PlainText(c.Body), FontSize = Font("FontBody"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+            _detail.Children.Add(TickerText.Block(VoiceService.PlainText(c.Body), Font("FontBody")));
         if (c.Str("suggested_recovery") is { Length: > 0 } fix)
         {
             _detail.Children.Add(new TextBlock { Text = "Suggested recovery", FontSize = Font("FontCaption"), FontWeight = FontWeights.SemiBold, Foreground = Res<Brush>("MutedText") });
-            _detail.Children.Add(new TextBlock { Text = VoiceService.PlainText(fix), FontSize = Font("FontBody"), TextWrapping = TextWrapping.Wrap });
+            _detail.Children.Add(TickerText.Block(VoiceService.PlainText(fix), Font("FontBody"), selectable: false));
         }
         foreach (var (title, url) in c.Sources)
             if (Uri.TryCreate(url, UriKind.Absolute, out var u) && u.Scheme is "http" or "https")

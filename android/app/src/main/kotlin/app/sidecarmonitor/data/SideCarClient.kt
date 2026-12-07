@@ -805,6 +805,32 @@ class SideCarClient(private val pairing: Pairing) {
         }.getOrNull()
     }
 
+    /** Tap-a-ticker: the symbols that count as tickers when written bare (held, monitored, watched, known funds, the
+     *  market strip). Through the read cache; empty from an older kiosk or when nothing is saved. */
+    suspend fun stockSymbols(): Set<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            call(Request.Builder().url("$base/api/stocks/symbols").build()).use { r ->
+                if (!r.isSuccessful) return@use emptySet()
+                json.parseToJsonElement(r.body.string()).jsonObject["symbols"]?.let { it as? kotlinx.serialization.json.JsonArray }
+                    ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }?.toSet() ?: emptySet()
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    /** Tap-a-ticker's card for one symbol (through the read cache: offline shows the last one saved). The document, or why not. */
+    suspend fun stockBrief(symbol: String): Pair<JsonObject?, String?> = withContext(Dispatchers.IO) {
+        try {
+            call(Request.Builder().url("$base/api/stocks/brief/${enc(symbol)}").build()).use { r ->
+                val o = runCatching { json.parseToJsonElement(r.body.string()).jsonObject }.getOrNull()
+                when {
+                    r.isSuccessful && o != null -> o to null
+                    r.code == 404 && o?.get("error") == null -> null to "The kiosk needs an update for this"
+                    else -> null to (o?.get("error")?.jsonPrimitive?.content ?: "The kiosk refused (${r.code})")
+                }
+            }
+        } catch (e: java.io.IOException) { null to "Kiosk out of reach (and this one isn't saved on the phone)" }
+    }
+
     /** Refresh insights: the kiosk rewrites Today's story now. Live only (never the outbox): null when started, else why not. */
     suspend fun stocksRefreshInsights(): String? = withContext(Dispatchers.IO) {
         runCatching {

@@ -364,6 +364,7 @@ private fun VoicePanel(state: UiState, onDone: () -> Unit, onExit: () -> Unit) {
 /** Light markdown for replies: paragraphs, "- " bullets, numbered lines, **bold**, `code`, and [links](https://...). */
 @Composable
 internal fun Markdown(text: String) {
+    val tickers = LocalTickers.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (raw in text.trim().split('\n')) {
             val line = raw.trimEnd()
@@ -380,25 +381,25 @@ internal fun Markdown(text: String) {
             Row {
                 if (bullet != null) Text("•  ", fontSize = 16.sp)
                 if (number != null) Text("${number.groupValues[1]}.  ", fontSize = 16.sp)
-                Text(inline(body), fontSize = if (heading) 18.sp else 16.sp, fontWeight = if (heading) FontWeight.SemiBold else null, lineHeight = 23.sp)
+                Text(inline(body, tickers), fontSize = if (heading) 18.sp else 16.sp, fontWeight = if (heading) FontWeight.SemiBold else null, lineHeight = 23.sp)
             }
         }
     }
 }
 
-private fun inline(s: String): AnnotatedString = buildAnnotatedString {
+private fun inline(s: String, tickers: TickerHost? = null): AnnotatedString = buildAnnotatedString {
     val token = Regex("\\*\\*(.+?)\\*\\*|`([^`]+)`|\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)|(https?://\\S+)")
     var at = 0
     for (m in token.findAll(s)) {
-        append(s.substring(at, m.range.first))
+        appendTickers(s.substring(at, m.range.first), tickers)
         val (bold, code, label, url, bare) = m.destructured
         when {
-            bold.isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(bold) }
+            bold.isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { appendTickers(bold, tickers) }
             code.isNotEmpty() -> withStyle(SpanStyle(background = Color(0xFF2A2F3A))) { append(code) }
             label.isNotEmpty() -> withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = LinkBlue, textDecoration = TextDecoration.Underline)))) { append(label) }
             else -> withLink(LinkAnnotation.Url(bare, TextLinkStyles(SpanStyle(color = LinkBlue, textDecoration = TextDecoration.Underline)))) { append(bare) }
         }
         at = m.range.last + 1
     }
-    append(s.substring(at))
+    appendTickers(s.substring(at), tickers)
 }

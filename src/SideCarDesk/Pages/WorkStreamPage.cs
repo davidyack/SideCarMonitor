@@ -170,7 +170,7 @@ public sealed class WorkStreamPage(Desk desk) : DeskPage(desk)
     {
         _detail.Children.Clear();
         if (c is null) { _detail.Children.Add(Muted(_cards.Count == 0 ? "Nothing waiting." : "Pick a card.")); return; }
-        _detail.Children.Add(Heading(Str(c, "title") ?? "", 22));
+        _detail.Children.Add(TickerText.Tick(Heading(Str(c, "title") ?? "", 22)));
         _detail.Children.Add(Muted(Meta(c) + (Str(c, "target") is { Length: > 0 } t ? $" · to {t}" : "")));
         var enabled = !_busy && !ServerDown;
 
