@@ -133,7 +133,7 @@ internal class ProfileDoc(initial: JsonObject) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Editor and wizard
+// Editor (every section, or one section opened from the "Improve your plan" checklist)
 
 private val sections = listOf(
     "household" to "Household", "work" to "Work & savings", "ss" to "Social Security", "spending" to "Spending & health",
@@ -141,38 +141,75 @@ private val sections = listOf(
     "debts" to "Liabilities", "strategy" to "Strategy", "assumptions" to "Assumptions", "giving" to "Giving", "estate" to "Estate",
 )
 
-private val wizardSteps = listOf(
-    "Household & birth dates", "Work, retirement & income", "Social Security", "Spending & healthcare",
-    "Link your Stocks portfolios", "Outside assets & liabilities", "Review & save",
-)
+/** A checklist / assumption section (Accuracy.cs) → this editor's section. */
+internal fun editorSectionFor(section: String): String = when (section) {
+    "healthcare", "magi" -> "spending"
+    "outside", "basis" -> "assets"
+    "strategy" -> "assumptions"
+    "household", "work", "ss", "spending", "accounts", "income", "goals", "assets", "debts", "assumptions", "giving", "estate" -> section
+    else -> "household"
+}
+
+/** Checklist items a saved section counts as entered. */
+private fun itemsForSection(section: String): List<String> = when (section) {
+    "household" -> listOf("household", "birth")
+    "work" -> listOf("work")
+    "ss" -> listOf("ss")
+    "spending" -> listOf("spending", "healthcare", "magi")
+    "income" -> listOf("income")
+    "accounts" -> listOf("accounts")
+    "assets" -> listOf("outside")
+    else -> emptyList()
+}
+
+/** Adds checklist ids to the profile's `confirmed` list (and takes them off `skipped`). */
+internal fun markConfirmed(doc: ProfileDoc, ids: Collection<String>) {
+    if (ids.isEmpty()) return
+    fun strings(path: String) = (doc.get(path) as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+    val confirmed = (strings("confirmed") + ids).filter { it.isNotBlank() }.distinct()
+    doc.set("confirmed", JsonArray(confirmed.map { JsonPrimitive(it) }))
+    doc.set("skipped", JsonArray(strings("skipped").filter { it !in ids }.map { JsonPrimitive(it) }))
+}
 
 /**
- * The first-run wizard ([wizard] true: seven guided steps) or the sectioned editor for every field. [onSave] gets the
- * edited profile; the screen shows [message] (the outcome) and disables Save while [busy].
+ * The profile editor: every section behind chips, or ([focusTitle] set) only [initialSection], opened from a checklist
+ * item or an assumed value. There's no forced wizard: Quick start gets the plan going. [onSave] gets the edited
+ * profile with the looked-at sections' checklist items (and [focusItem]) marked entered; the screen shows [message] and
+ * disables Save while [busy].
  */
 @Composable
 internal fun RetirementEditor(
-    info: RetProfileInfo, wizard: Boolean, busy: Boolean, message: String?, onBack: () -> Unit,
-    kiosk: app.sidecarmonitor.data.SideCarClient? = null, initialSection: String = "household", onSave: (JsonObject) -> Unit,
+    info: RetProfileInfo, busy: Boolean, message: String?, onBack: () -> Unit,
+    kiosk: app.sidecarmonitor.data.SideCarClient? = null, initialSection: String = "household",
+    focusTitle: String? = null, focusItem: String? = null, onSave: (JsonObject) -> Unit,
 ) {
-    val doc = remember(info) { ProfileDoc(info.profile).apply { ensureSpouse(); ensureAccounts(info.portfolios); ensurePriorMagi() } }
-    var step by rememberSaveable { mutableStateOf(0) }
+    val doc = remember(info) { ProfileDoc(info.profile).apply { ensureSpouse(); ensurePriorMagi() } }
     var section by rememberSaveable { mutableStateOf(initialSection) }
-    var nextTried by rememberSaveable { mutableStateOf(false) }
-    fun save() { doc.set("setupDone", true); onSave(doc.root) }
+    var focused by rememberSaveable { mutableStateOf(focusTitle != null) }
+    val visited = remember { mutableSetOf<String>() }
+    var birthTried by rememberSaveable { mutableStateOf(false) }
+    fun save() {
+        if (!doc.has("primary.birthDate")) { birthTried = true; section = "household"; focused = false; return }
+        doc.set("setupDone", true)
+        if (doc.str("setupMode").isBlank()) doc.set("setupMode", "full")
+        markConfirmed(doc, visited.flatMap { itemsForSection(it) } + listOfNotNull(focusItem?.takeIf { it.isNotBlank() }))
+        onSave(doc.root)
+    }
+    visited += section
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { if (wizard && step > 0) step-- else onBack() }, modifier = Modifier.size(56.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-            Text(if (wizard) "Set up your plan" else "Edit plan", Modifier.weight(1f), fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            if (!wizard) RetButton(if (busy) "Saving…" else "Save", SideCarColors.Cobalt, enabled = !busy) { save() }
+            IconButton(onClick = onBack, modifier = Modifier.size(56.dp)) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            Text(if (focused) "Improve your plan" else "Edit plan", Modifier.weight(1f), fontSize = 22.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            RetButton(if (busy) "Saving…" else if (focused) "Save and see my plan" else "Save", SideCarColors.Cobalt, enabled = !busy) { save() }
         }
         if (message != null) Text(message, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = SideCarColors.Amber, fontSize = 14.sp)
-        if (wizard) {
-            Column(Modifier.padding(horizontal = 16.dp)) {
-                Text("Step ${step + 1} of ${wizardSteps.size} · ${wizardSteps[step]}", fontSize = 15.sp, color = SideCarColors.Muted)
-                LinearProgressIndicator(progress = { (step + 1f) / wizardSteps.size }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    color = SideCarColors.Cobalt, trackColor = SideCarColors.PanelBorder)
+        if (birthTried && !doc.has("primary.birthDate")) Text("Enter your birth month and year before saving.", Modifier.padding(horizontal = 16.dp), fontSize = 14.sp, color = SideCarColors.Amber)
+        if (focused) {
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (focusTitle != null) Text(focusTitle, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Hint("Just this part of the profile. Save, and the plan recomputes with your real numbers; anything you leave keeps its estimate.")
+                RetButton("Show every section", SideCarColors.Panel) { focused = false }
             }
         } else {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -180,27 +217,8 @@ internal fun RetirementEditor(
             }
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (wizard) {
-                when (step) {
-                    0 -> { Hint("Only your birth month and year are needed to start; everything else has a default and can be changed later."); HouseholdSection(doc, wizard = true, showErrors = nextTried) }
-                    1 -> { WorkSection(doc, wizard = true); IncomeSection(doc) }
-                    2 -> SsSection(doc, kiosk)
-                    3 -> SpendingSection(doc)
-                    4 -> AccountsSection(doc, info.portfolios)
-                    5 -> { AssetsSection(doc); DebtsSection(doc) }
-                    else -> ReviewSection(doc, info.portfolios)
-                }
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (step > 0) RetButton("Back", SideCarColors.Panel) { step-- }
-                    Spacer(Modifier.weight(1f))
-                    if (step in 1 until wizardSteps.size - 1) RetButton("Skip to review", SideCarColors.Panel) { step = wizardSteps.size - 1 }
-                    // Next is never disabled silently: it explains what's missing (only your birth month and year are required).
-                    if (step < wizardSteps.size - 1) RetButton("Next", SideCarColors.Cobalt) { if (step != 0 || birthDatesOk(doc)) { nextTried = false; step++ } else nextTried = true }
-                    else RetButton(if (busy) "Saving…" else "Save and compute", SideCarColors.Emerald, enabled = !busy) { if (birthDatesOk(doc)) save() else { step = 0; nextTried = true } }
-                }
-                if (step == 0 && nextTried && !birthDatesOk(doc)) Text("Enter your birth month and year to continue.", fontSize = 14.sp, color = SideCarColors.Amber)
-            } else when (section) {
-                "household" -> HouseholdSection(doc)
+            when (section) {
+                "household" -> HouseholdSection(doc, showErrors = birthTried)
                 "work" -> WorkSection(doc)
                 "ss" -> SsSection(doc, kiosk)
                 "spending" -> SpendingSection(doc)
@@ -214,6 +232,7 @@ internal fun RetirementEditor(
                 "giving" -> GivingSection(doc)
                 "estate" -> EstateSection(doc)
             }
+            if (focused) RetButton(if (busy) "Saving…" else "Save and see my plan", SideCarColors.Emerald, enabled = !busy) { save() }
             Spacer(Modifier.heightIn(min = 96.dp)) // room above the mic button
         }
     }
@@ -542,6 +561,9 @@ private fun IncomeSection(doc: ProfileDoc) {
 private fun AccountsSection(doc: ProfileDoc, portfolios: List<RetPortfolio>) {
     Hint("Your Stocks portfolios count toward the plan. Set each one's tax treatment and owner (guessed from the name).")
     if (portfolios.isEmpty()) Text("No Stocks portfolios yet: add them on the Accounts tab, or enter accounts as outside assets.", fontSize = 14.sp, color = SideCarColors.Muted)
+    // Explicit links only once this section is opened, so saving another section doesn't turn guessed tax types into
+    // "entered" ones on the checklist.
+    androidx.compose.runtime.LaunchedEffect(portfolios) { doc.ensureAccounts(portfolios) }
     val accounts = doc.list("accounts")
     for (p in portfolios) {
         val i = accounts.indexOfFirst { (it["portfolioId"] as? JsonPrimitive)?.content == p.id }.takeIf { it >= 0 } ?: continue

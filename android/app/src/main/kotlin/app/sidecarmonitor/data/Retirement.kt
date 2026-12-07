@@ -68,7 +68,26 @@ data class RetPlan(
     val assumptions: RetAssumptions = RetAssumptions(),
     val thisYear: RetThisYear = RetThisYear(),
     val rolling: RetRolling = RetRolling(),
+    val accuracy: RetAccuracy = RetAccuracy(),
 )
+
+/** How much of the plan rests on real inputs (Accuracy.cs): score, level, the "Improve your plan" checklist, assumed values. */
+@Serializable
+data class RetAccuracy(
+    val score: Int = 0, val level: String = "", val summary: String = "", val items: List<RetImproveItem> = emptyList(),
+    val skipped: List<RetImproveItem> = emptyList(), val doneCount: Int = 0, val totalCount: Int = 0,
+    val assumptions: List<RetAssumed> = emptyList(), val warnings: List<String> = emptyList(),
+)
+
+/** [section]: household, work, ss, spending, healthcare, magi, accounts, outside, income, basis; [link] "stocks" for cost basis. */
+@Serializable
+data class RetImproveItem(
+    val id: String = "", val title: String = "", val detail: String = "", val impact: String = "", val swing: Double? = null,
+    val weight: Int = 0, val section: String = "", val action: String = "", val link: String = "", val status: String = "open",
+)
+
+@Serializable
+data class RetAssumed(val field: String = "", val label: String = "", val value: String = "", val source: String = "", val section: String = "", val item: String? = null)
 
 /** What has to happen by December 31, on the whole year's income. */
 @Serializable

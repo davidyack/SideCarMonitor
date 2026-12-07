@@ -102,8 +102,12 @@ fun RetirementPanel(vm: AppViewModel, revealed: Boolean, onInteract: () -> Unit,
     var info by remember { mutableStateOf<RetirementInfo?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
-    var screen by rememberSaveable { mutableStateOf("") } // "", "editor", "wizard"
+    var screen by rememberSaveable { mutableStateOf("") } // "", "editor"
     var editorSection by rememberSaveable { mutableStateOf("household") }
+    // Set when the editor was opened from the checklist / an assumed value: only that section shows.
+    var focusTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var focusItem by rememberSaveable { mutableStateOf<String?>(null) }
+    var qsError by remember { mutableStateOf<String?>(null) }
     var section by rememberSaveable { mutableStateOf("overview") }
     var message by remember { mutableStateOf<String?>(null) }
     var profile by remember { mutableStateOf<RetProfileInfo?>(null) }
@@ -133,7 +137,40 @@ fun RetirementPanel(vm: AppViewModel, revealed: Boolean, onInteract: () -> Unit,
         }
     }
 
-    fun openEditor(wizard: Boolean, at: String = "household") { message = null; profile = null; editorSection = at; screen = if (wizard) "wizard" else "editor"; loadProfile() }
+    fun openEditor(at: String = "household", title: String? = null, item: String? = null) {
+        message = null; profile = null; editorSection = at; focusTitle = title; focusItem = item; screen = "editor"; loadProfile()
+    }
+
+    /** A checklist item or an assumed value: just its section of the profile. */
+    val openFocus: (String, String?, String) -> Unit = { section, item, title -> openEditor(editorSectionFor(section), title, item ?: "") }
+
+    /** Quick start through the outbox: the kiosk fills the profile and computes. */
+    fun quickStart(input: JsonObject) {
+        val k = vm.kiosk ?: run { qsError = "Not paired"; return }
+        scope.launch {
+            busy = true
+            val r = k.retirementQuickStart(input)
+            busy = false
+            when (r) {
+                is Outbox.Result.Sent -> { qsError = null; message = "Building your plan…"; reload++ }
+                is Outbox.Result.Offline -> { qsError = null; message = "Saved on the phone: your plan is built when the kiosk is back in reach" }
+                is Outbox.Result.Refused -> qsError = r.reason
+            }
+        }
+    }
+
+    /** Skip (use the estimate) or bring back a checklist item. */
+    val mark: (String, String) -> Unit = { item, action ->
+        vm.kiosk?.let { k ->
+            scope.launch {
+                when (val r = k.retirementImprove(item, action)) {
+                    is Outbox.Result.Sent -> reload++
+                    is Outbox.Result.Offline -> message = "Saved on the phone: it goes to the kiosk when it's back in reach"
+                    is Outbox.Result.Refused -> message = "Couldn't update the checklist: ${r.reason}"
+                }
+            }
+        }
+    }
 
     /** Saves through the outbox: sent now, or kept on the phone and sent when the kiosk is back. */
     fun save(p: JsonObject, done: String, leave: Boolean = true) {
@@ -199,8 +236,9 @@ fun RetirementPanel(vm: AppViewModel, revealed: Boolean, onInteract: () -> Unit,
                     Text(message ?: "Loading the profile…", Modifier.padding(top = 16.dp), color = if (message != null) SideCarColors.Amber else SideCarColors.Muted)
                 }
                 screen.isNotEmpty() && pi != null -> Readable(900.dp) {
-                    RetirementEditor(pi, wizard = screen == "wizard", busy = busy, message = message, onBack = { screen = "" }, kiosk = vm.kiosk, initialSection = editorSection) { p ->
-                        save(p, if (screen == "wizard") "Saved. The kiosk is computing your plan…" else "Saved. Recomputing…")
+                    RetirementEditor(pi, busy = busy, message = message, onBack = { screen = "" }, kiosk = vm.kiosk, initialSection = editorSection,
+                        focusTitle = focusTitle, focusItem = focusItem) { p ->
+                        save(p, "Saved. Recomputing…")
                     }
                 }
                 else -> Column(Modifier.fillMaxSize()) {
@@ -209,7 +247,7 @@ fun RetirementPanel(vm: AppViewModel, revealed: Boolean, onInteract: () -> Unit,
                     when {
                         i == null -> Text(loadError ?: "Loading the plan…", Modifier.padding(16.dp), color = SideCarColors.Muted)
                         !i.available -> Text(i.problem ?: "The retirement planner is turned off on the kiosk.", Modifier.padding(16.dp), color = SideCarColors.Muted)
-                        i.state == "needsSetup" -> SetupCard(i.disclaimer) { openEditor(true) }
+                        i.state == "needsSetup" -> QuickStartScreen(busy, qsError, null, i.disclaimer, onSubmit = { quickStart(it) }, onFull = { openEditor() })
                         i.results == null -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             if (i.state == "error") Text(i.problem ?: "The plan couldn't be computed.", color = SideCarColors.Alert)
                             else Row(verticalAlignment = Alignment.CenterVertically) {
@@ -217,7 +255,7 @@ fun RetirementPanel(vm: AppViewModel, revealed: Boolean, onInteract: () -> Unit,
                                 Text("  Computing your plan (5,000 futures)…", color = SideCarColors.Muted)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                RetButton("Edit plan", SideCarColors.Panel) { openEditor(false) }
+                                RetButton("Edit plan", SideCarColors.Panel) { openEditor() }
                                 RetButton("Recompute", SideCarColors.Panel, enabled = !busy) { start("recompute", "Recomputing…") }
                             }
                         }
@@ -226,7 +264,7 @@ fun RetirementPanel(vm: AppViewModel, revealed: Boolean, onInteract: () -> Unit,
                             val chips = if (twoPane) Sections.drop(1) else Sections
                             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 chips.forEach { (id, name) -> RetChip(name, section == id || (twoPane && section == "overview" && id == "cashflow")) { section = id } }
-                                RetChip("✎ Edit plan", false) { openEditor(false) }
+                                RetChip("✎ Edit plan", false) { openEditor() }
                             }
                             val body: @Composable (String) -> Unit = { s ->
                                 SectionBody(s, vm, plan, i, busy,
@@ -235,7 +273,8 @@ fun RetirementPanel(vm: AppViewModel, revealed: Boolean, onInteract: () -> Unit,
                                     onRecompute = { start("recompute", "Recomputing…") },
                                     onBeneficiaries = markBeneficiaries,
                                     quickSave = quickSave,
-                                    onEditSs = { openEditor(false, "ss") })
+                                    onEditSs = { openEditor("ss") },
+                                    onOpen = openFocus, onMark = mark)
                             }
                             if (twoPane) Row(Modifier.fillMaxSize()) {
                                 ScrollPane(Modifier.weight(1f)) { body("overview") }
@@ -280,9 +319,10 @@ private fun SectionBody(
     s: String, vm: AppViewModel, plan: RetPlan, info: RetirementInfo, busy: Boolean,
     onSection: (String) -> Unit, onWriteReport: () -> Unit, onRecompute: () -> Unit, onBeneficiaries: () -> Unit,
     quickSave: (String, (ProfileDoc) -> Unit) -> Unit = { _, _ -> }, onEditSs: () -> Unit = {},
+    onOpen: (String, String?, String) -> Unit = { _, _, _ -> }, onMark: (String, String) -> Unit = { _, _ -> },
 ) {
     when (s) {
-        "overview" -> Overview(plan, info, onSection)
+        "overview" -> Overview(plan, info, onSection, onOpen, onMark)
         "cashflow" -> CashFlowSection(plan)
         "wealth" -> WealthSection(plan)
         "ss" -> SsDecisionSection(plan, quickSave, onEditSs) { SocialSecuritySection(plan) }
@@ -410,7 +450,7 @@ private fun categoryColor(c: String): Color = when (c) {
 // Overview (dashboard)
 
 @Composable
-private fun Overview(plan: RetPlan, info: RetirementInfo, onSection: (String) -> Unit) {
+private fun Overview(plan: RetPlan, info: RetirementInfo, onSection: (String) -> Unit, onOpen: (String, String?, String) -> Unit = { _, _, _ -> }, onMark: (String, String) -> Unit = { _, _ -> }) {
     val h = plan.headline
     val verdictColor = RetColors.success(h.success)
     Card("Can you retire?") {
@@ -432,9 +472,11 @@ private fun Overview(plan: RetPlan, info: RetirementInfo, onSection: (String) ->
         Text("Parametric ${RetFormat.pct(h.parametricSuccess)} · Historical ${RetFormat.pct(h.historicalSuccess)} · range across models ${RetFormat.pct(h.successLow)}–${RetFormat.pct(h.successHigh)}" +
             (if (h.samplingError > 0) " · ±" + String.format(java.util.Locale.US, "%.1f", h.samplingError * 100) + " pts sampling" else "") + " · headline uses ${h.model}",
             fontSize = 12.sp, color = SideCarColors.Muted)
-        h.warnings.filter { it.isNotBlank() }.distinct().forEach { Text("⚠ $it", fontSize = 14.sp, color = SideCarColors.Amber) }
         Hint("Success = every year's spending is met to the end of the plan. The outer ring is the range across both models.")
     }
+
+    // The data-quality warnings are the checklist now (no duplicates); cross-check warnings stay inside it.
+    AccuracyCard(plan.accuracy, onOpen, onMark)
 
     ThisYearCard(plan.thisYear)
 
@@ -478,6 +520,8 @@ private fun Overview(plan: RetPlan, info: RetirementInfo, onSection: (String) ->
         plan.recommendations.sortedBy { it.priority }.take(3).forEach { RecommendationRow(it, compact = true) }
         RetButton("See the action plan", SideCarColors.PanelBorder) { onSection("actions") }
     }
+
+    AssumedValuesCard(plan.accuracy, onOpen)
 
     if (plan.problems.isNotEmpty()) Card("Check your inputs") { plan.problems.forEach { Text("⚠ $it", fontSize = 14.sp, color = SideCarColors.Amber) } }
     Disclaimer(plan.disclaimer.ifBlank { info.disclaimer })

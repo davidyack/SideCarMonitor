@@ -931,6 +931,14 @@ class SideCarClient(private val pairing: Pairing) {
     suspend fun retirementSaveProfile(profile: JsonObject): Outbox.Result =
         Outbox.send(this, "/api/retirement/profile", buildJsonObject { put("profile", profile); put("device", "phone") }.toString(), "Retirement profile")
 
+    /** Quick start ({married, birthYear, birthMonth, spouseBirthYear, spouseBirthMonth, retireAge, spending, income, ...}), through the outbox. */
+    suspend fun retirementQuickStart(input: JsonObject): Outbox.Result =
+        Outbox.send(this, "/api/retirement/quickstart", JsonObject(input + ("device" to kotlinx.serialization.json.JsonPrimitive("phone"))).toString(), "Retirement quick start")
+
+    /** An "Improve your plan" item: skip (use the estimate) or unskip, through the outbox. */
+    suspend fun retirementImprove(item: String, action: String): Outbox.Result =
+        Outbox.send(this, "/api/retirement/improve", buildJsonObject { put("item", item); put("action", action); put("device", "phone") }.toString(), "Retirement checklist")
+
     /** A what-if (any subset of ScenarioChanges), live only. (result, null) or (null, what to show). */
     suspend fun retirementWhatIf(changes: JsonObject): Pair<RetScenario?, String?> = withContext(Dispatchers.IO) {
         try {
