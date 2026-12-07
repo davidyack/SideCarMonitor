@@ -49,6 +49,8 @@ public sealed partial class StocksDrilldowns
     public Func<RetirementService?>? Retirement { get; set; }
     public Func<CoWorkStream?>? WorkStream { get; set; }
     public Func<ScheduledJobs?>? Scheduled { get; set; }
+    /// <summary>The weekly pitch (its contenders' risk vs reward views).</summary>
+    public Func<WeeklyPitch?>? Pitches { get; set; }
     public TreasuryCurve Curve { get; } = new();
     /// <summary>Headless checks: nothing saved, no agent turns.</summary>
     public bool ReadOnly { get; init; }
@@ -144,6 +146,9 @@ public sealed partial class StocksDrilldowns
     [GeneratedRegex(@"^[A-Za-z0-9.\-/^]{1,15}$")]
     private static partial Regex SymbolPattern();
 
+    [GeneratedRegex(@"^[A-Za-z0-9_\-]{1,40}$")]
+    private static partial Regex PitchIdPattern();
+
     private static Dictionary<string, string> Query(string pathAndQuery)
     {
         var q = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -208,6 +213,15 @@ public sealed partial class StocksDrilldowns
                 double? custom = q.TryGetValue("custom", out var c) && double.TryParse(c, NumberStyles.Float, CultureInfo.InvariantCulture, out var cv) ? Math.Clamp(cv, 0, 4) : null;
                 return await ScenariosDocAsync(sym, q.GetValueOrDefault("portfolio"), custom, autoResearch: q.GetValueOrDefault("research") != "0");
             }
+            if (path.StartsWith("/api/stocks/pitches/", StringComparison.OrdinalIgnoreCase))
+            {
+                var parts = path.Split('/');
+                if (parts.Length != 7 || !parts[5].Equals("contender", StringComparison.OrdinalIgnoreCase)) return Fail("Unknown drill-down", 404);
+                var pid = Uri.UnescapeDataString(parts[4]);
+                var sym = StockMath.NormalizeSymbol(Uri.UnescapeDataString(parts[6]));
+                if (!PitchIdPattern().IsMatch(pid) || !SymbolPattern().IsMatch(sym)) return Fail("That pitch or symbol isn't valid");
+                return await ContenderDocAsync(pid, sym);
+            }
             return path.ToLowerInvariant() switch
             {
                 "/api/stocks/ladder" => await LadderDocAsync(q.GetValueOrDefault("portfolio"), q.GetValueOrDefault("target"),
@@ -238,6 +252,20 @@ public sealed partial class StocksDrilldowns
             {
                 "research" => StartResearch(sym, S("portfolio"), force: true) is { } why ? Fail(why, 409) : Done("Researching…"),
                 "send" => await SendScenarioAsync(sym, S("portfolio"), S("action")),
+                _ => Fail("Unknown action", 404),
+            };
+        }
+        if (lower.StartsWith("/api/stocks/pitches/"))
+        {
+            var parts = path.Split('/');
+            if (parts.Length != 8 || !parts[5].Equals("contender", StringComparison.OrdinalIgnoreCase)) return Fail("Unknown action", 404);
+            var pid = Uri.UnescapeDataString(parts[4]);
+            var sym = StockMath.NormalizeSymbol(Uri.UnescapeDataString(parts[6]));
+            if (!PitchIdPattern().IsMatch(pid) || !SymbolPattern().IsMatch(sym)) return Fail("That pitch or symbol isn't valid");
+            return parts[7].ToLowerInvariant() switch
+            {
+                "research" => await ResearchContenderAsync(pid, sym),
+                "send" => await SendContenderAsync(pid, sym),
                 _ => Fail("Unknown action", 404),
             };
         }

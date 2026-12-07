@@ -206,10 +206,20 @@ public sealed partial class StocksDrilldowns
 
     /// <summary>Starts the scn- research turn for a symbol (one at a time per symbol, within the daily budget).
     /// Null when started (or already fresh and not forced), else why not.</summary>
-    public string? StartResearch(string symbol, string? portfolioId, bool force)
+    public string? StartResearch(string symbol, string? portfolioId, bool force) =>
+        BeginResearch(symbol, force, async () =>
+        {
+            if (Context(symbol, portfolioId) is not { } c || await RunScenariosAsync(c, null) is not { } run) throw new InvalidOperationException("no data");
+            return Prompt(c, run.Result);
+        });
+
+    /// <summary>Starts a scn- research turn whose result is kept under <paramref name="key"/> (a held symbol, or
+    /// "pitch:SYMBOL" for a pitch contender), within the shared daily budget. Null when started (or fresh and not forced).</summary>
+    private string? BeginResearch(string key, bool force, Func<Task<string>> prompt)
     {
         if (ReadOnly) return "Research is off in this check";
         if (Agent?.Invoke() is not { } agent) return "The assistant isn't running on the kiosk";
+        var symbol = key;
         lock (_lock)
         {
             var a = _state.Analyses.GetValueOrDefault(symbol);
@@ -227,16 +237,15 @@ public sealed partial class StocksDrilldowns
         }
         Save();
         Changed?.Invoke();
-        _ = Task.Run(() => ResearchAsync(agent, symbol, portfolioId));
+        _ = Task.Run(() => ResearchAsync(agent, symbol, prompt));
         return null;
     }
 
-    private async Task ResearchAsync(AgentHost agent, string symbol, string? portfolioId)
+    private async Task ResearchAsync(AgentHost agent, string symbol, Func<Task<string>> prompt)
     {
         try
         {
-            if (Context(symbol, portfolioId) is not { } c || await RunScenariosAsync(c, null) is not { } run) throw new InvalidOperationException("no data");
-            var reply = await agent.AskAsync(Prompt(c, run.Result), TurnPrefix, TimeSpan.FromMinutes(8));
+            var reply = await agent.AskAsync(await prompt(), TurnPrefix, TimeSpan.FromMinutes(8));
             var parsed = ScenarioAnalysis.Parse(reply, Sensitive()) ?? throw new InvalidOperationException("unreadable reply");
             lock (_lock)
             {

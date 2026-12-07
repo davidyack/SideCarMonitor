@@ -102,8 +102,11 @@ public sealed class WeeklyPitch
         public string Confidence { get; set; } = "medium";
         public double FitScore { get; set; }
         public List<string> Facts { get; set; } = [];
-        /// <summary>Names the agent proposed that failed a check (symbol: why).</summary>
+        /// <summary>Names the agent proposed that failed a check (symbol: why). Kept for old data; <see cref="Contenders"/> has them all.</summary>
         public List<string> Rejected { get; set; } = [];
+        /// <summary>Every name the agent proposed (the winner, the others that passed, and the ones that failed a check),
+        /// sorted by <see cref="PitchContenders.Sort"/>.</summary>
+        public List<PitchContender> Contenders { get; set; } = [];
         /// <summary>writing, sent, uncertain, activity, none (nothing passed), error.</summary>
         public string Status { get; set; } = "writing";
         public string? Error { get; set; }
@@ -136,6 +139,10 @@ public sealed class WeeklyPitch
                 s.Weeks ??= [];
                 s.Turns ??= [];
                 foreach (var p in s.Pitches.Where(p => p.Status == "writing")) { p.Status = "error"; p.Error = "interrupted"; }
+                // Pitches saved before contenders were kept: the winner plus the old "SYM: why" rejected lines.
+                foreach (var p in s.Pitches)
+                    p.Contenders = PitchContenders.Normalize(p.Contenders, p.Rejected ?? [], p.Symbol.Length > 0 ? p.Symbol : null, p.Name, p.Sector, p.FitScore,
+                        p.EntryPrice > 0 ? p.EntryPrice : null);
                 return s;
             }
         }
@@ -365,6 +372,7 @@ public sealed class WeeklyPitch
             // 2) The kiosk checks them and ranks what passes.
             var quotes = await _stocks.CheckSymbolsAsync(proposals.Select(p => p.Symbol)) ?? new Dictionary<string, Tradier.Quote>();
             var passed = new List<(PitchCandidate C, double Score)>();
+            var contenders = new List<PitchContender>();
             var check = new PitchCheckContext(portfolioId, ctx.Account.TaxType, ctx.All, ctx.History, today, ctx.Gaps);
             foreach (var (sym, why) in proposals)
             {
@@ -374,9 +382,16 @@ public sealed class WeeklyPitch
                 var sector = SectorMap.SectorFor(sym, HoldingKinds.Stock, fund?.Sector, q?.Description);
                 var cand = new PitchCandidate(sym, sector, q?.Last ?? q?.PrevClose, q?.AverageVolume, q is not null, StocksInsights.YieldPct(fund), q?.Type, SectorMap.Known(sym)?.Theme, why);
                 var problems = PitchRules.Problems(cand, check);
+                double? fit = q is null ? null : PitchRules.FitScore(cand, ctx.Gaps, ctx.Account.TaxType);
+                contenders.Add(new PitchContender
+                {
+                    Symbol = sym, Name = q?.Description, Sector = q is null ? null : sector, Why = why, FitScore = fit, Passed = problems.Count == 0,
+                    Problems = [.. problems], Price = cand.Price is > 0 ? cand.Price : null,
+                });
                 if (problems.Count > 0) { pitch.Rejected.Add($"{sym}: {string.Join("; ", problems)}"); continue; }
-                passed.Add((cand, PitchRules.FitScore(cand, ctx.Gaps, ctx.Account.TaxType)));
+                passed.Add((cand, fit ?? 0));
             }
+            lock (_lock) pitch.Contenders = PitchContenders.Sort(contenders);
             if (passed.Count == 0)
             {
                 lock (_lock) { pitch.Status = "none"; pitch.Error = "None of the proposed names passed the checks"; }
@@ -390,6 +405,11 @@ public sealed class WeeklyPitch
             pitch.Sector = best.Sector;
             pitch.EntryPrice = best.Price ?? 0;
             pitch.FitScore = score;
+            lock (_lock)
+            {
+                foreach (var c in pitch.Contenders) c.Winner = c.Symbol == best.Symbol;
+                pitch.Contenders = PitchContenders.Sort(pitch.Contenders);
+            }
 
             // 3) Quant: size, funding, scenarios and risk before / after.
             var facts = await QuantAsync(ctx, best, bq, today);
@@ -444,7 +464,13 @@ public sealed class WeeklyPitch
 
     /// <summary>The computed facts for a pitch (also what the headless check prints).</summary>
     public sealed record QuantFacts(double Size, double Starter, decimal Amount, string Funding, string FundFrom, PositionScenarioResult? Scenarios, PitchRiskImpact? Risk,
-        double SectorBefore, double SectorAfter, List<string> Lines);
+        double SectorBefore, double SectorAfter, List<string> Lines)
+    {
+        /// <summary>The daily closes used (oldest first), for beta and correlations.</summary>
+        public IReadOnlyList<(DateOnly Date, decimal Close)> Daily { get; init; } = [];
+        /// <summary>Dividends per share over the next year (declared + projected), 0 when none.</summary>
+        public decimal AnnualDividend { get; init; }
+    }
 
     private async Task<QuantFacts> QuantAsync(Ctx ctx, PitchCandidate c, Tradier.Quote q, DateOnly today)
     {
@@ -463,10 +489,10 @@ public sealed class WeeklyPitch
         var amount = Math.Round(ctx.AccountValue * (decimal)size / 100m, 0);
         var price = c.Price ?? 0;
         PositionScenarioResult? scn = null;
+        var fundNow = _insights.FundFor(c.Symbol);
+        var annual = fundNow is null ? 0m : PortfolioAnalytics.AnnualDividend(fundNow.Dividends.Select(d => new DividendRecord(d.ExDate, d.PayDate, d.Amount, d.Frequency, d.Special)).ToList(), today) ?? 0m;
         if (price > 0 && amount > 0)
         {
-            var fund = _insights.FundFor(c.Symbol);
-            var annual = fund is null ? 0m : PortfolioAnalytics.AnnualDividend(fund.Dividends.Select(d => new DividendRecord(d.ExDate, d.PayDate, d.Amount, d.Frequency, d.Special)).ToList(), today) ?? 0m;
             scn = PositionScenarios.Run(new ScenarioInput
             {
                 Symbol = c.Symbol, Price = price, Shares = Math.Round(amount / price, 4), CostBasis = amount, Acquired = today, TaxType = ctx.Account.TaxType,
@@ -496,7 +522,7 @@ public sealed class WeeklyPitch
         if (risk is { } k)
             lines.Add($"Account risk: volatility {k.VolBefore:0.0}% → {k.VolAfter:0.0}%, beta {k.BetaBefore:0.00} → {k.BetaAfter:0.00}, equity-equivalent {k.EquityEqBefore:0}% → {k.EquityEqAfter:0}%; {c.Symbol} would carry {k.CandidateRiskShare?.ToString("0.#", Us) ?? "?"}% of the account's risk at {k.CandidateWeight:0.#}% of its money" +
                       (ctx.Target is { } t ? $" (target band {t.Low:0}-{t.High:0}%)." : "."));
-        return new QuantFacts(size, starter, amount, fundText, fundFrom, scn, risk, before, after, lines);
+        return new QuantFacts(size, starter, amount, fundText, fundFrom, scn, risk, before, after, lines) { Daily = daily, AnnualDividend = annual };
     }
 
     // ---- Prompts ----
@@ -655,6 +681,7 @@ public sealed class WeeklyPitch
     /// <summary>Records a decision made on a pitch card through SideCar (wired to <see cref="CoWorkStream.Acted"/>).</summary>
     public void OnActed(CoWorkStream.Card? card, string id, string action, string? option, string actor)
     {
+        if (OnContenderActed(card, action, option, actor)) return;
         var parsed = PitchRules.FromOptionId(option);
         Pitch? p;
         lock (_lock)
@@ -698,6 +725,170 @@ public sealed class WeeklyPitch
         if (changed) { Save(); Changed?.Invoke(); }
     }
 
+    // ---- Contenders: risk vs reward for any name the agent proposed ----
+
+    /// <summary>One contender's risk and reward for its pitch's account, computed now with the same quant as the winner
+    /// (size, funding, scenarios, risk before / after) plus beta, correlation with what the account holds and dated
+    /// events. Per-position amounts only.</summary>
+    public sealed record ContenderView(string PitchId, string PortfolioId, string Account, string? TaxType, string Week, DateTime Created, string PitchStatus,
+        PitchContender Contender, PitchContender? Winner, IReadOnlyList<PitchContender> All, Tradier.Quote? Quote, QuantFacts? Facts, ContenderOdds? Odds,
+        ContenderOdds? WinnerOdds, double? Beta, IReadOnlyList<(string Symbol, double Correlation, double Weight)> Correlated,
+        IReadOnlyList<(DateOnly Date, string What)> Events, double? DividendYield, bool Held, bool Monitored, bool CanMonitor, RiskTarget? Target,
+        IReadOnlyList<Case> WinnerCases, string? WinnerThesis, string? WinnerRisks, DateTime Built);
+
+    private readonly Dictionary<string, ContenderView> _contenderCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan ContenderCacheFor = TimeSpan.FromHours(4);
+
+    /// <summary>The risk / reward view of one contender (cached ~4 h per pitch and symbol); (view, null) or (null, why not).</summary>
+    public async Task<(ContenderView? View, string? Error)> ContenderAsync(string pitchId, string symbol, bool withWinner = true)
+    {
+        symbol = StockMath.NormalizeSymbol(symbol);
+        var key = pitchId + "|" + symbol;
+        lock (_lock)
+            if (_contenderCache.TryGetValue(key, out var cached) && DateTime.Now - cached.Built < ContenderCacheFor
+                && (!withWinner || cached.Contender.Winner || cached.Winner is null || cached.WinnerOdds is not null))
+                return (cached, null);
+        Pitch? p;
+        PitchContender? c, w;
+        List<PitchContender> all;
+        List<Case> cases;
+        string? thesis, risks;
+        lock (_lock)
+        {
+            p = _state.Pitches.FirstOrDefault(x => x.Id == pitchId);
+            c = p?.Contenders.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase));
+            w = p?.Contenders.FirstOrDefault(x => x.Winner);
+            all = p?.Contenders.ToList() ?? [];
+            cases = p?.Cases.ToList() ?? [];
+            thesis = p is { Thesis.Length: > 0 } ? p.Thesis : null;
+            risks = p is { Risks.Length: > 0 } ? p.Risks : null;
+        }
+        if (p is null) return (null, "That pitch isn't kept any more");
+        if (c is null) return (null, $"{symbol} wasn't one of that pitch's contenders");
+        if (Context(p.PortfolioId) is not { } ctx) return (null, "That account isn't in Stocks any more");
+        var today = DateOnly.FromDateTime(NowEastern());
+        Tradier.Quote? q = null;
+        if (_stocks.HasToken)
+            try { q = (await _stocks.CheckSymbolsAsync([symbol]))?.GetValueOrDefault(symbol); } catch (Tradier.TradierException) { }
+        StocksInsights.Fund? fund = null;
+        if (q is not null) try { fund = await _insights.FundamentalsForAsync(symbol); } catch (Tradier.TradierException) { }
+        var sector = c.Sector ?? SectorMap.SectorFor(symbol, HoldingKinds.Stock, fund?.Sector, q?.Description);
+        var price = q?.Last ?? q?.PrevClose;
+        QuantFacts? facts = null;
+        if (q is not null && price is > 0)
+        {
+            var cand = new PitchCandidate(symbol, sector, price, q.AverageVolume, true, StocksInsights.YieldPct(fund), q.Type, SectorMap.Known(symbol)?.Theme, c.Why);
+            try { facts = await QuantAsync(ctx, cand, q, today); }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Tradier.TradierException) { }
+        }
+        ContenderOdds? odds = null;
+        if (facts?.Scenarios is { } scn && scn.Price > 0)
+        {
+            var d = scn.Distribution;
+            double Pct(decimal v) => Math.Round((double)((v / scn.Price - 1) * 100m), 1);
+            odds = new ContenderOdds(Pct(d.P10), Pct(d.P50), Pct(d.P90), d.ProbLoss, facts.Risk?.VolBefore, facts.Risk?.VolAfter);
+        }
+        double? beta = null;
+        var correlated = new List<(string, double, double)>();
+        if (facts is { Daily.Count: > 40 })
+        {
+            var spy = _stocks.DailyBars("SPY").Select(b => (b.Date, b.Close)).ToList();
+            beta = PortfolioAnalytics.Beta(facts.Daily, spy) is { } bt ? Math.Round(bt, 2) : null;
+            if (_insights.AccountRiskInput(p.PortfolioId) is { } ri)
+            {
+                var total = ri.Assets.Sum(a => a.Value);
+                foreach (var a in ri.Assets.Where(a => a.Closes.Count > 40 && !a.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase)))
+                    if (PortfolioAnalytics.Correlation(facts.Daily, a.Closes) is { } corr)
+                        correlated.Add((a.Symbol, Math.Round(corr, 2), total > 0 ? Math.Round((double)(a.Value / total * 100m), 1) : 0));
+                correlated = correlated.OrderByDescending(x => x.Item2).Take(5).ToList();
+            }
+        }
+        beta ??= fund?.Beta is { } fb ? (double)fb : null;
+        var events = new List<(DateOnly, string)>();
+        if (fund is not null)
+        {
+            foreach (var e in fund.Events.Where(e => e.Date >= today && e.Date <= today.AddDays(60))) events.Add((e.Date, e.What));
+            foreach (var dv in fund.Dividends.Where(d => d.ExDate >= today && d.ExDate <= today.AddDays(60) && !d.Special))
+                events.Add((dv.ExDate, $"Ex-dividend ${dv.Amount.ToString("0.00##", Us)}"));
+        }
+        var held = _stocks.Find(p.PortfolioId)?.Holdings.FirstOrDefault(h => StockMath.NormalizeSymbol(h.Symbol) == symbol);
+        ContenderOdds? winnerOdds = null;
+        if (c.Winner) winnerOdds = odds;
+        else if (withWinner && w is not null) winnerOdds = (await ContenderAsync(pitchId, w.Symbol, withWinner: false)).View?.Odds;
+        var view = new ContenderView(p.Id, p.PortfolioId, ctx.Account.Name, ctx.Account.TaxType, p.Week, p.Created, p.Status, c, w, all, q, facts, odds, winnerOdds, beta,
+            correlated, events.OrderBy(e => e.Item1).Take(8).ToList(), StocksInsights.YieldPct(fund), held is not null, held?.Monitored == true,
+            held is not null && StocksService.CanMonitor(held.Kind), ctx.Target, cases, thesis, risks, DateTime.Now);
+        lock (_lock)
+        {
+            foreach (var k in _contenderCache.Where(kv => DateTime.Now - kv.Value.Built > ContenderCacheFor).Select(kv => kv.Key).ToList()) _contenderCache.Remove(k);
+            if (q is not null) _contenderCache[key] = view;
+        }
+        return (view, null);
+    }
+
+    /// <summary>The cached reward / risk hint for a contender row ("+8% / −24%"), null until its view was opened.</summary>
+    private string? CachedHint(string pitchId, string symbol)
+    {
+        lock (_lock)
+            return _contenderCache.TryGetValue(pitchId + "|" + symbol, out var v) && DateTime.Now - v.Built < ContenderCacheFor && v.Odds is { } o ? PitchContenders.Hint(o) : null;
+    }
+
+    /// <summary>When a contender was sent with "Pitch this instead" (null = never).</summary>
+    public DateTime? ContenderSentAt(string pitchId, string symbol)
+    {
+        lock (_lock)
+            return _state.Pitches.FirstOrDefault(x => x.Id == pitchId)?.Contenders.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase))?.SentAt;
+    }
+
+    /// <summary>Notes that a contender was sent with "Pitch this instead" (it's never sent twice for the same pitch).</summary>
+    public void MarkContenderSent(string pitchId, string symbol)
+    {
+        lock (_lock)
+        {
+            if (_state.Pitches.FirstOrDefault(x => x.Id == pitchId)?.Contenders.FirstOrDefault(x => x.Symbol.Equals(symbol, StringComparison.OrdinalIgnoreCase)) is not { } c) return;
+            c.SentAt ??= DateTime.Now;
+        }
+        Log($"{pitchId} contender {symbol} sent");
+        Save();
+        Changed?.Invoke();
+    }
+
+    /// <summary>Records a decision on a "Pitch this instead" card; true when the card was one.</summary>
+    private bool OnContenderActed(CoWorkStream.Card? card, string action, string? option, string actor)
+    {
+        var fromOption = PitchContenders.FromOptionId(option);
+        var parsed = fromOption ?? card?.Options.Select(o => PitchContenders.FromOptionId(o.Id)).FirstOrDefault(x => x is not null);
+        if (parsed is not { } pc) return false;
+        PitchContender? c;
+        string? portfolioId;
+        lock (_lock)
+        {
+            var p = _state.Pitches.FirstOrDefault(x => x.Id == pc.Id);
+            c = p?.Contenders.FirstOrDefault(x => x.Symbol.Equals(pc.Symbol, StringComparison.OrdinalIgnoreCase));
+            portfolioId = p?.PortfolioId;
+            if (c is null) return true;
+            c.Decision = fromOption is { } fo && action == "approve" ? fo.Choice : action switch { "reject" => "rejected", "defer" => "deferred", _ => c.Decision };
+        }
+        if (c.Decision == "watch" && portfolioId is not null && _stocks.Find(portfolioId)?.Holdings.Any(h => StockMath.NormalizeSymbol(h.Symbol) == c.Symbol) == true)
+            _stocks.SetMonitor(portfolioId, c.Symbol, true);
+        Log($"{pc.Id} contender {pc.Symbol} decision {c.Decision} by {actor}");
+        Save();
+        Changed?.Invoke();
+        return true;
+    }
+
+    private static JsonObject ContenderJson(string pitchId, PitchContender c, string? hint) => new()
+    {
+        ["symbol"] = c.Symbol, ["name"] = c.Name, ["sector"] = c.Sector, ["why"] = c.Why, ["fitScore"] = c.FitScore, ["rank"] = c.Rank,
+        ["passed"] = c.Passed, ["winner"] = c.Winner,
+        ["problems"] = new JsonArray(c.Problems.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()),
+        ["price"] = c.Price, ["sentAt"] = c.SentAt?.ToString("o"), ["decision"] = c.Decision, ["hint"] = hint,
+        ["path"] = ContenderPath(pitchId, c.Symbol),
+    };
+
+    /// <summary>The drill-down path of a contender's risk vs reward view.</summary>
+    public static string ContenderPath(string pitchId, string symbol) => $"/api/stocks/pitches/{Uri.EscapeDataString(pitchId)}/contender/{Uri.EscapeDataString(symbol)}";
+
     // ---- Watchlist, scorecard, JSON ----
 
     /// <summary>Names the user would like to own (for cash-secured put ideas): pitches taken or watchlisted in the last
@@ -707,7 +898,11 @@ public sealed class WeeklyPitch
         lock (_lock)
             return _state.Pitches.Where(p => p.Symbol.Length > 0 && (p.Decision is "buy" or "starter" or "watch" && p.Created > DateTime.Now.AddDays(-120)
                                                                      || p.Decision == "open" && p.Status == "sent" && p.Created > DateTime.Now.AddDays(-28)))
-                .Select(p => p.Symbol).Distinct().ToList();
+                .Select(p => p.Symbol)
+                // Contenders sent with "Pitch this instead" and taken or watchlisted.
+                .Concat(_state.Pitches.Where(p => p.Created > DateTime.Now.AddDays(-120))
+                    .SelectMany(p => p.Contenders.Where(c => c.Decision is "buy" or "starter" or "watch").Select(c => c.Symbol)))
+                .Distinct().ToList();
     }
 
     private async Task RefreshPricesAsync()
@@ -760,6 +955,8 @@ public sealed class WeeklyPitch
                 ["risks"] = p.Risks, ["wrongIf"] = p.WrongIf, ["sizePct"] = p.SizePct, ["starterPct"] = p.StarterPct, ["amount"] = p.Amount,
                 ["entryPlan"] = p.EntryPlan, ["funding"] = p.Funding, ["confidence"] = p.Confidence, ["facts"] = new JsonArray(p.Facts.Select(f => (JsonNode)JsonValue.Create(f)!).ToArray()),
                 ["rejected"] = new JsonArray(p.Rejected.Select(f => (JsonNode)JsonValue.Create(f)!).ToArray()),
+                ["contenders"] = new JsonArray(p.Contenders.Select(c => (JsonNode)ContenderJson(p.Id, c, CachedHint(p.Id, c.Symbol))).ToArray()),
+                ["riskPath"] = p.Symbol.Length > 0 && p.Contenders.Any(c => c.Winner) ? ContenderPath(p.Id, p.Symbol) : null,
                 ["sources"] = new JsonArray(p.Sources.Select(s => (JsonNode)new JsonObject { ["title"] = s.Title, ["url"] = s.Url }).ToArray()),
                 ["entryPrice"] = p.EntryPrice > 0 ? p.EntryPrice : null, ["priceNow"] = now, ["returnPct"] = ret, ["spyPct"] = spy, ["excessPct"] = ex,
                 ["monitorTurnedOn"] = p.MonitorTurnedOn,

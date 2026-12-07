@@ -110,6 +110,7 @@ public sealed partial class MainWindow
             _weeklyPitch.Start();
             _optionsIdeas.Start();
         }
+        _drilldowns.Pitches = () => _weeklyPitch;
         StocksView.Pitches = _weeklyPitch;
         StocksView.OptionIdeas = _optionsIdeas;
         _stockTools!.Pitches = () => _weeklyPitch;
