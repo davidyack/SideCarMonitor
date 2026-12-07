@@ -95,6 +95,11 @@ public sealed class Household
     /// it counts against that property's equity and is paid off from its sale.</summary>
     public sealed record Debt(string Name, double Balance, double Rate, double Monthly, int Asset = -1);
     public List<Debt> Debts = [];
+    /// <summary>A home bought when <paramref name="Sold"/> (an index in <see cref="Illiquids"/>) is sold: the price and loan in
+    /// today's dollars (inflated by the path's realized inflation to the sale), the new home's slot in <see cref="Illiquids"/>
+    /// (value 0 until bought) and its mortgage's slot in <see cref="Debts"/> (-1 = paid in cash; balance 0 until bought).</summary>
+    public sealed record Purchase(int Sold, double Price, double Loan, double Rate, int Months, int Home, int Debt);
+    public List<Purchase> Purchases = [];
 
     /// <summary>Illiquid assets (real estate, business...) net of the loans linked to them: the equity.</summary>
     public double IlliquidEquity() => Illiquids.Sum(i => i.Value) - Debts.Where(d => d.Asset >= 0).Sum(d => d.Balance);
@@ -289,6 +294,24 @@ public sealed class Household
             if (terms.Balance <= 0) continue;
             var asset = string.IsNullOrEmpty(l.LinkedAssetId) ? -1 : h.Illiquids.FindIndex(i => i.Id == l.LinkedAssetId);
             h.Debts.Add(new Debt(l.Name, terms.Balance, l.Rate, terms.Monthly, asset));
+        }
+        // The next home after a sale: an empty property (and mortgage) slot the projection fills in the sale year.
+        foreach (var o in p.OutsideAssets)
+        {
+            if (o.Type != "realEstate" || o.SaleYear <= 0 || o.ReplaceWith is not { Price: > 0 } r) continue;
+            var sold = h.Illiquids.FindIndex(i => i.Id == (o.Id ?? "") && i.SaleYear == o.SaleYear);
+            if (sold < 0 || string.IsNullOrEmpty(o.Id)) continue;
+            var name = "Next home" + (string.IsNullOrWhiteSpace(o.Name) ? "" : " (after " + o.Name.Trim() + ")");
+            h.Illiquids.Add(new Illiquid(name, "realEstate", 0, 0, r.Growth ?? o.Growth, false, 0, o.Id + "_next"));
+            var home = h.Illiquids.Count - 1;
+            var loan = Math.Clamp(r.LoanAmount, 0, r.Price);
+            var debt = -1;
+            if (loan > 0)
+            {
+                h.Debts.Add(new Debt("Mortgage on the next home", 0, r.LoanRate, 0, home));
+                debt = h.Debts.Count - 1;
+            }
+            h.Purchases.Add(new Purchase(sold, r.Price, loan, r.LoanRate, Math.Clamp(r.LoanYears, 1, 40) * 12, home, debt));
         }
 
         // Strategy

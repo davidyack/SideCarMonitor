@@ -53,6 +53,11 @@ public sealed class YearRow
     public double SaleLoanPayoff { get; set; }
     /// <summary>A property / business sale: net proceeds added to the taxable account (nominal).</summary>
     public double SaleProceeds { get; set; }
+    /// <summary>The next home bought with a sale (nominal price), the new mortgage on it, and the part of the down payment the
+    /// proceeds didn't cover (drawn from savings like a goal; included in <see cref="Goals"/>).</summary>
+    public double HomePurchase { get; set; }
+    public double HomeLoan { get; set; }
+    public double HomeFromSavings { get; set; }
     public double FederalTax { get; set; }
     public double StateTax { get; set; }
     public double PayrollTax { get; set; }
@@ -137,7 +142,8 @@ public static class Projection
         var illB = new double[h.Illiquids.Count];
         for (var i = 0; i < illV.Length; i++) { illV[i] = h.Illiquids[i].Value; illB[i] = h.Illiquids[i].Basis; }
         var debt = new double[h.Debts.Count];
-        for (var i = 0; i < debt.Length; i++) debt[i] = h.Debts[i].Balance;
+        var debtMo = new double[h.Debts.Count]; // a next home's mortgage gets its payment when it's taken out
+        for (var i = 0; i < debt.Length; i++) { debt[i] = h.Debts[i].Balance; debtMo[i] = h.Debts[i].Monthly; }
         var magiHist = new double[h.Years];
         var magiJoint = new bool[h.Years];
         double I = 1, H = 1, discMult = 1, wr0 = 0, p0Real = 0, lastStock = 0, effRate = 0.12, spendTotal = 0;
@@ -405,7 +411,7 @@ public static class Projection
                 for (var m = 0; m < payMonths && debt[i] > 0; m++)
                 {
                     var interest = debt[i] * d.Rate / 12;
-                    var pay = Math.Min(d.Monthly, debt[i] + interest);
+                    var pay = Math.Min(debtMo[i], debt[i] + interest);
                     debt[i] = Math.Max(0, debt[i] + interest - pay);
                     debtPay += pay;
                 }
@@ -431,7 +437,7 @@ public static class Projection
             double p0 = pre0 - rmd0, p1 = pre1 - rmd1; // pre-tax left after RMD
 
             // ---- Business / property sale ----
-            double saleProceeds = 0, saleGain = 0, salePayoff = 0;
+            double saleProceeds = 0, saleGain = 0, salePayoff = 0, homeBought = 0, homeLoan = 0, homeOut = 0;
             for (var i = 0; i < illV.Length; i++)
                 if (h.Illiquids[i].SaleYear == Y && illV[i] > 0)
                 {
@@ -441,6 +447,22 @@ public static class Projection
                     saleGain += Math.Max(0, illV[i] - illB[i]); illV[i] = 0;
                     for (var j = 0; j < debt.Length; j++)
                         if (h.Debts[j].Asset == i && debt[j] > 0) { var payoff = Math.Min(debt[j], proceeds); debt[j] -= payoff; proceeds -= payoff; salePayoff += payoff; }
+                    // The next home: priced in today's dollars grown by this path's inflation (like a goal), bought with the
+                    // new mortgage and the proceeds; what the proceeds don't cover is drawn like a goal. It's a property
+                    // from now on (basis = price) and its mortgage amortizes from next year.
+                    foreach (var pu in h.Purchases)
+                    {
+                        if (pu.Sold != i) continue;
+                        var price = pu.Price * I;
+                        var loan = Math.Min(price, pu.Loan * I);
+                        illV[pu.Home] = price; illB[pu.Home] = price;
+                        if (pu.Debt >= 0 && loan > 0) { debt[pu.Debt] = loan; debtMo[pu.Debt] = Loans.Payment(loan, pu.Rate, pu.Months); }
+                        else loan = 0;
+                        var down = price - loan;
+                        var fromSale = Math.Min(down, proceeds);
+                        proceeds -= fromSale; homeOut += down - fromSale;
+                        homeBought += price; homeLoan += loan;
+                    }
                     saleProceeds += proceeds;
                 }
 
@@ -449,7 +471,7 @@ public static class Projection
             var bondIntF = taxable * wT[2] * h.Yield[2];
             var intYieldF = bondIntF + cash * Math.Max(0, rCash);
 
-            var need = essential + goalsE + discretionary + goalsD + givingLeft + health + ltc + debtPay + employeeOut;
+            var need = essential + goalsE + discretionary + goalsD + givingLeft + health + ltc + debtPay + employeeOut + homeOut;
             var inHand = wagesC + bizC + ssTotal + pensions + rmdCash0 + rmdCash1;
             var retired = !anyWorking;
             var cashTarget = h.BucketYears > 0 && retired ? h.BucketYears * Math.Max(0, essentialA + healthAnnual - guaranteedF) : 0;
@@ -691,8 +713,8 @@ public static class Projection
                     Wages = wagesC, Business = bizC, SsPrimary = ss[0], SsSpouse = ss[1], SsWithheld = ssWithheld * fy, Pensions = pensions,
                     Rmd = rmd0 + rmd1, Qcd = qcd0 + qcd1, RmdFull = rmd0F + rmd1F, QcdFull = qcd0F + qcd1F,
                     WdTaxable = wTax, WdPretax = wPre0 + wPre1, WdRoth = wRoth0 + wRoth1, WdHsa = wHsa, WdCash = wCash, Conversion = conv, ConversionTax = convTax,
-                    Contributions = employeeOut + match, Essential = essential, Discretionary = discretionary, Goals = goalsE + goalsD, Giving = giving,
-                    Healthcare = health, Irmaa = irmaa, Ltc = ltc, Debt = debtPay, SaleLoanPayoff = salePayoff, SaleProceeds = saleProceeds, FederalTax = fedCash, StateTax = coCash, PayrollTax = payroll + penalty,
+                    Contributions = employeeOut + match, Essential = essential, Discretionary = discretionary, Goals = goalsE + goalsD + homeOut, Giving = giving,
+                    Healthcare = health, Irmaa = irmaa, Ltc = ltc, Debt = debtPay, SaleLoanPayoff = salePayoff, SaleProceeds = saleProceeds, HomePurchase = homeBought, HomeLoan = homeLoan, HomeFromSavings = homeOut, FederalTax = fedCash, StateTax = coCash, PayrollTax = payroll + penalty,
                     TotalTax = T, Agi = tr.Agi, Magi = tr.Magi, TaxableIncome = tr.TaxableIncome, QbiDeduction = tr.QbiDeduction,
                     Bracket = tr.TaxableIncome > 0 ? tr.MarginalRate : 0, IrmaaTier = irmaaTierYear, GainsRealized = gain + saleGain,
                     EndTaxable = taxable, EndBasis = basis, EndPretax = pre0 + pre1, EndRoth = roth0 + roth1, EndHsa = hsa, EndCash = cash,

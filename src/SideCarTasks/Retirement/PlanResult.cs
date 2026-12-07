@@ -221,6 +221,11 @@ public sealed class YearOut
     [Total] public double EndHsa { get; set; }
     [Total] public double EndCash { get; set; }
     [Total] public double EndTotal { get; set; }
+    /// <summary>Real estate / business value and the debts left at year end (a next home bought with a sale counts from then).</summary>
+    [Total] public double EndProperty { get; set; }
+    [Total] public double EndDebt { get; set; }
+    /// <summary>The next home bought this year with a sale (its price; one asset, not a total).</summary>
+    public double HomePurchase { get; set; }
     public double Shortfall { get; set; }
     public double StockPct { get; set; }
 }
