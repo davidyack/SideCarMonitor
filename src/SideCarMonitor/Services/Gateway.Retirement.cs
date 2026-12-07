@@ -27,8 +27,59 @@ public sealed partial class Gateway
         return new { status = r.Status, at = r.At, basedOn = r.BasedOn, markdown = r.Markdown, error = r.Error };
     }
 
+    /// <summary>Owner and tax type of each Stocks portfolio as the plan sees it (for a badge in Stocks): linked ones from the
+    /// profile, unlinked ones guessed from the name. No values.</summary>
+    private static JsonArray PortfolioOwners(RetirementService s)
+    {
+        var profile = s.Profile;
+        return new JsonArray(s.Portfolios().Select(p =>
+        {
+            var taxType = p.Link?.TaxType ?? p.Guess;
+            var owner = AccountOwners.Normalize(p.Link?.Owner ?? AccountOwners.Default(taxType, profile.Married), taxType, profile.Married);
+            return (JsonNode)new JsonObject
+            {
+                ["portfolioId"] = p.Id, ["name"] = p.Name, ["taxType"] = taxType, ["taxTypeLabel"] = TaxTypes.Label(taxType),
+                ["owner"] = AccountOwners.Id(owner), ["ownerLabel"] = AccountOwners.Label(owner, profile), ["linked"] = p.Link is not null, ["included"] = p.Link?.Include ?? true,
+            };
+        }).ToArray());
+    }
+
     private void MapRetirement(WebApplication app)
     {
+        // Owner and tax type per portfolio only (small; for the Stocks UI's badges).
+        app.MapGet("/api/retirement/accounts", () =>
+            Retirement is not { } s ? Results.Json(new { available = false }, statusCode: 404)
+                : Results.Text(new JsonObject { ["available"] = true, ["accounts"] = PortfolioOwners(s) }.ToJsonString(), "application/json"));
+
+        // Reads a my Social Security statement: {attachments: [ids], person: 0|1} (pictures already uploaded to
+        // /api/attachments; a PDF is rendered to page pictures on the device). Live-only; returns the figures for the
+        // device's review screen and saves nothing.
+        app.MapPost("/api/retirement/ss-import", async (HttpRequest req) =>
+        {
+            if (Retirement is not { } s) return Results.Json(new { ok = false, error = "The retirement planner isn't available on the kiosk" }, statusCode: 404);
+            JsonObject body;
+            try { body = await JsonNode.ParseAsync(req.Body) as JsonObject ?? []; }
+            catch (JsonException) { return Results.Json(new { ok = false, error = "That isn't JSON" }, statusCode: 400); }
+            var ids = (body["attachments"] as JsonArray ?? []).Select(n => n is JsonValue v && v.TryGetValue<string>(out var x) ? x.Trim() : "").Where(Attachments.IsValidId).Take(8).ToList();
+            if (ids.Count == 0) return Results.Json(new { ok = false, error = "No pictures sent" }, statusCode: 400);
+            if (StocksVision?.Invoke() is not { } vision) return Results.Json(new { ok = false, error = "Reading the statement needs the assistant set up on the kiosk" }, statusCode: 503);
+            var person = (body["person"] as JsonValue)?.TryGetValue<int>(out var pi) == true && pi == 1 ? 1 : 0;
+            var prof = s.Profile;
+            var who = person == 1 ? prof.Spouse : prof.Primary;
+            var birthYear = who?.BirthDate?.Year ?? DateTime.Today.Year - 60;
+            var replies = new List<string>();
+            var warnings = new List<string>();
+            foreach (var id in ids)
+            {
+                if (Attachments.Load(id) is not { } a) { warnings.Add("A picture was missing on the kiosk; send it again."); continue; }
+                try { replies.Add(await vision.PromptAsync(a.Data, a.Mime, SsImport.VisionPrompt)); }
+                catch (Exception ex) { warnings.Add("A page couldn't be read: " + ex.Message); }
+            }
+            var res = SsImport.Parse(replies, birthYear);
+            res.Warnings.InsertRange(0, warnings);
+            return Results.Text(JsonSerializer.Serialize(new { ok = true, person, result = res }, RetJson), "application/json");
+        });
+
         app.MapGet("/api/retirement", () =>
         {
             if (Retirement is not { } s)
@@ -45,6 +96,7 @@ public sealed partial class Gateway
                 ["disclaimer"] = Planner.Disclaimer,
                 ["results"] = s.ResultsJson(),
                 ["report"] = RetirementReportJson() is { } rep ? JsonSerializer.SerializeToNode(rep) : null,
+                ["accounts"] = PortfolioOwners(s),
             };
             return Results.Text(node.ToJsonString(), "application/json");
         });
@@ -60,9 +112,12 @@ public sealed partial class Gateway
                 ["portfolios"] = new JsonArray(s.Portfolios().Select(p => (JsonNode)new JsonObject
                 {
                     ["id"] = p.Id, ["name"] = p.Name, ["holdings"] = p.Holdings, ["guessedTaxType"] = p.Guess,
+                    ["defaultOwner"] = AccountOwners.Default(p.Guess, s.Profile.Married),
                     ["linked"] = p.Link is null ? null : new JsonObject { ["taxType"] = p.Link.TaxType, ["owner"] = p.Link.Owner, ["include"] = p.Link.Include },
                 }).ToArray()),
-                ["taxTypes"] = new JsonArray(TaxTypes.All.Select(t => (JsonNode)new JsonObject { ["id"] = t, ["label"] = TaxTypes.Label(t) }).ToArray()),
+                ["taxTypes"] = new JsonArray(TaxTypes.All.Select(t => (JsonNode)new JsonObject { ["id"] = t, ["label"] = TaxTypes.Label(t), ["allowsJoint"] = AccountOwners.AllowsJoint(t) }).ToArray()),
+                ["owners"] = new JsonArray(new[] { 0, 1, 2 }.Select(o => (JsonNode)new JsonObject { ["id"] = o, ["key"] = AccountOwners.Id(o), ["label"] = AccountOwners.Label(o, s.Profile) }).ToArray()),
+                ["jointNotAllowed"] = AccountOwners.JointNotAllowed,
                 ["disclaimer"] = Planner.Disclaimer,
             };
             return Results.Text(node.ToJsonString(), "application/json");

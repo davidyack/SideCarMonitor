@@ -167,6 +167,13 @@ public sealed class RetirementAdvisor
                income, the cash bucket / CD ladder, asset location and allocation vs glide path, tax-loss / 0% gain harvesting,
                giving (QCD / bunching), HSA, Medicare timing, insurance / LTC, estate documents and beneficiaries — only where
                the facts show something worth doing.
+            ## Social Security — from socialSecurityDecision: the recommended claiming age per person with its confidence and
+               the reasons (longevity and the life-table chance of passing the break-even, survivor protection for the higher
+               earner, bridge withdrawals, the Roth conversion window the bridge years create, plan success across the grid),
+               the break-even ages (real and discounted), the survivor's check under the recommended vs earliest claim, the
+               spousal top-up timing, the earnings test if anyone claims before full retirement age while working, 'claim now
+               or wait a year' for anyone already eligible, and what would change the call. Say where each benefit figure
+               came from (statement, earnings record, or a rough estimate) and urge entering the statement if it's an estimate.
             ## By December 31 — from thisYearByDec31 (whole-year income): the conversion with its tax and true rate, the
                year's RMD / QCD, 0% gain room, IRMAA headroom. Skip if nothing is due.
             ## Next 12 months — a dated action calendar (table: date, action, who).

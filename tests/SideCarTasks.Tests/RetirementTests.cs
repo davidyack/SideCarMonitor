@@ -1062,7 +1062,7 @@ public class RetirementReviewTests
         var h = Household.Compile(p, acc, RetirementFixtures.Today);
         var w = Planner.DataWarnings(p, p, acc, h, RetirementFixtures.Today);
         Assert.Contains(w, s => s.Contains("birth date is missing") && s.Contains("55"));
-        Assert.Contains(w, s => s.Contains("Social Security benefit isn't entered"));
+        Assert.Contains(w, s => s.Contains("Social Security benefit is a rough estimate"));
         Assert.Contains(w, s => s.Contains("No cost basis") && s.Contains("Joint brokerage"));
     }
 
@@ -1132,7 +1132,7 @@ public class RetirementReviewTests
             Spouse = new PersonProfile { BirthDate = new DateOnly(1950, 1, 1), RetireAge = 60, NoSocialSecurity = true, LifeExpectancy = 95 },
             Healthcare = new HealthcareProfile { Pre65PerPerson = 0, MedicareExtrasPerPerson = 0 },
             Strategy = new StrategyProfile { BucketYears = 0, RothConversion = "none" },
-            OutsideAssets = [new OutsideAsset { Name = "Joint", Type = TaxTypes.Taxable, Value = 3_000_000, CostBasis = 0, StockPct = 100, BondPct = 0, CashPct = 0 }],
+            OutsideAssets = [new OutsideAsset { Name = "Joint", Type = TaxTypes.Taxable, Owner = AccountOwners.Joint, Value = 3_000_000, CostBasis = 0, StockPct = 100, BondPct = 0, CashPct = 0 }],
         };
         var h = Household.Compile(p, [], RetirementFixtures.Today, new Overrides { DeathAge = [80, null] });
         var r = Projection.Run(h, Flat(h.Years), record: true);

@@ -83,6 +83,39 @@ public sealed class PersonProfile
     public bool BusinessSstb { get; set; }
     /// <summary>W-2 wages the business pays (incl. an S-corp owner's own salary), for the §199A wage limit.</summary>
     public double BusinessW2Wages { get; set; }
+    /// <summary>What the my Social Security statement shows (projected monthly benefits by claiming age, the statement
+    /// date, and the earnings record). The PIA the plan uses is derived from it (<see cref="SsInputs.Resolve"/>).</summary>
+    public SsStatement? SsStatement { get; set; }
+    /// <summary>Health compared with others of the same age and sex: below, average or above. Shifts the life table the
+    /// Social Security claiming analysis weighs outcomes with (not the plan's life expectancy).</summary>
+    public string Health { get; set; } = "average";
+    /// <summary>male or female, for the life table (blank: primary male, spouse female).</summary>
+    public string Sex { get; set; } = "";
+}
+
+/// <summary>The figures from a my Social Security statement (ssa.gov/myaccount). Monthly amounts are what the statement
+/// projects at each claiming age, in today's dollars; they assume you keep working at about your current pay until you
+/// claim. Any one of them is enough; several are cross-checked.</summary>
+public sealed class SsStatement
+{
+    /// <summary>The statement's date (projections change as earnings are added).</summary>
+    public DateOnly? AsOf { get; set; }
+    public double At62 { get; set; }
+    /// <summary>At full retirement age (the PIA if you keep working until then).</summary>
+    public double AtFra { get; set; }
+    public double At70 { get; set; }
+    /// <summary>Every age the statement lists (62-70), when it shows the full table.</summary>
+    public Dictionary<int, double> ByAge { get; set; } = [];
+    /// <summary>The earnings record (taxed Social Security earnings by year), from the statement or a CSV.</summary>
+    public List<EarningsYear> Earnings { get; set; } = [];
+    /// <summary>manual, import or csv.</summary>
+    public string Source { get; set; } = "manual";
+}
+
+public sealed class EarningsYear
+{
+    public int Year { get; set; }
+    public double Amount { get; set; }
 }
 
 /// <summary>One past year's modified AGI as filed (IRMAA looks back two years at the return filed for that year).</summary>
@@ -136,6 +169,7 @@ public sealed class AccountLink
 {
     public string PortfolioId { get; set; } = "";
     public string TaxType { get; set; } = TaxTypes.Taxable;
+    /// <summary>0 = primary, 1 = spouse, 2 = joint (taxable / cash only; see AccountOwners).</summary>
     public int Owner { get; set; }
     public bool Include { get; set; } = true;
 }
@@ -171,6 +205,8 @@ public sealed class Liability
     public double Balance { get; set; }
     public double Rate { get; set; }
     public double MonthlyPayment { get; set; }
+    /// <summary>Who owes it: 0 = primary, 1 = spouse, 2 = joint (shown in the editors and the estate notes).</summary>
+    public int Owner { get; set; } = 2;
 }
 
 public sealed class HealthcareProfile
@@ -230,6 +266,11 @@ public sealed class AssumptionsProfile
     public bool FatTails { get; set; } = true;
     /// <summary>parametric or historical (bootstrap) for the headline; both are always computed.</summary>
     public string Model { get; set; } = "parametric";
+    /// <summary>Real discount rate for the Social Security break-even and lifetime values (about the 10-year TIPS real
+    /// yield; 0.02 = 2%).</summary>
+    public double SsDiscountRate { get; set; } = 0.02;
+    /// <summary>Real return assumed for "claim early and invest the checks" (0 = the plan's expected real portfolio return).</summary>
+    public double SsInvestReturn { get; set; }
 }
 
 public sealed class GivingProfile
@@ -258,7 +299,8 @@ public sealed class EstateProfile
 /// </summary>
 public sealed class RetirementProfile
 {
-    public int Version { get; set; } = 1;
+    /// <summary>2: account owners include joint (older files: married taxable / cash accounts owned by "you" become joint).</summary>
+    public int Version { get; set; } = 2;
     public DateTime? Updated { get; set; }
     public string? UpdatedBy { get; set; }
     /// <summary>Finished the first-run wizard.</summary>
@@ -324,6 +366,16 @@ public sealed class RetirementProfile
             p.SsClaimAge = Math.Clamp(p.SsClaimAge, 62, 70);
             p.RothShare = Math.Clamp(p.RothShare, 0, 1);
             p.Wages = Math.Max(0, p.Wages); p.BusinessIncome = Math.Max(0, p.BusinessIncome); p.SsPia = Math.Max(0, p.SsPia);
+            p.Health = p.Health is "below" or "above" ? p.Health : "average";
+            p.Sex = p.Sex is "male" or "female" ? p.Sex : "";
+            if (p.SsStatement is { } st)
+            {
+                st.At62 = Math.Max(0, st.At62); st.AtFra = Math.Max(0, st.AtFra); st.At70 = Math.Max(0, st.At70);
+                st.ByAge = (st.ByAge ?? []).Where(kv => kv.Key is >= 62 and <= 70 && double.IsFinite(kv.Value) && kv.Value > 0).ToDictionary(kv => kv.Key, kv => kv.Value);
+                st.Earnings = (st.Earnings ?? []).Where(e => e is not null && e.Year is >= 1951 and <= 2100 && double.IsFinite(e.Amount) && e.Amount >= 0)
+                    .GroupBy(e => e.Year).Select(g => g.Last()).OrderBy(e => e.Year).ToList();
+                st.Source = st.Source is "import" or "csv" ? st.Source : "manual";
+            }
             if (p.BirthDate is null) problems.Add($"{(p == Primary ? "Your" : (p.Name is { Length: > 0 } n ? n + "'s" : "Spouse's"))} birth date is missing.");
         }
         EssentialSpending = Math.Max(0, EssentialSpending);
@@ -338,19 +390,31 @@ public sealed class RetirementProfile
         Assumptions.Paths = Math.Clamp(Assumptions.Paths, 500, 20000);
         Assumptions.ReturnAdjust = Math.Clamp(Assumptions.ReturnAdjust, -0.05, 0.05);
         Assumptions.HeirsTaxRate = Math.Clamp(Assumptions.HeirsTaxRate, 0, 0.5);
+        Assumptions.SsDiscountRate = Math.Clamp(Assumptions.SsDiscountRate, -0.01, 0.06);
+        Assumptions.SsInvestReturn = Math.Clamp(Assumptions.SsInvestReturn, 0, 0.10);
         Assumptions.Model = Assumptions.Model is "historical" ? "historical" : "parametric";
-        foreach (var a in Accounts) { a.TaxType = TaxTypes.Normalize(a.TaxType); a.Owner = Math.Clamp(a.Owner, 0, 1); }
+        if (Version < 2)
+        {
+            // Before joint ownership existed, a married couple's brokerage and bank accounts were filed under the primary.
+            if (Married)
+            {
+                foreach (var a in Accounts) if (a.Owner == 0 && AccountOwners.AllowsJoint(TaxTypes.Normalize(a.TaxType))) a.Owner = AccountOwners.Joint;
+                foreach (var a in OutsideAssets) if (a.Owner == 0 && a.Type is TaxTypes.Taxable or TaxTypes.Cash) a.Owner = AccountOwners.Joint;
+            }
+            Version = 2;
+        }
+        foreach (var a in Accounts) { a.TaxType = TaxTypes.Normalize(a.TaxType); a.Owner = AccountOwners.Normalize(a.Owner, a.TaxType, Married); }
         foreach (var a in OutsideAssets)
         {
             if (string.IsNullOrEmpty(a.Id)) a.Id = "oa_" + Guid.NewGuid().ToString("N")[..10];
-            a.Owner = Math.Clamp(a.Owner, 0, 1);
+            a.Owner = AccountOwners.Normalize(a.Owner, a.Type, Married);
             var sum = a.StockPct + a.BondPct + a.CashPct;
             if (sum > 0 && Math.Abs(sum - 100) > 0.5) { a.StockPct *= 100 / sum; a.BondPct *= 100 / sum; a.CashPct *= 100 / sum; }
             a.IntlShare = Math.Clamp(a.IntlShare, 0, 1);
         }
         foreach (var g in Goals) { if (string.IsNullOrEmpty(g.Id)) g.Id = "g_" + Guid.NewGuid().ToString("N")[..10]; g.Repeat = Math.Clamp(g.Repeat, 1, 60); g.Every = Math.Clamp(g.Every, 1, 30); }
         foreach (var i in Income) { if (string.IsNullOrEmpty(i.Id)) i.Id = "in_" + Guid.NewGuid().ToString("N")[..10]; i.Owner = Math.Clamp(i.Owner, 0, 1); i.SurvivorPct = Math.Clamp(i.SurvivorPct, 0, 1); }
-        foreach (var l in Liabilities) if (string.IsNullOrEmpty(l.Id)) l.Id = "li_" + Guid.NewGuid().ToString("N")[..10];
+        foreach (var l in Liabilities) { if (string.IsNullOrEmpty(l.Id)) l.Id = "li_" + Guid.NewGuid().ToString("N")[..10]; l.Owner = Married ? Math.Clamp(l.Owner, 0, 2) : 0; }
         foreach (var p in new[] { Primary, Spouse }.OfType<PersonProfile>()) p.BusinessW2Wages = Math.Max(0, p.BusinessW2Wages);
         Healthcare.Pre65PremiumShare = Math.Clamp(Healthcare.Pre65PremiumShare, 0, 1);
         Healthcare.MedigapShare = Math.Clamp(Healthcare.MedigapShare, 0, 1);

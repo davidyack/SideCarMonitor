@@ -112,6 +112,22 @@ public static class RetirementCards
                         ? $" The claiming analysis favors {r.SocialSecurity.BestPrimary:0}: worth a second look before you apply." : "") + footer));
         }
 
+        // Social Security decision window: within 90 days of 62, full retirement age or the recommended age.
+        foreach (var sp in r.SsDecision.People.Where(x => !x.AlreadyClaimed && x.Recommendation.Age > 0 && x.Recommendation.Alternatives.Count > 0))
+        {
+            var near = sp.Dates.Select(dd => (dd, ok: DateOnly.TryParse(dd.Date, CultureInfo.InvariantCulture, out var dt), dt))
+                .Where(x => x.ok && x.dt.DayNumber - today.DayNumber is >= 0 and <= 90).Select(x => (x.dd, x.dt)).FirstOrDefault();
+            if (near.dd is null) continue;
+            var rec = sp.Recommendation;
+            var lines = rec.Alternatives.Select(a => $"- {(a.Recommended ? "★ " : "")}{a.Label}: ${a.Monthly:N0}/month" +
+                (a.Success is { } s ? $", plan success {s:P0}" : "") + (a.Recommended ? " (recommended)" : a.ExpectedDelta != 0 ? $", {(a.ExpectedDelta > 0 ? "+" : "-")}{M(a.ExpectedDelta)} life-table value" : ""));
+            list.Add(new($"ss-decision-{sp.Name}-{near.dt:yyyyMM}", 1, "info", $"{sp.Name}: Social Security decision — {near.dd.Label.ToLowerInvariant()} on {near.dt:MMM d}",
+                $"{rec.Summary}\n\n" + string.Join("\n", lines) + "\n\n" + string.Join("\n", rec.Reasons.Take(4).Select(x => "- " + x)) +
+                (rec.ChangeMyMind.Count > 0 ? "\n\nWhat would change this: " + string.Join(" ", rec.ChangeMyMind.Take(2)) : "") +
+                (sp.NowVsWait is { } nw ? $"\n\nClaim now or wait a year? {nw.Answer}" : "") +
+                "\n\nYou can apply up to four months ahead at ssa.gov." + footer));
+        }
+
         var retired = r.Household.People.All(x => x.Age >= x.RetireAge);
         if (retired && r.Bucket.Years > 0 && r.Bucket.Target > 0 && r.Bucket.CashNow < r.Bucket.Target * 0.75)
             list.Add(new($"bucket-{y}-{m}", 2, "info", "Top up the cash bucket",

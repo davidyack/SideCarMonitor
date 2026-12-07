@@ -14,7 +14,7 @@ namespace SideCarMonitor.Services;
 /// </summary>
 public sealed class RetirementTools(RetirementService svc)
 {
-    public static readonly string[] Names = ["retirement_summary", "retirement_scenario", "retirement_actions"];
+    public static readonly string[] Names = ["retirement_summary", "retirement_scenario", "retirement_actions", "retirement_social_security"];
     public static bool Handles(string name) => Names.Contains(name);
 
     public async Task<object?> HandleAsync(AgentHost.ToolCall call)
@@ -33,6 +33,7 @@ public sealed class RetirementTools(RetirementService svc)
                     ["disclaimer"] = Planner.Disclaimer,
                 }),
                 "retirement_scenario" => Redact(await ScenarioAsync(call.Args as JsonObject ?? [])),
+                "retirement_social_security" => Redact(await SocialSecurityAsync(r, call.Args as JsonObject ?? [])),
                 _ => new { error = $"Unknown retirement tool '{call.Name}'." },
             };
         }
@@ -64,6 +65,73 @@ public sealed class RetirementTools(RetirementService svc)
             ["runsOutAtAge"] = res.RuinAge is { } ra ? ra : null,
             ["notes"] = new JsonArray(res.Notes.Select(n => (JsonNode)n).ToArray()),
             ["units"] = "Dollars are today's dollars; deltas are changed plan minus current plan. Totals of wealth are never given.",
+        };
+    }
+
+    /// <summary>retirement_social_security(personAges?): the claiming comparison; with "68" or "68/66" also that choice
+    /// through the full plan (success and tax deltas vs the planned ages, never wealth totals).</summary>
+    private async Task<JsonNode> SocialSecurityAsync(PlanResult r, JsonObject a)
+    {
+        var node = SsFacts(r.SsDecision);
+        var text = a["personAges"] is JsonValue v && v.TryGetValue<string>(out var s) ? s : a["personAges"]?.ToJsonString().Trim('"');
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            var parts = text.Split(['/', ',', ' '], StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => double.TryParse(x, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : double.NaN).ToList();
+            if (parts.Count == 0 || parts.Any(x => !double.IsFinite(x) || x < 62 || x > 70)) throw new ArgumentException("personAges takes claiming ages 62-70, e.g. \"68\" or \"68/66\" (you / spouse).");
+            var (o, planned) = await svc.SsEvaluateAsync(parts[0], parts.Count > 1 ? parts[1] : null);
+            node["evaluated"] = new JsonObject
+            {
+                ["ages"] = o.Label, ["success"] = o.Success, ["successDeltaVsPlanned"] = o.SuccessDelta, ["plannedAges"] = planned.Label, ["plannedSuccess"] = planned.Success,
+                ["lifetimeTaxDelta"] = o.LifetimeTax - planned.LifetimeTax, ["lifetimeIrmaaDelta"] = o.LifetimeIrmaa - planned.LifetimeIrmaa, ["irmaaYears"] = o.IrmaaYears,
+                ["lifetimeBenefits"] = o.LifetimeBenefits, ["bridgeYears"] = o.BridgeYears, ["bridgePctOfPortfolio"] = o.BridgePct, ["bridgeWithdrawals"] = o.BridgeWithdrawals,
+                ["bridgeConversionRoom"] = o.BridgeRoom, ["survives2000Start"] = o.Survives2000, ["lifeTableWeightedBenefitsDelta"] = o.ExpectedBenefits - planned.ExpectedBenefits,
+                ["afterTaxLegacyDelta"] = o.LegacyDelta - planned.LegacyDelta, ["paths"] = 1000,
+            };
+        }
+        return node;
+    }
+
+    /// <summary>The claiming decision without wealth totals (per-benefit amounts, percentages and deltas only).</summary>
+    public static JsonObject SsFacts(SsDecision d)
+    {
+        if (!d.Available) return new JsonObject { ["available"] = false, ["headline"] = d.Headline };
+        JsonArray Arr<T>(IEnumerable<T> xs, Func<T, JsonNode?> f) => new(xs.Select(f).ToArray());
+        return new JsonObject
+        {
+            ["available"] = true,
+            ["headline"] = d.Headline,
+            ["people"] = Arr(d.People, x => new JsonObject
+            {
+                ["name"] = x.Name, ["age"] = x.Age, ["fullRetirementAge"] = x.FraAge, ["monthlyAtFra"] = x.Pia, ["benefitSource"] = x.PiaSourceLabel,
+                ["sourceNotes"] = Arr(x.PiaNotes, n => n), ["spousalOnly"] = x.SpousalOnly, ["health"] = x.Health, ["medianLifespanLifeTable"] = x.MedianLifespan,
+                ["alreadyClaimed"] = x.AlreadyClaimed, ["plannedAge"] = x.PlannedAge,
+                ["monthlyByAge"] = Arr(x.Table, t => new JsonObject { ["age"] = t.Label, ["todayDollars"] = t.MonthlyToday, ["firstCheckNominal"] = t.MonthlyNominal, ["factor"] = t.Factor }),
+                ["breakevens"] = Arr(x.Breakevens, b => new JsonObject { ["early"] = b.Early, ["late"] = b.Late, ["real"] = b.Real, ["nominal"] = b.Nominal, ["afterTax"] = b.AfterTax, ["discounted"] = b.Discounted, ["chanceLivePastReal"] = b.ChancePastReal }),
+                ["longevity"] = Arr(x.Longevity, l => new JsonObject { ["claim"] = l.Label, ["deathAges"] = Arr(x.DeathAges, a => a), ["valueAtDeath"] = Arr(l.ValueAtDeath, v => v), ["lifeTableWeighted"] = l.Expected, ["best"] = l.Best }),
+                ["waitWinsIfLivePast"] = x.WaitWinsPast, ["chanceLivePast"] = x.ChanceLivePastWaitWins, ["delayStopsPayingAboveRealYield"] = x.BreakevenRealYield,
+                ["earningsTest"] = x.EarningsTest is { } et ? JsonSerializer.SerializeToNode(et, RetirementProfile.Json) : null,
+                ["claimAndInvest"] = x.ClaimAndInvest is { } ci ? JsonSerializer.SerializeToNode(ci, RetirementProfile.Json) : null,
+                ["recommendation"] = JsonSerializer.SerializeToNode(x.Recommendation, RetirementProfile.Json),
+                ["claimNowOrWaitAYear"] = x.NowVsWait?.Answer,
+                ["decisionDates"] = Arr(x.Dates, dd => new JsonObject { ["label"] = dd.Label, ["date"] = dd.Date }),
+            }),
+            ["couple"] = d.Couple is { } c ? new JsonObject
+            {
+                ["survivorIfHigherEarnerDiesAt80"] = Arr(c.Survivor, s => new JsonObject { ["higherEarnerClaims"] = s.Label, ["widowMonthly"] = s.WidowMonthly, ["recommended"] = s.Recommended }),
+                ["spousal"] = c.Spousal?.Note, ["notes"] = Arr(c.Notes, n => n),
+            } : null,
+            ["planImpact"] = Arr(d.PlanGrid, o => new JsonObject
+            {
+                ["ages"] = o.Label, ["success"] = o.Success, ["successDeltaVsPlanned"] = o.SuccessDelta, ["lifetimeTax"] = o.LifetimeTax, ["lifetimeIrmaa"] = o.LifetimeIrmaa,
+                ["irmaaYears"] = o.IrmaaYears, ["bridgeYears"] = o.BridgeYears, ["bridgePctOfPortfolio"] = o.BridgePct, ["bridgeConversionRoom"] = o.BridgeRoom,
+                ["survives2000Start"] = o.Survives2000, ["lifeTableWeightedBenefits"] = o.ExpectedBenefits, ["afterTaxLegacyDelta"] = o.LegacyDelta,
+                ["recommended"] = o.Recommended, ["planned"] = o.Planned,
+            }),
+            ["planImpactNote"] = d.PlanNote,
+            ["assumptions"] = JsonSerializer.SerializeToNode(d.Assumptions, RetirementProfile.Json),
+            ["notes"] = Arr(d.Notes, n => n),
+            ["units"] = "Monthly benefits in today's dollars unless 'nominal'. Lifetime values are discounted at the real rate. Wealth totals are never given.",
         };
     }
 
@@ -133,6 +201,7 @@ public sealed class RetirementTools(RetirementService svc)
                 ["bestAfterTaxGainOverPlan"] = r.SocialSecurity.BestGain,
                 ["notes"] = new JsonArray(r.SocialSecurity.Notes.Select(n => (JsonNode)n).ToArray()),
             },
+            ["socialSecurityDecision"] = SsFacts(r.SsDecision),
             ["rothConversions"] = new JsonObject
             {
                 ["recommended"] = r.Roth.Recommended, ["window"] = r.Roth.Window, ["thisYearAmount"] = r.Roth.ThisYearAmount, ["thisYearTax"] = r.Roth.ThisYearTax, ["thisYearTaxRate"] = r.Roth.ThisYearRate,

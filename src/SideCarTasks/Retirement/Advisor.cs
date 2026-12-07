@@ -387,6 +387,25 @@ public static class Advisor
             new() { Item = "Healthcare directive / medical power of attorney", Done = raw.Estate.HasHealthcareDirective, Note = "" },
             new() { Item = "Transfer-on-death / payable-on-death on bank and brokerage accounts", Done = raw.Estate.HasTrust, Note = "" },
         ];
+        // Beneficiary forms per owner: each person's own retirement accounts (and, at the second death, the joint ones).
+        var owned = accounts.Select(a => (a.Name, a.TaxType, Owner: AccountOwners.Normalize(a.Owner, a.TaxType, h.Married)))
+            .Concat(p.OutsideAssets.Select(o => (o.Name, TaxType: o.Type, Owner: AccountOwners.Normalize(o.Owner, o.Type, h.Married)))).ToList();
+        var bOk = reviewed is { } rr && rr > today.AddYears(-1);
+        var personCount = h.Married ? 2 : 1;
+        for (var who = 0; who < personCount; who++)
+        {
+            var mine = owned.Where(x => x.Owner == who && x.TaxType is TaxTypes.PreTax or TaxTypes.Roth or TaxTypes.Hsa).Select(x => x.Name).ToList();
+            if (mine.Count == 0) continue;
+            e.Checklist.Insert(1 + who, new()
+            {
+                Item = $"{AccountOwners.Label(who, p)}'s beneficiaries: {string.Join(", ", mine.Take(6))}{(mine.Count > 6 ? $" and {mine.Count - 6} more" : "")}",
+                Done = bOk,
+                Note = h.Married ? "Usually the spouse as primary (a spouse can roll it into their own IRA) and children or a trust as contingent." : "Primary and contingent on each.",
+            });
+        }
+        var joint = owned.Where(x => x.Owner == AccountOwners.Joint).Select(x => x.Name).ToList();
+        if (joint.Count > 0)
+            e.Checklist.Add(new() { Item = $"Joint accounts ({string.Join(", ", joint.Take(5))}): transfer-on-death for the second death", Done = raw.Estate.HasTrust, Note = "Joint with right of survivorship passes to the survivor without probate; TOD (or the trust) covers what happens after." });
         e.Notes.Add(e.BelowExemption
             ? $"Below the federal estate-tax exemption ({M(fed.EstateExclusion)} per person in {fed.Year}, made permanent and indexed by the 2025 tax law); Colorado has no estate tax."
             : "Above the federal estate-tax exemption: talk to an estate attorney about lifetime gifting, trusts and portability.");

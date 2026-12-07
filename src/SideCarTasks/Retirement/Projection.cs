@@ -61,6 +61,8 @@ public sealed class YearRow
     public int IrmaaTier { get; set; }
     public double GainsRealized { get; set; }
     public double EndTaxable { get; set; }
+    /// <summary>Cost basis of the taxable account at year end (nominal).</summary>
+    public double EndBasis { get; set; }
     public double EndPretax { get; set; }
     public double EndRoth { get; set; }
     public double EndHsa { get; set; }
@@ -673,7 +675,7 @@ public static class Projection
                     Healthcare = health, Irmaa = irmaa, Ltc = ltc, Debt = debtPay, FederalTax = fedCash, StateTax = coCash, PayrollTax = payroll + penalty,
                     TotalTax = T, Agi = tr.Agi, Magi = tr.Magi, TaxableIncome = tr.TaxableIncome, QbiDeduction = tr.QbiDeduction,
                     Bracket = tr.TaxableIncome > 0 ? tr.MarginalRate : 0, IrmaaTier = irmaaTierYear, GainsRealized = gain + saleGain,
-                    EndTaxable = taxable, EndPretax = pre0 + pre1, EndRoth = roth0 + roth1, EndHsa = hsa, EndCash = cash,
+                    EndTaxable = taxable, EndBasis = basis, EndPretax = pre0 + pre1, EndRoth = roth0 + roth1, EndHsa = hsa, EndCash = cash,
                     EndIlliquid = illV.Sum(), EndDebt = debt.Sum(), Shortfall = shortfall, SpendingMultiplier = discMult, StockShare = stockShare,
                     BracketRoomAfter = tr.BracketRoom == double.MaxValue ? 0 : tr.BracketRoom,
                     TaxIn = xf, Fed = fed,
@@ -697,10 +699,15 @@ public static class Projection
                 {
                     // Spousal rollover: the survivor treats the IRAs as their own.
                     if (p == 0) { pre1 += pre0; pre0 = 0; roth1 += roth0; roth0 = 0; } else { pre0 += pre1; pre1 = 0; roth0 += roth1; roth1 = 0; }
-                    // Jointly held property: the decedent's half gets a stepped-up basis (IRC 1014, 2040(b)).
+                    // Step-up in basis (IRC 1014): the decedent's half of joint accounts (2040(b)) and all of the decedent's
+                    // own taxable accounts; the survivor's own accounts keep their basis. Shares by owner at the start
+                    // (unrealized gains assumed spread in proportion to value). Everything is the survivor's afterwards.
                     if (h.Married && bothAlive)
                     {
-                        basis += 0.5 * Math.Max(0, taxable - basis);
+                        var own = h.TaxableByOwner;
+                        var tot = own[0] + own[1] + own[2];
+                        var stepShare = tot > 0 ? (0.5 * own[2] + own[p]) / tot : 0.5;
+                        basis += stepShare * Math.Max(0, taxable - basis);
                         for (var i = 0; i < illV.Length; i++) illB[i] += 0.5 * Math.Max(0, illV[i] - illB[i]);
                     }
                     var oAge = o == 0 ? a0 : a1;

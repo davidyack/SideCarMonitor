@@ -77,6 +77,8 @@ public sealed class Household
 
     // Starting balances
     public double Taxable, TaxableBasis, Cash, Hsa;
+    /// <summary>Taxable (invested) value by owner: primary, spouse, joint (for the step-up at a death).</summary>
+    public readonly double[] TaxableByOwner = new double[3];
     public readonly double[] PreTax = new double[2];
     public readonly double[] Roth = new double[2];
     // Asset mixes (us, intl, bonds, cash) per bucket
@@ -163,7 +165,7 @@ public sealed class Household
             h.BizPlan[i] = x.BusinessPlanContribution;
             h.TaxableSave[i] = x.TaxableSavings;
             var fed = Tables.Federal(today.Year);
-            h.Pia[i] = x.NoSocialSecurity ? 0 : x.SsPia > 0 ? x.SsPia : SocialSecurity.EstimatePia(x.Wages + x.BusinessIncome, fed);
+            h.Pia[i] = SsInputs.Resolve(x, today).Pia;
             h.ClaimAge[i] = x.SsClaimAge;
             h.RmdAge[i] = Tables.RmdStartAge(bd.Year);
             h.EmployerCoverage[i] = x.EmployerCoverage;
@@ -228,7 +230,8 @@ public sealed class Household
         }
         foreach (var a in accounts)
         {
-            var owner = h.HasPerson[1] ? Math.Clamp(a.Owner, 0, 1) : 0;
+            var towner = AccountOwners.Normalize(a.Owner, a.TaxType, h.HasPerson[1]);
+            var owner = towner == AccountOwners.Joint ? 0 : towner;
             var v = Math.Max(0, a.Value);
             switch (a.TaxType)
             {
@@ -242,13 +245,15 @@ public sealed class Household
                     var inv = v * (1 - a.Cash);
                     h.Taxable += inv;
                     h.TaxableBasis += (a.CostBasis ?? v) * (1 - a.Cash);
+                    h.TaxableByOwner[towner] += inv;
                     AddMix("taxable", inv, a.Us, a.Intl, a.Bonds, 0);
                     break;
             }
         }
         foreach (var o in p.OutsideAssets)
         {
-            var owner = h.HasPerson[1] ? o.Owner : 0;
+            var towner = AccountOwners.Normalize(o.Owner, o.Type, h.HasPerson[1]);
+            var owner = towner == AccountOwners.Joint ? 0 : towner;
             var v = Math.Max(0, o.Value);
             double us = o.StockPct / 100 * (1 - o.IntlShare), intl = o.StockPct / 100 * o.IntlShare, bonds = o.BondPct / 100, cash = o.CashPct / 100;
             switch (o.Type)
@@ -258,7 +263,7 @@ public sealed class Household
                 case TaxTypes.Hsa: h.Hsa += v; AddMix("hsa", v, us, intl, bonds, cash); break;
                 case TaxTypes.Cash: h.Cash += v; break;
                 case TaxTypes.Taxable:
-                    h.Cash += v * cash; h.Taxable += v * (1 - cash); h.TaxableBasis += (o.CostBasis ?? v) * (1 - cash);
+                    h.Cash += v * cash; h.Taxable += v * (1 - cash); h.TaxableBasis += (o.CostBasis ?? v) * (1 - cash); h.TaxableByOwner[towner] += v * (1 - cash);
                     AddMix("taxable", v * (1 - cash), us, intl, bonds, 0); break;
                 default:
                     h.Illiquids.Add(new Illiquid(o.Name, o.Type, v, o.CostBasis ?? v, o.Growth, o.Spendable, o.SaleYear)); break;
