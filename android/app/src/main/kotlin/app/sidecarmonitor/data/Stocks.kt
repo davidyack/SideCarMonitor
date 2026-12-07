@@ -56,7 +56,9 @@ data class StInsights(val up: List<StMover> = emptyList(), val down: List<StMove
                       val exposure: StExposure? = null, val income: StIncome? = null, val calendar: List<StCalendarItem>? = null,
                       val monitor: StMonitorView? = null, val performance: StPerformance? = null, val source: String? = null, val builtAt: String? = null,
                       // Concerns & recommended actions (kiosk PortfolioConcerns + the advisor's verdict); null from an older kiosk.
-                      val concerns: StConcerns? = null)
+                      val concerns: StConcerns? = null,
+                      // Risk, position by position: the panel as drill-down blocks (rendered by ui/StocksDrill.kt); null from an older kiosk.
+                      val riskBlocks: kotlinx.serialization.json.JsonArray? = null)
 
 // ---- Concerns & recommended actions ----
 
@@ -72,7 +74,13 @@ data class StConcern(
     val id: String = "", val severity: String = "info", val category: String = "", val title: String = "", val detail: String = "",
     val recommendation: String = "", val holdings: List<StConcernRef> = emptyList(), val accounts: List<String> = emptyList(),
     val confidence: String = "", val options: List<StConcernOption> = emptyList(), val recommended: String = "", val sentAt: String? = null,
+    // "See options" / "Scenarios: X": drill-down documents this concern opens (path = GET on the kiosk).
+    val drills: List<StDrillLink>? = null,
 )
+
+/** A drill-down a concern or "What I'd change" item opens. */
+@Serializable
+data class StDrillLink(val label: String = "", val path: String = "")
 
 /** One "What I'd change" recommendation from the advisor (in priority order). */
 @Serializable
@@ -85,6 +93,7 @@ data class StConcerns(
     val changesAsOf: String? = null, val stockPct: Double = 0.0, val bondPct: Double = 0.0, val cashPct: Double = 0.0,
     val targetStockPct: Double = 60.0, val targetFromPlan: Boolean = false, val age: Int? = null, val cashYield: Double = 0.0,
     val cashYieldMeasured: Boolean = false, val canSend: Boolean = false,
+    val changeDrills: List<List<StDrillLink>>? = null,
 )
 
 // ---- Insights (percentages for account totals; $ only for moves, gains and income) ----
@@ -217,6 +226,8 @@ data class StHolding(
     val faceValue: Double? = null, val maturity: String? = null, val rate: Double? = null, val daysToMaturity: Int? = null, val maturityNote: String? = null,
     // Position monitoring: on for this holding, and whether its kind can be (stocks, ETFs, CDs / bonds).
     val monitor: Boolean = false, val canMonitor: Boolean = false,
+    // Share of the portfolio's risk (%), coupon frequency (fixed; null = by term) and what it pays as shown, lots count.
+    val riskShare: Double? = null, val couponFrequency: String? = null, val pays: String? = null, val lots: Int? = null,
 ) {
     /** What to call it: a manual holding's name (or CUSIP / symbol when its key isn't made up). */
     val title: String get() = when {
@@ -268,6 +279,8 @@ data class StReviewRow(
     val totalCost: Double? = null, val isCash: Boolean = false, val account: String? = null, val known: Boolean? = null,
     val include: Boolean = false, val flag: String? = null, val picture: Int = 0,
     val kind: String = "stock", val price: Double? = null, val value: Double? = null, val maturity: String? = null, val rate: Double? = null,
+    // From a cost-basis export: the earliest acquired date and the lots (kept as JSON and sent back on save).
+    val acquired: String? = null, val lots: kotlinx.serialization.json.JsonArray? = null,
 )
 
 /** One screenshot's result in a multi-picture import (`error` when it couldn't be read; the rest still count). */

@@ -177,6 +177,10 @@ internal fun LargeFundNotes(funds: List<StConcentration>, ofThisAccount: Boolean
 class ConcernActions(
     val send: (String) -> Unit, val dismiss: (String) -> Unit, val ask: (StConcern) -> Unit,
     val open: (symbol: String, portfolioId: String?) -> Unit, val note: String? = null, val sending: Set<String> = emptySet(),
+    /** Opens a drill-down document ("See options", Scenarios, the risk view). */
+    val drill: (String) -> Unit = {},
+    /** Runs a drill-down action from an inline block (the risk card's tolerance choice, Scenarios links). */
+    val drillRun: (kotlinx.serialization.json.JsonObject) -> Unit = {},
 )
 
 /** The chat message an Ask on a concern starts with (same wording as the kiosk's PortfolioConcerns.AskText). */
@@ -220,6 +224,11 @@ private fun ConcernsCard(c: StConcerns, storyStatus: String?, actions: ConcernAc
                     if (ch.tradeoff.isNotBlank()) Caption("Trade-off: ${ch.tradeoff}")
                     if (ch.ask.isNotBlank()) Caption("Ask your CPA / advisor: ${ch.ask}")
                     if (ch.changeMyMind.isNotBlank()) Caption("What would change my mind: ${ch.changeMyMind}")
+                    c.changeDrills?.getOrNull(i)?.takeIf { it.isNotEmpty() }?.let { links ->
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            links.forEach { l -> Chip(l.label) { actions.drill(l.path) } }
+                        }
+                    }
                 }
             }
         } else Caption(if (storyStatus == "writing") "Writing the advisor's view with today's story…" else "The advisor's \"What I'd change\" comes with the next story (or Refresh insights).")
@@ -251,6 +260,7 @@ private fun ConcernItem(c: StConcern, canSend: Boolean, actions: ConcernActions)
                 syms.forEach { h -> Chip(h.symbol) { actions.open(h.symbol, h.portfolioId) } }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                c.drills.orEmpty().forEach { l -> Chip(l.label, color = SideCarColors.Cobalt) { actions.drill(l.path) } }
                 if (c.sentAt != null) Chip("In Workstream · ${asOf(c.sentAt)?.removePrefix("as of ") ?: ""}", enabled = false) {}
                 else Chip(if (c.id in actions.sending) "Sending…" else "Send to Workstream", color = SideCarColors.Cobalt,
                     enabled = canSend && c.id !in actions.sending) { actions.send(c.id) }
@@ -261,6 +271,19 @@ private fun ConcernItem(c: StConcern, canSend: Boolean, actions: ConcernActions)
     }
 }
 
+/** "Risk, position by position": the kiosk's risk blocks inline (weight vs share of risk, beta-adjusted exposure, the target band). */
+@Composable
+private fun RiskCard(blocks: kotlinx.serialization.json.JsonArray, actions: ConcernActions) {
+    val inputs = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
+    val ctx = DrillCtx("/api/stocks/risk", inputs, actions.drillRun) { _, _ -> actions.drill("/api/stocks/risk") }
+    Column(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Risk, position by position", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Caption("The stock/bond % treats every stock alike; this measures what each position really adds (a year of daily returns).")
+        blocks.mapNotNull { it as? kotlinx.serialization.json.JsonObject }.forEachIndexed { i, b -> DrillBlock(b, 1000 + i, ctx) }
+        Chip("Open the risk view") { actions.drill("/api/stocks/risk") }
+    }
+}
+
 /** The whole Insights tab: stacked cards, two columns on tablets. Concerns first, then the narrative. */
 @Composable
 fun InsightsTab(info: StocksInfo, refreshNote: String?, onRefreshInsights: () -> Unit, onWorkStream: (() -> Unit)?, concernActions: ConcernActions? = null) {
@@ -268,6 +291,8 @@ fun InsightsTab(info: StocksInfo, refreshNote: String?, onRefreshInsights: () ->
     val cards = mutableListOf<@Composable () -> Unit>()
     val concerns = ins.concerns
     if (concerns != null && concernActions != null) cards += { ConcernsCard(concerns, ins.story?.status, concernActions) }
+    val riskBlocks = ins.riskBlocks
+    if (!riskBlocks.isNullOrEmpty() && concernActions != null) cards += { RiskCard(riskBlocks, concernActions) }
     cards += { StoryCard(info, refreshNote, onRefreshInsights) }
     cards += { TotalsCard(info) }
     if (ins.market != null) cards += { MarketCard(ins) }
