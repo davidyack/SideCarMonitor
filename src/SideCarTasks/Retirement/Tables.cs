@@ -53,20 +53,59 @@ public sealed class FederalYear
     public double[] Ltcg(bool joint) => joint ? LtcgMfj : LtcgSingle;
     public double[] Irmaa(bool joint) => joint ? IrmaaMfj : IrmaaSingle;
 
+    /// <summary>Additional 0.9% Medicare tax thresholds (wages + self-employment earnings; not indexed by law).</summary>
+    public double AddlMedicareSingle { get; init; } = 200000;
+    public double AddlMedicareJoint { get; init; } = 250000;
+    /// <summary>§199A: taxable-income threshold where the wage limit and the SSTB phase-out begin (indexed), the width of
+    /// the phase-in range (OBBBA: $75,000 / $150,000), and the minimum deduction for at least $1,000 of active QBI.</summary>
+    public double QbiThresholdSingle { get; init; }
+    public double QbiThresholdJoint { get; init; }
+    public double QbiRangeSingle { get; init; }
+    public double QbiRangeJoint { get; init; }
+    public double QbiMinimum { get; init; }
+    public double QbiMinimumQbi { get; init; }
+    /// <summary>OBBBA charitable rules (2026+): non-itemizer cash deduction (not indexed), 0.5% of AGI floor for
+    /// itemizers, and itemized deductions worth at most 35% in the 37% bracket. Zero = rule not in effect.</summary>
+    public double NonItemizerCharitySingle { get; init; }
+    public double NonItemizerCharityJoint { get; init; }
+    public double CharityFloorPct { get; init; }
+    public double ItemizedCapRate { get; init; }
+
+    /// <summary>The top IRMAA tier ($500k / $750k) is frozen through 2027 and indexed to CPI-U from 2028
+    /// (42 U.S.C. 1395r(i)(3)(C)).</summary>
+    public const int IrmaaTopFrozenThrough = 2027;
+
     /// <summary>This year's figures carried forward <paramref name="years"/> years at <paramref name="inflation"/> a
-    /// year (indexed amounts only; NIIT, Social Security taxation thresholds and the top IRMAA tier aren't indexed by
-    /// law). The IRS rounds to $50; projections don't bother.</summary>
+    /// year (the mean-inflation projection; see <see cref="Index"/>).</summary>
     public FederalYear Inflate(int years, double inflation)
     {
         if (years == 0) return this;
-        var f = Math.Pow(1 + inflation, years);
+        var target = Year + years;
+        var top = Math.Pow(1 + inflation, Math.Max(0, target - Math.Max(Year, IrmaaTopFrozenThrough)));
+        return Index(target, Math.Pow(1 + inflation, years), top);
+    }
+
+    /// <summary>
+    /// This year's figures indexed by <paramref name="factor"/> (the cumulative CPI from this table's year to
+    /// <paramref name="year"/>; each Monte Carlo path passes its own realized inflation). Indexed: brackets, standard
+    /// deduction, 65+ additions, capital-gains breakpoints, IRMAA tiers 1-4, Medicare premiums, wage base, earnings test,
+    /// bend points, contribution limits, QCD limit, §199A threshold and minimum, estate exclusion and the gift exclusion
+    /// (down to $1,000). Not indexed by law: NIIT and the additional Medicare tax thresholds, Social Security taxation
+    /// thresholds, the senior deduction, the §199A phase-in width, the non-itemizer charity amounts; the top IRMAA tier
+    /// uses <paramref name="topTierFactor"/> (indexed only from 2028). The IRS rounds to $50; projections don't bother.
+    /// </summary>
+    public FederalYear Index(int year, double factor, double topTierFactor)
+    {
+        if (year == Year && Math.Abs(factor - 1) < 1e-12) return this;
+        var f = double.IsFinite(factor) && factor > 0 ? factor : 1;
+        var ft = double.IsFinite(topTierFactor) && topTierFactor > 0 ? topTierFactor : 1;
         double[][] Br(double[][] b) => b.Select(r => new[] { r[0] * f, r[1] }).ToArray();
         double[] M(double[] a) => a.Select(x => x * f).ToArray();
-        var irmaaS = IrmaaSingle.Select((x, i) => i == IrmaaSingle.Length - 1 ? x : x * f).ToArray();
-        var irmaaJ = IrmaaMfj.Select((x, i) => i == IrmaaMfj.Length - 1 ? x : x * f).ToArray();
+        var irmaaS = IrmaaSingle.Select((x, i) => i == IrmaaSingle.Length - 1 ? x * ft : x * f).ToArray();
+        var irmaaJ = IrmaaMfj.Select((x, i) => i == IrmaaMfj.Length - 1 ? x * ft : x * f).ToArray();
         return new FederalYear
         {
-            Year = Year + years, Projected = true,
+            Year = year, Projected = true,
             OrdinarySingle = Br(OrdinarySingle), OrdinaryMfj = Br(OrdinaryMfj),
             StdSingle = StdSingle * f, StdMfj = StdMfj * f, Add65Married = Add65Married * f, Add65Unmarried = Add65Unmarried * f,
             SeniorAmount = SeniorAmount, SeniorPhaseSingle = SeniorPhaseSingle, SeniorPhaseJoint = SeniorPhaseJoint, SeniorRate = SeniorRate,
@@ -77,14 +116,22 @@ public sealed class FederalYear
             PartB = PartB * f, PartBDeductible = PartBDeductible * f,
             IrmaaSingle = irmaaS, IrmaaMfj = irmaaJ, IrmaaPartB = M(IrmaaPartB), IrmaaPartD = M(IrmaaPartD),
             Limits = Limits.ToDictionary(kv => kv.Key, kv => kv.Key.EndsWith("Rate", StringComparison.Ordinal) ? kv.Value : kv.Value * f),
-            QcdLimit = QcdLimit * f, QcdAge = QcdAge, EstateExclusion = EstateExclusion * f, GiftExclusion = GiftExclusion, EstateTopRate = EstateTopRate,
+            QcdLimit = QcdLimit * f, QcdAge = QcdAge, EstateExclusion = EstateExclusion * f,
+            GiftExclusion = Math.Max(GiftExclusion, Math.Floor(GiftExclusion * f / 1000) * 1000), EstateTopRate = EstateTopRate,
+            AddlMedicareSingle = AddlMedicareSingle, AddlMedicareJoint = AddlMedicareJoint,
+            QbiThresholdSingle = QbiThresholdSingle * f, QbiThresholdJoint = QbiThresholdJoint * f, QbiRangeSingle = QbiRangeSingle, QbiRangeJoint = QbiRangeJoint,
+            QbiMinimum = QbiMinimum * f, QbiMinimumQbi = QbiMinimumQbi,
+            NonItemizerCharitySingle = NonItemizerCharitySingle, NonItemizerCharityJoint = NonItemizerCharityJoint,
+            CharityFloorPct = CharityFloorPct, ItemizedCapRate = ItemizedCapRate,
             Sources = Sources,
         };
     }
 }
 
+/// <summary>Colorado's figures for a year. QbiAddbackAgiSingle / QbiAddbackAgiJoint: the federal §199A deduction is added
+/// back when federal AGI is at least this much (negative = no addback).</summary>
 public sealed record ColoradoYear(int Year, double Rate, double Pension55, double Pension65, int SsFullFrom, double SsFull55Single, double SsFull55Joint,
-    double[][]? Brackets = null);
+    double[][]? Brackets = null, double QbiAddbackAgiSingle = -1, double QbiAddbackAgiJoint = -1);
 
 /// <summary>Colorado long-term-care cost medians (CareScout / Genworth survey), annual.</summary>
 public sealed record LtcCosts(int Year, double InHome, double AssistedLiving, double NursingSemiPrivate, double NursingPrivate, string Source);
@@ -199,6 +246,13 @@ public static class Tables
         EstateExclusion = D(j["estate"]?["exclusion"]), GiftExclusion = D(j["estate"]?["annualGiftExclusion"]),
         EstateTopRate = j["estate"]?["topRate"] is { } tr ? D(tr) : 0.4,
         Sources = (j["sources"] as JsonObject ?? []).ToDictionary(kv => kv.Key, kv => kv.Value?.ToString() ?? ""),
+        AddlMedicareSingle = j["payroll"]?["additionalMedicareSingle"] is { } ams ? D(ams) : 200000,
+        AddlMedicareJoint = j["payroll"]?["additionalMedicareJoint"] is { } amj ? D(amj) : 250000,
+        QbiThresholdSingle = D(j["qbi"]?["thresholdSingle"]), QbiThresholdJoint = D(j["qbi"]?["thresholdJoint"]),
+        QbiRangeSingle = D(j["qbi"]?["phaseInSingle"]), QbiRangeJoint = D(j["qbi"]?["phaseInJoint"]),
+        QbiMinimum = D(j["qbi"]?["minimumDeduction"]), QbiMinimumQbi = D(j["qbi"]?["minimumActiveQbi"]),
+        NonItemizerCharitySingle = D(j["charitable"]?["nonItemizerSingle"]), NonItemizerCharityJoint = D(j["charitable"]?["nonItemizerJoint"]),
+        CharityFloorPct = D(j["charitable"]?["itemizerFloorPctOfAgi"]), ItemizedCapRate = D(j["charitable"]?["itemizedBenefitCapRate"]),
     };
 
     private static IReadOnlyList<FederalYear> LoadFederal() =>
@@ -208,7 +262,8 @@ public static class Tables
         (Json("colorado.json")["years"] as JsonArray ?? []).Select(y => new ColoradoYear(
             y!["year"]!.GetValue<int>(), D(y["rate"]), D(y["pensionSubtraction"]?["age55to64"]), D(y["pensionSubtraction"]?["age65plus"]),
             (int)D(y["socialSecurity"]?["fullFrom"]), D(y["socialSecurity"]?["fullFrom55IfAgiUnderSingle"]), D(y["socialSecurity"]?["fullFrom55IfAgiUnderJoint"]),
-            y["brackets"] is JsonArray ? Br(y["brackets"]) : null))
+            y["brackets"] is JsonArray ? Br(y["brackets"]) : null,
+            y["qbiAddback"]?["agiSingle"] is { } qs ? D(qs) : -1, y["qbiAddback"]?["agiJoint"] is { } qj ? D(qj) : -1))
         .OrderBy(c => c.Year).ToList();
 
     private static (Dictionary<int, double>, (int, int)[]) LoadRmd()

@@ -78,6 +78,21 @@ public sealed class PersonProfile
     public bool HsaEligible { get; set; }
     /// <summary>Employer health coverage while working (Medicare can wait without penalty).</summary>
     public bool EmployerCoverage { get; set; }
+    /// <summary>The business is a specified service trade or business (consulting, health, law, accounting, financial
+    /// services, performing arts, athletics...): its §199A deduction phases out completely above the income range.</summary>
+    public bool BusinessSstb { get; set; }
+    /// <summary>W-2 wages the business pays (incl. an S-corp owner's own salary), for the §199A wage limit.</summary>
+    public double BusinessW2Wages { get; set; }
+}
+
+/// <summary>One past year's modified AGI as filed (IRMAA looks back two years at the return filed for that year).</summary>
+public sealed class MagiYear
+{
+    public int Year { get; set; }
+    /// <summary>AGI + tax-exempt interest from that year's return (Form 1040 line 11 + line 2a).</summary>
+    public double Magi { get; set; }
+    /// <summary>Filing status of that return: married (jointly) or single.</summary>
+    public string Filing { get; set; } = "married";
 }
 
 public sealed class IncomeStream
@@ -168,6 +183,14 @@ public sealed class HealthcareProfile
     public double? Inflation { get; set; }
     /// <summary>Long-term-care insurance daily benefit (0 = none).</summary>
     public double LtcPolicyDaily { get; set; }
+    /// <summary>Share of the pre-65 cost that is insurance premium (an HSA can't pay individual-market premiums; the rest
+    /// is out-of-pocket care it can pay).</summary>
+    public double Pre65PremiumShare { get; set; } = 0.7;
+    /// <summary>Months of COBRA right after leaving work (an HSA can pay COBRA premiums).</summary>
+    public int CobraMonths { get; set; }
+    /// <summary>Share of the Medicare extras that is a Medigap premium (an HSA can't pay Medigap; it can pay Part B, Part D,
+    /// Medicare Advantage premiums and out-of-pocket care).</summary>
+    public double MedigapShare { get; set; } = 0.55;
 }
 
 public sealed class StrategyProfile
@@ -185,6 +208,9 @@ public sealed class StrategyProfile
     public double BucketYears { get; set; } = 2;
     /// <summary>Save leftover pay to taxable while working (off = assume it's spent).</summary>
     public bool SaveSurplus { get; set; }
+    /// <summary>Last year conversions may happen: life (through life expectancy, the default) or rmd (stop the year before
+    /// the older spouse's RMDs start).</summary>
+    public string ConversionEnd { get; set; } = "life";
 }
 
 public sealed class AssumptionsProfile
@@ -258,6 +284,8 @@ public sealed class RetirementProfile
     public AssumptionsProfile Assumptions { get; set; } = new();
     public GivingProfile Giving { get; set; } = new();
     public EstateProfile Estate { get; set; } = new();
+    /// <summary>Modified AGI of the last two tax years as filed (Medicare IRMAA for this year and next looks back at them).</summary>
+    public List<MagiYear> PriorMagi { get; set; } = [];
 
     [JsonIgnore] public bool Married => Filing == "married" && Spouse is not null;
 
@@ -277,6 +305,14 @@ public sealed class RetirementProfile
     public List<string> Normalize()
     {
         var problems = new List<string>();
+        // A partial or hand-edited file can carry nulls (e.g. "primary": null); fill them so nothing downstream throws.
+        Primary ??= new PersonProfile { Name = "You" };
+        Goals ??= []; Income ??= []; Accounts ??= []; OutsideAssets ??= []; Liabilities ??= []; PriorMagi ??= [];
+        Healthcare ??= new(); Strategy ??= new(); Assumptions ??= new(); Giving ??= new(); Estate ??= new();
+        Assumptions.Classes ??= [];
+        Goals.RemoveAll(g => g is null); Income.RemoveAll(i => i is null); Accounts.RemoveAll(a => a is null);
+        OutsideAssets.RemoveAll(a => a is null); Liabilities.RemoveAll(l => l is null);
+        ScrubNumbers(this);
         Filing = Filing is "single" ? "single" : "married";
         if (Filing == "married") Spouse ??= new PersonProfile { Name = "Spouse" };
         State = string.IsNullOrWhiteSpace(State) ? "CO" : State.Trim().ToUpperInvariant();
@@ -315,7 +351,36 @@ public sealed class RetirementProfile
         foreach (var g in Goals) { if (string.IsNullOrEmpty(g.Id)) g.Id = "g_" + Guid.NewGuid().ToString("N")[..10]; g.Repeat = Math.Clamp(g.Repeat, 1, 60); g.Every = Math.Clamp(g.Every, 1, 30); }
         foreach (var i in Income) { if (string.IsNullOrEmpty(i.Id)) i.Id = "in_" + Guid.NewGuid().ToString("N")[..10]; i.Owner = Math.Clamp(i.Owner, 0, 1); i.SurvivorPct = Math.Clamp(i.SurvivorPct, 0, 1); }
         foreach (var l in Liabilities) if (string.IsNullOrEmpty(l.Id)) l.Id = "li_" + Guid.NewGuid().ToString("N")[..10];
+        foreach (var p in new[] { Primary, Spouse }.OfType<PersonProfile>()) p.BusinessW2Wages = Math.Max(0, p.BusinessW2Wages);
+        Healthcare.Pre65PremiumShare = Math.Clamp(Healthcare.Pre65PremiumShare, 0, 1);
+        Healthcare.MedigapShare = Math.Clamp(Healthcare.MedigapShare, 0, 1);
+        Healthcare.CobraMonths = Math.Clamp(Healthcare.CobraMonths, 0, 36);
+        Strategy.ConversionEnd = Strategy.ConversionEnd is "rmd" ? "rmd" : "life";
+        // One entry per year, newest first; a blank or negative MAGI isn't an entry.
+        PriorMagi = (PriorMagi ?? []).Where(m => m is not null && m.Year > 1990 && m.Magi > 0)
+            .GroupBy(m => m.Year).Select(g => g.Last()).OrderByDescending(m => m.Year).ToList();
+        foreach (var m in PriorMagi) m.Filing = m.Filing is "single" ? "single" : "married";
         return problems;
+    }
+
+    /// <summary>Replaces NaN / infinity (the JSON options accept "NaN") in every number of the profile with 0 (or null),
+    /// so a bad value from an editor can't poison the whole projection.</summary>
+    private static void ScrubNumbers(object? o, int depth = 0)
+    {
+        if (o is null || depth > 4) return;
+        if (o is System.Collections.IEnumerable list and not string)
+        {
+            foreach (var item in list) ScrubNumbers(item, depth + 1);
+            return;
+        }
+        if (o.GetType().Namespace != typeof(RetirementProfile).Namespace) return;
+        foreach (var prop in o.GetType().GetProperties())
+        {
+            if (!prop.CanRead || !prop.CanWrite || prop.GetIndexParameters().Length > 0) continue;
+            if (prop.PropertyType == typeof(double)) { if (!double.IsFinite((double)prop.GetValue(o)!)) prop.SetValue(o, 0.0); }
+            else if (prop.PropertyType == typeof(double?)) { if (prop.GetValue(o) is double d && !double.IsFinite(d)) prop.SetValue(o, null); }
+            else if (!prop.PropertyType.IsValueType && prop.PropertyType != typeof(string)) ScrubNumbers(prop.GetValue(o), depth + 1);
+        }
     }
 
     /// <summary>A starting profile for the first-run wizard: married, Colorado, ages from nothing (asked first),
