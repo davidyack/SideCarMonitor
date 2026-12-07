@@ -688,6 +688,8 @@ public sealed partial class RetirementView : UserControl
             foreach (var prop in typeof(ScenarioChanges).GetProperties().Where(x => x.CanWrite)) prop.SetValue(_whatIf, null);
             _whatIfResult = null; _whatIfError = null; Render();
         }));
+        sliders.Children.Add(WhatIfDisability(p));
+        sliders.Children.Add(WhatIfCare(p));
 
         var res = Stack(Txt("Result", "FontTitle", bold: true));
         if (_whatIfBusy) res.Children.Add(Muted("Working…", "FontBody"));
@@ -699,8 +701,10 @@ public sealed partial class RetirementView : UserControl
             res.Children.Add(Delta("Sustainable spending (80%)", M(w.SustainableSpending), w.SustainableDelta, Signed(w.SustainableDelta)));
             res.Children.Add(Delta("Lifetime taxes", M(w.LifetimeTax), -w.LifetimeTaxDelta, Signed(w.LifetimeTaxDelta)));
             res.Children.Add(Delta("After tax for heirs", T(w.Legacy), w.LegacyDelta, Signed(w.LegacyDelta)));
+            if (w.MedianEndWealth != 0 || w.MedianEndDelta != 0) res.Children.Add(Delta("Median left at the end", T(w.MedianEndWealth), w.MedianEndDelta, Signed(w.MedianEndDelta)));
             if (w.ThisYearTaxDelta != 0) res.Children.Add(Delta("This year's tax", "", -w.ThisYearTaxDelta, Signed(w.ThisYearTaxDelta)));
             if (w.RuinAge is { } ra) res.Children.Add(Txt($"In the typical path the money runs out at {ra}.", color: B(Bad)));
+            WhatIfLifeResults(w, res);
             foreach (var n in w.Notes) res.Children.Add(Muted("• " + n, "FontBody"));
             if (w.FanP50.Length > 1)
             {
@@ -757,6 +761,7 @@ public sealed partial class RetirementView : UserControl
         {
             var copy = new ScenarioChanges();
             foreach (var prop in typeof(ScenarioChanges).GetProperties().Where(x => x.CanWrite)) prop.SetValue(copy, prop.GetValue(_whatIf));
+            copy.HomeCare = _whatIf.HomeCare?.Clone(); // the sliders keep editing the original while this runs
             var res = copy.IsEmpty ? null : await _svc.WhatIfAsync(copy);
             if (id != _whatIfRequest) return;
             _whatIfResult = res;

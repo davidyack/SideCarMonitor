@@ -980,6 +980,7 @@ private fun WhatIfSection(vm: AppViewModel, plan: RetPlan) {
     var result by remember { mutableStateOf<RetScenario?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
+    val life = remember { LifeWhatIfState() }
 
     val changes = buildJsonObject {
         if (retire != baseRetire) put("retireAge", retire.toDouble())
@@ -988,8 +989,9 @@ private fun WhatIfSection(vm: AppViewModel, plan: RetPlan) {
         if (p1 != null && ss1 != baseSs1) put("spouseSsAge", ss1.toDouble())
         if (ret != 0f) put("returnAdjust", ret / 100.0)
         if (convert > 0f) put("convertThisYear", convert.toDouble())
+        life.put(this, p1 != null)
     }
-    val key = changes.toString()
+    val key = changes.toString() + "#" + life.nonce
     LaunchedEffect(key) {
         if (changes.isEmpty()) { result = null; error = null; loading = false; return@LaunchedEffect }
         delay(700) // debounce while a slider moves
@@ -1009,9 +1011,10 @@ private fun WhatIfSection(vm: AppViewModel, plan: RetPlan) {
         WhatIfSlider("Convert to Roth this year", if (convert == 0f) "none" else RetFormat.money(convert.toDouble()), convert, 0f..200_000f, 39) { convert = it }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             RetButton("Reset", SideCarColors.PanelBorder, enabled = !changes.isEmpty()) {
-                retire = baseRetire; spend = 0f; ss0 = baseSs0; ss1 = baseSs1; ret = 0f; convert = 0f
+                retire = baseRetire; spend = 0f; ss0 = baseSs0; ss1 = baseSs1; ret = 0f; convert = 0f; life.reset()
             }
         }
+        LifeWhatIfGroups(life, plan)
         Hint("Live on the kiosk (about a second each); nothing is saved. Change the plan itself under Edit plan.")
     }
 
@@ -1028,8 +1031,10 @@ private fun WhatIfSection(vm: AppViewModel, plan: RetPlan) {
                 { m -> Stat("Lifetime tax", RetFormat.delta(r.lifetimeTaxDelta), m, "IRMAA ${RetFormat.delta(r.lifetimeIrmaaDelta)}", deltaColor(r.lifetimeTaxDelta, goodWhenUp = false)) },
                 { m -> Stat("After-tax legacy", RetFormat.delta(r.legacyDelta), m, "now ${totalShort(r.legacy)}", deltaColor(r.legacyDelta)) },
             )
+            if (r.medianEndWealth != 0.0 || r.medianEndDelta != 0.0) KV("Median left at the end", "${RetFormat.delta(r.medianEndDelta)} · now ${totalShort(r.medianEndWealth)}", deltaColor(r.medianEndDelta))
             if (r.thisYearTaxDelta != 0.0) KV("Tax this year", RetFormat.delta(r.thisYearTaxDelta), deltaColor(r.thisYearTaxDelta, goodWhenUp = false))
             r.ruinAge?.let { KV("Median shortfall age", "$it", SideCarColors.Alert) }
+            LifeWhatIfResults(r)
             r.notes.forEach { Bullet(it) }
         }
         if (r.fanP50.isNotEmpty()) {

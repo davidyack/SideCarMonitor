@@ -155,6 +155,8 @@ data class RetHousehold(
 data class RetPerson(
     val name: String = "", val age: Int = 0, val birthYear: Int = 0, val retireAge: Double = 0.0, val claimAge: Double = 0.0,
     val lifeExpectancy: Int = 95, val rmdAge: Int = 0, val fraAge: Double = 67.0, val pia: Double = 0.0, val piaEstimated: Boolean = false,
+    /** Still working with pay (the disability what-if applies). */
+    val working: Boolean = false,
 )
 
 @Serializable
@@ -385,6 +387,8 @@ data class RetRecommendation(
 data class RetAssumptions(
     val inflation: Double = 0.0, val healthcareInflation: Double = 0.0, val classes: List<RetClass> = emptyList(), val returnAdjust: Double = 0.0,
     val heirsTaxRate: Double = 0.0, val tablesYear: Int = 0, val sources: List<RetSource> = emptyList(), val notes: List<String> = emptyList(),
+    /** The home-care what-if's default rate an hour (CareScout Colorado median; 0 from an older kiosk). */
+    val homeCareHourly: Double = 0.0,
 )
 
 /** POST /api/retirement/whatif. [legacy] and the fan lines are [Total]s; every delta always shows. */
@@ -395,6 +399,32 @@ data class RetScenario(
     val legacyDelta: Double = 0.0, val legacy: Double = 0.0, val ruinAge: Int? = null, val thisYearTaxDelta: Double = 0.0,
     val years: List<RetYear> = emptyList(), val fanP50: List<Double> = emptyList(), val fanP10: List<Double> = emptyList(),
     val fanP90: List<Double> = emptyList(), val notes: List<String> = emptyList(),
+    /** [Total]: median wealth left at the end; the delta always shows. */
+    val medianEndWealth: Double = 0.0, val medianEndDelta: Double = 0.0,
+    val disability: RetDisability? = null, val homeCare: RetHomeCare? = null,
+)
+
+/** The disability (SSDI) what-if's figures, today's dollars. */
+@Serializable
+data class RetDisability(
+    val people: List<RetDisabledPerson> = emptyList(), val incomeGap: Double = 0.0, val payLost: Double = 0.0,
+    val contributionsLost: Double = 0.0, val lifetimeSsDelta: Double = 0.0, val healthcareDelta: Double = 0.0,
+)
+
+@Serializable
+data class RetDisabledPerson(
+    val name: String = "", val onsetAge: Double = 0.0, val onsetYear: Int = 0, val ssdiStartAge: Double = 0.0, val ssdiStartYear: Int = 0,
+    val ssdiMonthly: Double = 0.0, val plannedMonthly: Double = 0.0, val plannedClaimAge: Double = 0.0, val fraAge: Double = 67.0,
+    val medicareStartAge: Double = 0.0, val medicareStartYear: Int = 0, val plannedRetireAge: Double = 0.0, val piaNote: String = "",
+)
+
+/** The home-care what-if's figures, today's dollars. */
+@Serializable
+data class RetHomeCare(
+    val hourlyRate: Double = 0.0, val defaultRate: Boolean = true, val rateSource: String = "", val hoursPerWeek: Double = 44.0,
+    val annualCost: Double = 0.0, val totalCost: Double = 0.0, val policyPaid: Double = 0.0, val outOfPocket: Double = 0.0,
+    val homeMods: Double = 0.0, val careYears: Double = 0.0, val yearsCoveredByPolicy: Double = 0.0, val policyDaily: Double = 0.0,
+    val worstYear: Double = 0.0, val worstYearYear: Int = 0,
 )
 
 /** GET /api/retirement/profile: the profile as raw JSON (edited in place so fields this app doesn't know survive a save). */

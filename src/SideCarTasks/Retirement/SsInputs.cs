@@ -105,9 +105,10 @@ public static class SsInputs
     /// the latest published AWI, earnings are indexed to the latest AWI instead (a today's-dollars estimate, like SSA's
     /// online calculators) and future earnings must be in today's dollars.
     /// </summary>
-    public static double Aime(IEnumerable<EarningsYear> earnings, int birthYear, int computationYears = 35)
+    public static double Aime(IEnumerable<EarningsYear> earnings, int birthYear, int computationYears = 35, int? eligibilityYear = null)
     {
-        var indexYear = Math.Min(birthYear + 60, LatestAwiYear);
+        // The indexing year is two years before eligibility (62 for retirement; the onset year for disability).
+        var indexYear = Math.Min((eligibilityYear ?? birthYear + 62) - 2, LatestAwiYear);
         var awiIndex = Awi[indexYear];
         var indexed = earnings.Where(e => e.Amount > 0 && e.Year >= 1951)
             .Select(e =>
@@ -126,24 +127,64 @@ public static class SsInputs
     /// <paramref name="futureAnnual"/> (today's dollars, capped) from the year after the last record year through the year
     /// work stops (<paramref name="stopYear"/>, partial: <paramref name="stopFraction"/> of that year).
     /// </summary>
-    public static double PiaFromEarnings(IReadOnlyList<EarningsYear> record, int birthYear, DateOnly today, double futureAnnual = 0, int stopYear = 0, double stopFraction = 1)
+    public static double PiaFromEarnings(IReadOnlyList<EarningsYear> record, int birthYear, DateOnly today, double futureAnnual = 0, int stopYear = 0, double stopFraction = 1,
+        int computationYears = 35, int? eligibilityYear = null)
     {
         var all = record.ToList();
         var last = all.Count > 0 ? all.Max(e => e.Year) : today.Year - 1;
         // A record that ends before last year: the missing years up to now are assumed at the current pay too.
         for (var y = last + 1; y <= stopYear && y < birthYear + 70; y++)
             all.Add(new EarningsYear { Year = y, Amount = Math.Min(futureAnnual, WageBase(Math.Min(y, today.Year))) * (y == stopYear ? Math.Clamp(stopFraction, 0, 1) : 1) });
-        var elig = birthYear + 62;
+        var elig = eligibilityYear ?? birthYear + 62;
         var latestPublished = Tables.LatestFederalYear;
         if (elig <= Math.Min(today.Year, latestPublished))
         {
             var (b1, b2) = BendPoints(elig);
-            var pia = PiaFromAime(Aime(all, birthYear), b1, b2);
+            var pia = PiaFromAime(Aime(all, birthYear, computationYears, elig), b1, b2);
             for (var y = elig; y < today.Year; y++) pia = Math.Floor(pia * (1 + Cola(y)) * 10 + 1e-9) / 10;
             return pia;
         }
         var awi = Awi[LatestAwiYear];
-        return PiaFromAime(Aime(all, birthYear), Math.Round(180 * awi / 9779.44), Math.Round(1085 * awi / 9779.44));
+        return PiaFromAime(Aime(all, birthYear, computationYears, elig), Math.Round(180 * awi / 9779.44), Math.Round(1085 * awi / 9779.44));
+    }
+
+    /// <summary>
+    /// Disability computation years (20 CFR 404.211; POMS RS 00605.020): the elapsed years after the year you turn 21 and
+    /// before the onset year, less one dropout year per 5 elapsed (at most 5), at least 2 and at most 35.
+    /// </summary>
+    public static int DisabilityComputationYears(int birthYear, int onsetYear)
+    {
+        var elapsed = Math.Max(0, onsetYear - (birthYear + 22));
+        return Math.Clamp(elapsed - Math.Min(5, elapsed / 5), 2, 35);
+    }
+
+    /// <summary>
+    /// The PIA SSDI pays on, for a disability at <paramref name="onsetAge"/> (decimal). With an earnings record (10+ years)
+    /// it's recomputed as SSA does for disability: earnings stop at onset, the disability computation years (fewer dropout
+    /// years when young), indexing and bend points for the onset year (future onsets in today's dollars, like the
+    /// retirement figure). From a statement, a typed figure or an estimate the PIA is kept as it is (the statement's own
+    /// disability figure is usually close to its full-retirement-age one, since disability averages over fewer years);
+    /// a note says so. Insured status (20 credits in the last 40 quarters) is assumed.
+    /// </summary>
+    public static PiaResolution DisabilityPia(PersonProfile x, DateOnly today, double onsetAge)
+    {
+        var y = new PersonProfile { RetireAge = onsetAge };
+        // Only the fields Resolve reads matter; copy them with the onset as the end of work.
+        y.BirthDate = x.BirthDate; y.Wages = x.Wages; y.BusinessIncome = x.BusinessIncome; y.SsPia = x.SsPia; y.NoSocialSecurity = x.NoSocialSecurity;
+        y.SsStatement = x.SsStatement; y.SsTypical = x.SsTypical;
+        var r = Resolve(y, today);
+        if (r.Source != PiaSources.Earnings || x.SsStatement is not { Earnings.Count: >= 10 } st)
+        {
+            if (r.Pia > 0) r.Notes.Add("SSDI here uses the same full-retirement-age benefit (an approximation); add the earnings record for SSA's disability formula.");
+            return r;
+        }
+        var bd = x.BirthDate ?? new DateOnly(today.Year - 55, 1, 1);
+        var onsetDec = bd.Year + (bd.Month - 1) / 12.0 + onsetAge;
+        var onsetYear = (int)Math.Floor(onsetDec);
+        var n = DisabilityComputationYears(bd.Year, onsetYear);
+        var pia = PiaFromEarnings(st.Earnings, bd.Year, today, x.Wages + x.BusinessIncome, onsetYear, onsetDec - onsetYear, n, onsetYear);
+        r.Notes.Add($"SSDI computed from the earnings record over {n} years (earnings stop at onset).");
+        return r with { Pia = pia };
     }
 
     /// <summary>The PIA implied by a statement amount at a claiming age (whole years; FRA amount = PIA).</summary>

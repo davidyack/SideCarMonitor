@@ -158,7 +158,7 @@ public static class Planner
         var mb = MonteCarlo.Run(hb, paths, hist, seed, bands: false);
         var mc = MonteCarlo.Run(hc, paths, hist, seed, bands: true);
         var sb = SustainableSpending(basePlan, accounts, today, 0.80, Math.Min(paths, 600), seed, hist);
-        var sc = SustainableSpending(changed, accounts, today, 0.80, Math.Min(paths, 600), seed, hist);
+        var sc = SustainableSpending(changed, accounts, today, 0.80, Math.Min(paths, 600), seed, hist, ov);
         double ThisYearTax(PathResult r) => r.Rows!.FirstOrDefault(y => y.Year == today.Year) is { } y ? y.TotalTax : 0;
         var res = new ScenarioResult
         {
@@ -176,7 +176,86 @@ public static class Planner
         if (changes.ConvertThisYear is { } conv && conv > 0) res.Notes.Add($"Converting {Advisor.M(conv)} this year adds about {Advisor.M(res.ThisYearTaxDelta)} to this year's tax.");
         if (changes.RetireAge is { } ra && ra < p.Primary.RetireAge) res.Notes.Add("Retiring earlier also means more years of pre-Medicare health coverage before 65.");
         if (changes.SsAge is { } sa && sa < SocialSecurity.FraMonths(hb.BirthYear[0]) / 12.0 && p.Primary.RetireAge > sa) res.Notes.Add("Claiming before full retirement age while still working triggers the earnings test (benefits withheld above the limit).");
+        res.MedianEndWealth = Math.Round(mc.MedianEndReal);
+        res.MedianEndDelta = Math.Round(mc.MedianEndReal - mb.MedianEndReal);
+        res.Notes.AddRange(ov.Notes);
+        if (hc.Disabled(0) || hc.Disabled(1))
+        {
+            res.Disability = DisabilitySummary(p, changed, hb, hc, rb.Rows!, rc.Rows!, today);
+            res.Notes.Add("Disability assumes SSA approves the claim and the work-credit test is met; family maximum and child benefits aren't modeled, and SSDI's offset against any workers' comp isn't either.");
+            if (res.SuccessDelta > 0)
+                res.Notes.Add("Success goes up here because SSDI starts years before the planned claiming age at the full benefit and Medicare replaces pre-65 cover early. It doesn't count the extra costs a disability usually brings (care, equipment, home changes, a spouse working less): add them as spending, or try Care at home too.");
+        }
+        if (changes.HomeCare is { } care && hc.Care.Count > 0)
+        {
+            res.HomeCare = HomeCareSummary(care, hc, rc.Rows!, today);
+            res.Notes.Add("Care costs aren't deducted as medical expenses here (the plan doesn't model the medical deduction over 7.5% of AGI), so the tax side is a little pessimistic.");
+        }
         return res;
+    }
+
+    /// <summary>The disability what-if's figures from the base and changed expected paths (today's dollars).</summary>
+    internal static DisabilityOut DisabilitySummary(RetirementProfile p, RetirementProfile changed, Household hb, Household hc, List<YearRow> rb, List<YearRow> rc, DateOnly today)
+    {
+        var d = new DisabilityOut();
+        var people = new[] { p.Primary, p.Married ? p.Spouse : null };
+        int? firstOnset = null;
+        var lastRetire = 0;
+        for (var i = 0; i < 2; i++)
+        {
+            if (!hc.Disabled(i) || people[i] is not { } x) continue;
+            var birthDec = hc.BirthYear[i] + (hc.BirthMonth[i] - 1) / 12.0;
+            var da = hc.DisabledAge[i];
+            var fra = SocialSecurity.FraMonths(hc.BirthYear[i]);
+            var ssdiStart = da + Household.SsdiWaitMonths / 12.0;
+            var onsetYear = (int)Math.Floor(birthDec + da);
+            firstOnset = Math.Min(firstOnset ?? int.MaxValue, onsetYear);
+            lastRetire = Math.Max(lastRetire, hb.RetireYear(i));
+            var res = SsInputs.DisabilityPia((i == 0 ? changed.Primary : changed.Spouse) ?? x, today, da);
+            d.People.Add(new DisabledPersonOut
+            {
+                Name = string.IsNullOrWhiteSpace(x.Name) ? (i == 0 ? "You" : "Spouse") : x.Name,
+                OnsetAge = Math.Round(da, 2), OnsetYear = onsetYear,
+                SsdiStartAge = Math.Round(ssdiStart, 2), SsdiStartYear = (int)Math.Floor(birthDec + ssdiStart),
+                SsdiMonthly = Math.Round(hc.Pia[i]), PlannedMonthly = Math.Round(hb.Pia[i] * SocialSecurity.OwnFactor(hb.BirthYear[i], (int)Math.Round(hb.ClaimAge[i] * 12))),
+                PlannedClaimAge = hb.ClaimAge[i], FraAge = Math.Round(fra / 12.0, 2),
+                MedicareStartAge = Math.Round(hc.MedicareStartAge[i], 2), MedicareStartYear = (int)Math.Floor(birthDec + hc.MedicareStartAge[i]),
+                PlannedRetireAge = hb.RetireAge[i], PiaNote = res.Notes.LastOrDefault() ?? "",
+            });
+        }
+        double Sum(List<YearRow> rows, Func<YearRow, double> f, Func<YearRow, bool>? when = null) => rows.Where(r => when is null || when(r)).Sum(r => f(r) / r.Index);
+        bool Window(YearRow r) => r.Year >= (firstOnset ?? int.MaxValue) && r.Year <= lastRetire;
+        double Income(YearRow r) => r.Wages + r.Business + r.SsPrimary + r.SsSpouse + r.Pensions;
+        d.IncomeGap = Math.Round(Sum(rb, Income, Window) - Sum(rc, Income, Window));
+        d.PayLost = Math.Round(Sum(rb, r => r.Wages + r.Business) - Sum(rc, r => r.Wages + r.Business));
+        d.ContributionsLost = Math.Round(Sum(rb, r => r.Contributions) - Sum(rc, r => r.Contributions));
+        d.LifetimeSsDelta = Math.Round(Sum(rc, r => r.SsPrimary + r.SsSpouse) - Sum(rb, r => r.SsPrimary + r.SsSpouse));
+        d.HealthcareDelta = Math.Round(Sum(rc, r => r.Healthcare) - Sum(rb, r => r.Healthcare));
+        return d;
+    }
+
+    /// <summary>The home-care what-if's figures from the changed expected path (today's dollars).</summary>
+    internal static HomeCareOut HomeCareSummary(HomeCareChange c, Household hc, List<YearRow> rows, DateOnly today)
+    {
+        var care = rows.Where(r => r.CareCost > 0).ToList();
+        var total = care.Sum(r => r.CareCost / r.Index);
+        var policy = care.Sum(r => r.CarePolicy / r.Index);
+        // Years of care received, counted per person (a couple both in care counts two); a death ends it.
+        var careYears = 0.0;
+        foreach (var r in rows)
+            for (var p = 0; p < r.Alive.Length; p++)
+                if (r.Alive[p] && hc.Care.Any(e => e.Person == p && r.Ages[p] >= e.Age && r.Ages[p] < e.Age + e.Years)) careYears += r.Fraction;
+        var worst = care.Count > 0 ? care.MaxBy(r => (r.CareCost - r.CarePolicy) / r.Index) : null;
+        return new HomeCareOut
+        {
+            HourlyRate = Math.Round(c.HourlyCost ?? HomeCareChange.DefaultHourly(today.Year), 2), DefaultRate = c.HourlyCost is null,
+            RateSource = c.HourlyCost is null ? HomeCareChange.DefaultSource : "as entered",
+            HoursPerWeek = c.Hours, AnnualCost = Money.Round(c.Annual(today.Year), -2),
+            TotalCost = Money.Round(total, -2), PolicyPaid = Money.Round(policy, -2), OutOfPocket = Money.Round(total - policy, -2),
+            HomeMods = Math.Round(c.HomeMods ?? 0), CareYears = Math.Round(careYears, 1),
+            YearsCoveredByPolicy = total > 0 ? Math.Round(careYears * policy / total, 1) : 0, PolicyDaily = Math.Round(hc.LtcPolicyAnnual / 365),
+            WorstYear = worst is null ? 0 : Money.Round((worst.CareCost - worst.CarePolicy) / worst.Index, -2), WorstYearYear = worst?.Year ?? 0,
+        };
     }
 
     /// <summary>The best Roth strategy by deterministic after-tax legacy only (fast, for what-ifs).</summary>
@@ -313,6 +392,7 @@ public static class Planner
                 BirthYear = h.BirthYear[i], RetireAge = x.RetireAge, ClaimAge = x.SsClaimAge, LifeExpectancy = x.LifeExpectancy,
                 RmdAge = h.RmdAge[i], FraAge = Math.Round(SocialSecurity.FraMonths(h.BirthYear[i]) / 12.0, 2), Pia = Math.Round(h.Pia[i]),
                 PiaEstimated = SsInputs.Resolve(x, today).Source == PiaSources.Estimate,
+                Working = x.Wages + x.BusinessIncome > 0 && today.Year - h.BirthYear[i] < x.RetireAge,
             });
         }
         return info;
@@ -355,7 +435,7 @@ public static class Planner
     }
 
     /// <summary>Spending (essential + discretionary, scaled together) that succeeds at <paramref name="target"/>.</summary>
-    public static double SustainableSpending(RetirementProfile p, IReadOnlyList<AccountBalance> accounts, DateOnly today, double target, int paths, ulong seed, bool historical)
+    public static double SustainableSpending(RetirementProfile p, IReadOnlyList<AccountBalance> accounts, DateOnly today, double target, int paths, ulong seed, bool historical, Overrides? ov = null)
     {
         var baseSpend = p.EssentialSpending + p.DiscretionarySpending;
         if (baseSpend <= 0) return 0;
@@ -364,7 +444,7 @@ public static class Planner
         {
             var x = p.Clone();
             x.EssentialSpending *= m; x.DiscretionarySpending *= m;
-            return MonteCarlo.SuccessRate(Household.Compile(x, accounts, today), paths, historical, seed);
+            return MonteCarlo.SuccessRate(Household.Compile(x, accounts, today, ov), paths, historical, seed);
         }
         if (Success(hi) >= target) return baseSpend * hi;
         if (Success(lo) < target) return baseSpend * lo;
@@ -592,6 +672,13 @@ public static class Planner
         var ltcAnnual = ltc.NursingPrivate * Math.Pow(1.03, Math.Max(0, today.Year - ltc.Year));
         Mc("ltc", "Long-term care at 85", $"Three years of nursing-home care at Colorado's median private-room cost (about ${ltcAnnual / 1000:0}k a year in today's dollars) starting at 85.",
             ov: new Overrides { Ltc = (0, 85, 3, ltcAnnual) });
+        var homeCare = new HomeCareChange { Person = 0, StartAge = 82, Years = 4 };
+        var homeOv = new Overrides();
+        homeCare.Apply(p, homeOv, today.Year);
+        if (homeOv.Care.Count > 0)
+            Mc("homecare", "Care at home (4 years from 82, 44 h/week)",
+                $"A home health aide 44 hours a week for four years from 82 at Colorado's median rate (about ${homeCare.Annual(today.Year) / 1000:0}k a year in today's dollars), less any long-term-care policy.",
+                ov: homeOv);
         Mc("longevity", "Live to 100", "Both of you live to 100.", ov: new Overrides { PlanToAge = 100 });
         if (h.Married)
         {
@@ -630,7 +717,7 @@ public static class Planner
         var a = new AssumptionsOut
         {
             Inflation = h.InflMean, HealthcareInflation = h.HealthInfl, ReturnAdjust = h.ReturnAdjust, HeirsTaxRate = h.HeirsRate,
-            TablesYear = Tables.LatestFederalYear,
+            TablesYear = Tables.LatestFederalYear, HomeCareHourly = Math.Round(HomeCareChange.DefaultHourly(h.StartYear), 2),
             Classes = Enumerable.Range(0, 4).Select(k => new ClassOut { Id = mkt.Classes[k].Id, Name = mkt.Classes[k].Name, Mean = Math.Round(h.Mean[k], 4), Vol = h.Vol[k] }).ToList(),
         };
         var fed = Tables.Federal(Tables.LatestFederalYear);

@@ -54,10 +54,31 @@ public sealed class RetirementTools(RetirementService svc)
             _ => a,
         };
         var c = ScenarioChanges.FromJson(changesNode);
-        if (c.IsEmpty) throw new ArgumentException("No recognised changes. Use fields like retireAge, spouseRetireAge, spendingDelta, essential, discretionary, ssAge, spouseSsAge, returnAdjust, inflation, convertThisYear, convertEachYear, conversionStrategy, withdrawal, guardrails, bucketYears, oneTimeExpense, oneTimeYear, lifeExpectancy, stockPctAtRetirement.");
+        if (c.IsEmpty) throw new ArgumentException("No recognised changes. Use fields like retireAge, spouseRetireAge, spendingDelta, essential, discretionary, ssAge, spouseSsAge, returnAdjust, inflation, convertThisYear, convertEachYear, conversionStrategy, withdrawal, guardrails, bucketYears, oneTimeExpense, oneTimeYear, lifeExpectancy, stockPctAtRetirement, extraSavings, partTimeIncome, partTimeYears, sellHomeYear, downsizePct, annuityAmount, disabledAge, spouseDisabledAge, disabilityInsuranceMonthly, spouseDisabilityInsuranceMonthly, homeCare {person: 0|1|2, startAge, years, hoursPerWeek, hourlyCost, homeMods, policyDaily}.");
         var res = await svc.WhatIfAsync(c);
+        JsonObject? disability = res.Disability is { } d ? new JsonObject
+        {
+            ["people"] = new JsonArray(d.People.Select(x => (JsonNode)new JsonObject
+            {
+                ["name"] = x.Name, ["onsetAge"] = x.OnsetAge, ["onsetYear"] = x.OnsetYear, ["ssdiStartAge"] = x.SsdiStartAge, ["ssdiStartYear"] = x.SsdiStartYear,
+                ["ssdiMonthlyTodayDollars"] = x.SsdiMonthly, ["plannedMonthlyAtPlannedClaimAge"] = x.PlannedMonthly, ["plannedClaimAge"] = x.PlannedClaimAge,
+                ["fullRetirementAge"] = x.FraAge, ["medicareStartAge"] = x.MedicareStartAge, ["medicareStartYear"] = x.MedicareStartYear,
+                ["plannedRetireAge"] = x.PlannedRetireAge, ["benefitNote"] = x.PiaNote,
+            }).ToArray()),
+            ["incomeGapUntilPlannedRetirement"] = d.IncomeGap, ["payLost"] = d.PayLost, ["savingsContributionsLost"] = d.ContributionsLost,
+            ["lifetimeSocialSecurityDelta"] = d.LifetimeSsDelta, ["lifetimeHealthcareDelta"] = d.HealthcareDelta,
+        } : null;
+        JsonObject? care = res.HomeCare is { } h ? new JsonObject
+        {
+            ["hourlyRate"] = h.HourlyRate, ["rateSource"] = h.RateSource, ["hoursPerWeek"] = h.HoursPerWeek, ["firstYearCost"] = h.AnnualCost,
+            ["totalCareCost"] = h.TotalCost, ["policyPaid"] = h.PolicyPaid, ["paidFromPlan"] = h.OutOfPocket, ["homeChanges"] = h.HomeMods,
+            ["careYears"] = h.CareYears, ["yearsCoveredByPolicy"] = h.YearsCoveredByPolicy, ["policyDaily"] = h.PolicyDaily,
+            ["worstYearFromPlan"] = h.WorstYear, ["worstYear"] = h.WorstYearYear,
+        } : null;
         return new JsonObject
         {
+            ["disability"] = disability,
+            ["homeCare"] = care,
             ["scenario"] = res.Description,
             ["success"] = res.Success, ["successDelta"] = res.SuccessDelta,
             ["sustainableSpending80"] = res.SustainableSpending, ["sustainableSpendingDelta"] = res.SustainableDelta,

@@ -306,11 +306,51 @@ check in every full plan (not in quick runs). It answers "I'm at 31%, what do I 
   the lever is applied again, so it's never paid twice), guardrails, the glide path) and recomputes. New what-if fields: `extraSavings`, `partTimeIncome`,
   `partTimeYears`, `sellHomeYear`, `downsizePct`, `annuityAmount`.
 
+**Life-event what-ifs** (never levers, never adoptable; `ScenarioChanges` in `Scenario.cs`, tests in
+`RetirementDisabilityCareTests.cs`):
+
+- **Disability (SSDI)**: `disabledAge` / `spouseDisabledAge` (+ optional `disabilityInsuranceMonthly` /
+  `spouseDisabilityInsuranceMonthly`). Only for someone still working with pay, before both their retirement age and
+  full retirement age; otherwise a note says it changes nothing. The onset becomes their retirement age (wages, business
+  income, 401(k) / IRA / HSA contributions and the match stop) and `Overrides.DisabledAge` tells the household: SSDI is
+  entitled 5 full months after onset (`Household.SsdiWaitMonths`) at 100% of the PIA (no early reduction, no delayed
+  credits; the planned claiming age no longer applies; at FRA it simply continues as the retirement benefit), there's no
+  earnings test, survivor benefits treat it as claimed at FRA, and Medicare starts 24 months after entitlement
+  (`MedicareStartAge` = onset + 29 months, or the usual start if sooner): pre-65 cover runs from onset to then, Medicare
+  premiums and IRMAA after. SSDI is taxed like Social Security. The spouse's spousal benefit on the disabled worker's
+  record starts at the later of the two filings (never before 62). PIA (`SsInputs.DisabilityPia`): with an earnings
+  record, SSA's disability computation (earnings stop at onset; computation years = elapsed years after 21 before the
+  onset year less one dropout year per 5, at most 5, between 2 and 35; indexing and bend points for the onset year,
+  future onsets in today's dollars); from a statement, typed figure or estimate the PIA is kept as is (an approximation,
+  noted; the statement's own disability figure is usually close to its FRA one). The LTD benefit is today's dollars at
+  onset, then level (no COLA), taxable and guaranteed, to 64. Not modeled (said in the notes): SSA approval and insured
+  status are assumed, the family maximum, child benefits, a disabled widow(er)'s benefits from 50 and workers' comp
+  offsets. `ScenarioResult.disability`: per person onset, SSDI start (age, year), SSDI a month vs the planned benefit,
+  Medicare start; household pay lost, savings that stop, the income gap from onset to the planned retirement (pay,
+  Social Security, pensions / LTD), lifetime Social Security and healthcare deltas.
+- **Care at home**: `homeCare` {`person` 0 | 1 | 2 (both: each gets the same episode at their own age), `startAge`,
+  `years` 1-10, `hoursPerWeek` (44), `hourlyCost` (null = CareScout's Colorado home-health-aide median: the annual
+  in-home figure ÷ 44 h × 52, grown 3% a year to today, `HomeCareChange.DefaultHourly`), `homeMods` (one time, today's
+  $, at the first episode's start), `policyDaily` (overrides the profile's LTC benefit)}. Cost = hours × 52 × rate,
+  growing with healthcare inflation in the projection exactly like the nursing-home stress (both are `CareEpisode`s in
+  `Household.Care`); the policy pays its daily benefit (CPI-indexed) up to the cost, per person in care; care ends at
+  death and the survivor's plan shows the effect. Care costs aren't deducted as medical expenses (the engine doesn't
+  model the 7.5%-of-AGI medical deduction; noted). `ScenarioResult.homeCare`: rate and source, the first year's cost,
+  total cost, policy paid, paid from the plan, home changes, care years and the years' worth the policy covered, the
+  policy's daily benefit, the worst year and its calendar year. Every what-if now also returns `medianEndWealth`
+  ([Total]) and `medianEndDelta`.
+- Apps: a collapsed "Disability" group (per person still working, `PersonInfo.working`: on / off, the onset age, the LTD
+  benefit) and a collapsed "Care at home" group (who, start age, years, hours a week, $/hour with the default from
+  `assumptions.homeCareHourly`, home changes) in each What-if section (kiosk `Controls/RetirementView.WhatIfLife.cs`, desk
+  `Pages/RetirementView.WhatIfLife.cs` with Num boxes that don't mark the profile unsaved, phone
+  `ui/RetirementWhatIfLife.kt`), each with Try it; the results show the figures above under the usual deltas.
+
 **Comparisons**: Social Security grid (62-70 × 62-70, ranked by after-tax legacy at the end of the plan; cumulative
 benefit curves at 62 / FRA / 70), Roth strategies, withdrawal orders, guardrails vs fixed, bucket with vs without.
 **Stress tests**: historical sequences from the retirement year (1929, 1966, 1973, 2000, 2008), a 35% crash in year
 one, 7% inflation for five years, healthcare 50% higher and +2 points/year, three years of Colorado nursing-home care
-at 85, both live to 100, each spouse dying at 75, returns 2 points lower.
+at 85, care at home (a 44 h/week aide for four years from 82 at the Colorado median, less any policy; `homecare`), both
+live to 100, each spouse dying at 75, returns 2 points lower.
 
 **Advisor analyses** (`Advisor`): cash bucket / CD ladder timeline, allocation and glide path (the profile's, else
 110 − age within 30-80%), asset location (bonds in pre-tax, growth in Roth, tax-efficient equity and international in
@@ -404,8 +444,11 @@ the outbox with an Idempotency-Key; what-ifs are live-only (never queued).
   `essential`, `discretionary`, `ssAge`, `spouseSsAge`, `returnAdjust` (fraction, or points if |x| ≥ 0.2),
   `inflation`, `convertThisYear`, `convertEachYear`, `conversionStrategy`, `conversionBracket`, `withdrawal`,
   `guardrails`, `bucketYears`, `oneTimeExpense`, `oneTimeYear`, `lifeExpectancy`, `stockPctAtRetirement`,
-  `extraSavings`, `partTimeIncome`, `partTimeYears`, `sellHomeYear`, `downsizePct`, `annuityAmount`) →
-  `ScenarioResult` (~1 s).
+  `extraSavings`, `partTimeIncome`, `partTimeYears`, `sellHomeYear`, `downsizePct`, `annuityAmount`, `disabledAge`,
+  `spouseDisabledAge`, `disabilityInsuranceMonthly`, `spouseDisabilityInsuranceMonthly`, `homeCare` {person, startAge,
+  years, hoursPerWeek, hourlyCost, homeMods, policyDaily}) → `ScenarioResult` (~1 s; `disability` / `homeCare` when
+  those are set, `medianEndWealth` [Total], `medianEndDelta`). One-off overrides now also reach the sustainable-spending
+  search.
 - `GET /api/retirement/report` → `{status: none|writing|ready|error, at, markdown, error}`; `POST /api/retirement/report`
   → `{ok}` writes a fresh one (background `ret-` turn).
 - `POST /api/retirement/recompute` → `{ok}`.
@@ -533,7 +576,9 @@ the name (`TaxTypes.Guess`: "Roth Contributory IRA" → roth) or taxable.
   when the numbers change materially (`OnTrack.Material`: success moved 5+ points, the target changed or the recommended
   plan differs) and at most once a week; the last one's numbers are in `retirement-cards.json`. Activity when Workstream
   is down.
-- Agent tools: `retirement_summary()`, `retirement_scenario(changes)`, `retirement_actions()`,
+- Agent tools: `retirement_summary()`, `retirement_scenario(changes)` (also the disability and home-care what-ifs: "what
+  if my spouse became disabled at 58" → `{spouseDisabledAge: 58}`, "home care at 82 for 5 years" → `{homeCare: {person:
+  0, startAge: 82, years: 5}}`; returns their figures, never wealth totals), `retirement_actions()`,
   `retirement_social_security(personAges?)` (the claiming comparison without wealth totals; "68" or "68/66" also runs
   that choice through the full plan on 1,000 paths, with deltas vs the planned ages), `retirement_get_on_track()`
   (target, diagnosis, the estimates to confirm, each lever with its what-if, the balanced plan; no wealth totals). The

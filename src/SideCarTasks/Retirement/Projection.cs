@@ -47,7 +47,11 @@ public sealed class YearRow
     public double Giving { get; set; }
     public double Healthcare { get; set; }
     public double Irmaa { get; set; }
+    /// <summary>Long-term care paid from the plan (cost less the policy).</summary>
     public double Ltc { get; set; }
+    /// <summary>Long-term care before the policy, and what the policy paid (nominal).</summary>
+    public double CareCost { get; set; }
+    public double CarePolicy { get; set; }
     public double Debt { get; set; }
     /// <summary>A property / business sale: the loan on it paid off from the proceeds (nominal; the rest goes to taxable).</summary>
     public double SaleLoanPayoff { get; set; }
@@ -170,7 +174,9 @@ public static class Projection
         for (var p = 0; p < 2; p++)
         {
             birthDec[p] = h.BirthYear[p] + (h.BirthMonth[p] - 1) / 12.0;
-            claimStart[p] = birthDec[p] + h.ClaimAge[p];
+            // SSDI: entitlement after the 5-full-month waiting period, at 100% of the PIA (no early reduction, no delayed
+            // credits; it becomes the same retirement benefit at full retirement age).
+            claimStart[p] = h.Disabled(p) ? birthDec[p] + h.DisabledAge[p] + Household.SsdiWaitMonths / 12.0 : birthDec[p] + h.ClaimAge[p];
         }
 
         for (var t = 0; t < h.Years; t++)
@@ -253,14 +259,15 @@ public static class Projection
                 var fraM = SocialSecurity.FraMonths(h.BirthYear[p]);
                 var fraDec = birthDec[p] + fraM / 12.0;
                 postFra[p] = Y >= (int)Math.Floor(fraDec) + 1;
-                var claimM = (int)Math.Round(h.ClaimAge[p] * 12);
+                var claimM = h.Disabled(p) ? fraM : (int)Math.Round(h.ClaimAge[p] * 12);
                 var effClaim = postFra[p] && claimM < fraM ? Math.Min(fraM, claimM + arf[p]) : claimM;
                 monthsOwn[p] = Math.Clamp((Y + 1 - claimStart[p]) * 12, 0, 12);
                 if (monthsOwn[p] > 0 && h.Pia[p] > 0) { claimed[p] = true; ownMo[p] = h.Pia[p] * SocialSecurity.OwnFactor(h.BirthYear[p], effClaim); }
                 // Spousal: from the later of your own filing and the worker's, reduced for your age then (no delayed credits).
                 if (h.Married && h.HasPerson[o] && !dead[o] && h.Pia[o] > 0)
                 {
-                    var spStart = Math.Max(claimStart[p], claimStart[o]);
+                    // Never before 62 (only reachable when the spouse is on SSDI younger; child-in-care benefits aren't modeled).
+                    var spStart = Math.Max(Math.Max(claimStart[p], claimStart[o]), birthDec[p] + 62);
                     monthsSp[p] = Math.Clamp((Y + 1 - spStart) * 12, 0, 12);
                     if (monthsSp[p] > 0)
                     {
@@ -277,7 +284,8 @@ public static class Projection
                 var net = (double[])gross.Clone();
                 for (var p = 0; p < 2; p++)
                 {
-                    if (!h.HasPerson[p] || dead[p] || gross[p] <= 0 || postFra[p]) continue;
+                    // SSDI has no retirement earnings test (the pay in the onset year came before entitlement).
+                    if (!h.HasPerson[p] || dead[p] || gross[p] <= 0 || postFra[p] || h.Disabled(p)) continue;
                     var earnings = wagesF[p] + Math.Max(0, bizF[p] * 0.9235);
                     if (earnings <= 0 || fed.EarningsTest.Length < 2) continue;
                     var fraDec = birthDec[p] + SocialSecurity.FraMonths(h.BirthYear[p]) / 12.0;
@@ -339,7 +347,7 @@ public static class Projection
             var pensions = pensionsF * fy;
 
             // ---- Healthcare (annual, then the plan year's share) ----
-            double health = 0, irmaa = 0, ltc = 0, hsaQual = 0;
+            double health = 0, irmaa = 0, ltc = 0, hsaQual = 0, careGross = 0, carePolicy = 0;
             var irmaaTierYear = 0;
             var premFed = Y <= latest ? fed : baseFed;
             // After the published years Part B grows with healthcare inflation from the latest table.
@@ -349,7 +357,8 @@ public static class Projection
                 if (!h.HasPerson[p] || dead[p]) continue;
                 var age = p == 0 ? a0 : a1;
                 var ageDec = Y - birthDec[p];
-                var before65 = Math.Clamp(65 - ageDec, 0, 1);
+                // Pre-Medicare coverage runs to 65, or to an earlier Medicare start (24 months after SSDI entitlement).
+                var before65 = Math.Clamp(Math.Min(65, h.MedicareStartAge[p]) - ageDec, 0, 1);
                 var onMedicare = 1 - Math.Clamp(h.MedicareStartAge[p] - ageDec, 0, 1);
                 var pre65Frac = Math.Max(0, before65 - Math.Min(wfA[p], before65));
                 if (pre65Frac > 0)
@@ -383,11 +392,18 @@ public static class Projection
                     // HSA: Part B/D and Advantage premiums and out-of-pocket care, not Medigap (IRC 213(d), 223(d)(2)(C)(iv)).
                     hsaQual += prem + extras * (1 - h.MedigapShare);
                 }
-                if (h.Ltc is { } l && l.Person == p && age >= l.Age && age < l.Age + l.Years)
-                    ltc += Math.Max(0, l.Annual * H - h.LtcPolicyAnnual * I);
+                // Long-term care (nursing home or at home): the cost grows with healthcare inflation; the policy pays its
+                // daily benefit (CPI-indexed) up to the cost, per person in care.
+                foreach (var l in h.Care)
+                {
+                    if (l.Person != p || age < l.Age || age >= l.Age + l.Years) continue;
+                    var gross = l.Annual * H;
+                    var paid = Math.Min(gross, h.LtcPolicyAnnual * I);
+                    careGross += gross; carePolicy += paid; ltc += gross - paid;
+                }
             }
             var healthAnnual = health;
-            health *= fy; irmaa *= fy; ltc *= fy; hsaQual *= fy;
+            health *= fy; irmaa *= fy; ltc *= fy; hsaQual *= fy; careGross *= fy; carePolicy *= fy;
 
             // ---- Spending ----
             var oneLeft = h.Married && !(alive0 && alive1);
@@ -717,7 +733,7 @@ public static class Projection
                     Rmd = rmd0 + rmd1, Qcd = qcd0 + qcd1, RmdFull = rmd0F + rmd1F, QcdFull = qcd0F + qcd1F,
                     WdTaxable = wTax, WdPretax = wPre0 + wPre1, WdRoth = wRoth0 + wRoth1, WdHsa = wHsa, WdCash = wCash, Conversion = conv, ConversionTax = convTax,
                     Contributions = employeeOut + match, Essential = essential, Discretionary = discretionary, Goals = goalsE + goalsD + homeOut, Giving = giving,
-                    Healthcare = health, Irmaa = irmaa, Ltc = ltc, Debt = debtPay, SaleLoanPayoff = salePayoff, SaleProceeds = saleProceeds, HomePurchase = homeBought, HomeLoan = homeLoan, HomeFromSavings = homeOut, FederalTax = fedCash, StateTax = coCash, PayrollTax = payroll + penalty,
+                    Healthcare = health, Irmaa = irmaa, Ltc = ltc, CareCost = careGross, CarePolicy = carePolicy, Debt = debtPay, SaleLoanPayoff = salePayoff, SaleProceeds = saleProceeds, HomePurchase = homeBought, HomeLoan = homeLoan, HomeFromSavings = homeOut, FederalTax = fedCash, StateTax = coCash, PayrollTax = payroll + penalty,
                     TotalTax = T, Agi = tr.Agi, Magi = tr.Magi, TaxableIncome = tr.TaxableIncome, QbiDeduction = tr.QbiDeduction,
                     Bracket = tr.TaxableIncome > 0 ? tr.MarginalRate : 0, IrmaaTier = irmaaTierYear, GainsRealized = gain + saleGain,
                     EndTaxable = taxable, EndBasis = basis, EndPretax = pre0 + pre1, EndRoth = roth0 + roth1, EndHsa = hsa, EndCash = cash,
@@ -756,8 +772,8 @@ public static class Projection
                         for (var i = 0; i < illV.Length; i++) illB[i] += 0.5 * Math.Max(0, illV[i] - illB[i]);
                     }
                     var oAge = o == 0 ? a0 : a1;
-                    var claimM = (int)Math.Round(h.ClaimAge[p] * 12);
                     var fraM = SocialSecurity.FraMonths(h.BirthYear[p]);
+                    var claimM = h.Disabled(p) ? fraM : (int)Math.Round(h.ClaimAge[p] * 12);
                     var effClaim = claimM < fraM ? Math.Min(fraM, claimM + arf[p]) : claimM;
                     survMonthly[o] = h.Pia[p] <= 0 ? 0 : SocialSecurity.Survivor(h.Pia[p], h.BirthYear[p], claimed[p], effClaim, age * 12,
                         h.BirthYear[o], Math.Max(oAge + 1, 60) * 12);

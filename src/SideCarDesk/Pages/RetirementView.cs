@@ -1311,11 +1311,13 @@ public sealed partial class RetirementView
         sliders.Children.Add(Actions(SSecondary("Reset", () =>
         {
             _wRetire = P0?.RetireAge ?? 65; _wSs = P0?.ClaimAge ?? 67; _wSpouseSs = P1?.ClaimAge ?? 67; _wSpend = 0; _wReturn = 0; _wConvert = 0;
+            ResetLifeWhatIfs();
             _wResult = null; _wError = null; _wSeq++;
             Draw();
             return Task.CompletedTask;
         }, "")));
         if (P1 is not null) sliders.Children.Add(Muted($"Moving the retirement age moves {P1.Name}'s by the same amount.", 12));
+        sliders.Children.Add(LifeWhatIfs());
 
         _wOut = new StackPanel { Spacing = 12 };
         DrawWhatIfResult();
@@ -1353,6 +1355,7 @@ public sealed partial class RetirementView
         if (P1 is not null && _wSpouseSs is { } ss && Math.Abs(ss - P1.ClaimAge) > 0.01) c["spouseSsAge"] = ss;
         if (_wReturn != 0) c["returnAdjust"] = _wReturn / 100; // a fraction (|x| < 0.2)
         if (_wConvert > 0) c["convertThisYear"] = _wConvert;
+        AddLifeChanges(c);
         return c;
     }
 
@@ -1406,7 +1409,9 @@ public sealed partial class RetirementView
             Kpi("Sustainable spending", K(w.SustainableSpending), $"{Arrow(w.SustainableDelta)}{Dm(w.SustainableDelta)} a year", null, null, 230),
             Kpi("Lifetime tax", K(w.LifetimeTax), $"{Arrow(w.LifetimeTaxDelta, false)}{Dm(w.LifetimeTaxDelta)}" + (Math.Abs(w.LifetimeIrmaaDelta) >= 1 ? $" · IRMAA {Dm(w.LifetimeIrmaaDelta)}" : ""), null, null, 230),
             Kpi("Legacy after tax", Dm(w.LegacyDelta), $"total {Tot(w.Legacy)}" + (w.RuinAge is { } ra ? $" · runs out at {ra} in the base case" : ""), null, null, 230),
+            w.MedianEndWealth != 0 || w.MedianEndDelta != 0 ? Kpi("Median left at the end", Dm(w.MedianEndDelta), $"total {Tot(w.MedianEndWealth)}", null, null, 230) : null,
             Math.Abs(w.ThisYearTaxDelta) >= 1 ? Kpi("Tax this year", Dm(w.ThisYearTaxDelta), "change in this year's tax bill", null, null, 230) : null));
+        DrawLifeResults(w);
         if (w.FanP50.Length > 1)
         {
             var f = _r.Fan;
@@ -1517,8 +1522,10 @@ public sealed partial class RetirementView
 
     private const double FieldWidth = 210;
 
-    private NumberBox Num(string header, double value, Action<double> set, double min = 0, double max = 10_000_000, double step = 1000, string? tip = null, int decimals = 0)
+    private NumberBox Num(string header, double value, Action<double> set, double min = 0, double max = 10_000_000, double step = 1000, string? tip = null, int decimals = 0, bool profile = true)
     {
+        // What-if boxes (profile: false) don't touch the profile, so they never mark it unsaved.
+        void MarkDirty() { if (profile) this.MarkDirty(); }
         var nb = new NumberBox
         {
             Header = header, Minimum = min, Maximum = max, Value = double.IsNaN(value) ? double.NaN : double.IsFinite(value) ? Math.Clamp(value, min, max) : min, SmallChange = step, LargeChange = step * 10, Width = FieldWidth,

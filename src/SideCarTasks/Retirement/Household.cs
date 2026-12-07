@@ -17,6 +17,14 @@ public sealed class Overrides
     public Dictionary<int, double> ConversionByYear { get; set; } = [];
     /// <summary>One-time expenses by calendar year (today's dollars).</summary>
     public Dictionary<int, double> ExtraExpense { get; set; } = [];
+    /// <summary>Disability what-if: the age (decimal) each person becomes disabled (null = not). See <see cref="ScenarioChanges.DisabledAge"/>.</summary>
+    public double?[] DisabledAge { get; set; } = [null, null];
+    /// <summary>More care episodes (home care what-if and stress), on top of <see cref="Ltc"/>.</summary>
+    public List<CareEpisode> Care { get; set; } = [];
+    /// <summary>Overrides the profile's long-term-care policy daily benefit.</summary>
+    public double? LtcPolicyDaily { get; set; }
+    /// <summary>Notes from applying a what-if (e.g. a disability after retirement changes nothing).</summary>
+    public List<string> Notes { get; set; } = [];
 }
 
 /// <summary>
@@ -69,8 +77,15 @@ public sealed class Household
     public double Pre65, MedExtras, HealthInfl, HealthFactor = 1;
     public double Pre65PremiumShare = 0.7, MedigapShare = 0.55;
     public int CobraMonths;
-    public (int Person, int Age, int Years, double Annual)? Ltc;
+    /// <summary>Long-term-care episodes (stress tests and the home-care what-if), each paid net of the policy.</summary>
+    public List<CareEpisode> Care = [];
     public double LtcPolicyAnnual;
+    /// <summary>Disability what-if: onset age (decimal) per person, NaN = not disabled. SSDI from 5 months after it at 100%
+    /// of the PIA (computed at onset), no earnings test, Medicare 24 months after entitlement.</summary>
+    public readonly double[] DisabledAge = [double.NaN, double.NaN];
+    public bool Disabled(int p) => !double.IsNaN(DisabledAge[p]);
+    /// <summary>Months from disability onset to SSDI entitlement (the 5-full-month waiting period) and to Medicare (24 more).</summary>
+    public const double SsdiWaitMonths = 5, MedicareWaitMonths = 24;
 
     public sealed record Stream(int Owner, double Annual, double StartAge, double EndAge, double Cola, double SurvivorPct, bool Taxable, bool Guaranteed);
     public List<Stream> Streams = [];
@@ -190,6 +205,16 @@ public sealed class Household
                 h.HsaStopAge[i] = Math.Max(65, partA - 0.5);
             }
             else { h.MedicareStartAge[i] = 65; h.HsaStopAge[i] = 65; }
+            // Disability what-if: work stops at onset (ScenarioChanges set the retirement age), SSDI is on a PIA computed at
+            // onset, and Medicare starts 24 months after SSDI entitlement (or at 65 / the usual start, if sooner).
+            if (ov.DisabledAge[i] is { } da)
+            {
+                h.DisabledAge[i] = da;
+                h.RetireAge[i] = Math.Min(h.RetireAge[i], da);
+                h.Pia[i] = SsInputs.DisabilityPia(x, today, da).Pia;
+                h.MedicareStartAge[i] = Math.Min(h.MedicareStartAge[i], da + (SsdiWaitMonths + MedicareWaitMonths) / 12.0);
+                h.HsaStopAge[i] = Math.Min(h.HsaStopAge[i], h.MedicareStartAge[i]);
+            }
         }
         var lastYear = Enumerable.Range(0, 2).Where(i => h.HasPerson[i]).Max(i => h.BirthYear[i] + h.DeathAge[i]);
         h.Years = Math.Clamp(lastYear - h.StartYear + 1, 1, 80);
@@ -216,8 +241,9 @@ public sealed class Household
         h.MedExtras = p.Healthcare.MedicareExtrasPerPerson;
         h.HealthInfl = (p.Healthcare.Inflation ?? mkt.HealthcareInflation) + ov.HealthcareInflationAdd;
         h.HealthFactor = ov.HealthcareFactor;
-        h.Ltc = ov.Ltc;
-        h.LtcPolicyAnnual = p.Healthcare.LtcPolicyDaily * 365;
+        if (ov.Ltc is { } ltc) h.Care.Add(new CareEpisode(ltc.Person, ltc.Age, ltc.Years, ltc.Annual));
+        foreach (var c in ov.Care) if (h.HasPerson[c.Person]) h.Care.Add(c);
+        h.LtcPolicyAnnual = (ov.LtcPolicyDaily ?? p.Healthcare.LtcPolicyDaily) * 365;
         h.Pre65PremiumShare = p.Healthcare.Pre65PremiumShare;
         h.MedigapShare = p.Healthcare.MedigapShare;
         h.CobraMonths = p.Healthcare.CobraMonths;

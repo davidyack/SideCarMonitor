@@ -130,6 +130,8 @@ public sealed class PersonInfo
     public double FraAge { get; set; }
     public double Pia { get; set; }
     public bool PiaEstimated { get; set; }
+    /// <summary>Still working with pay (before the retirement age): the disability what-if applies.</summary>
+    public bool Working { get; set; }
 }
 
 public sealed class Headline
@@ -487,6 +489,8 @@ public sealed class AssumptionsOut
     public double ReturnAdjust { get; set; }
     public double HeirsTaxRate { get; set; }
     public int TablesYear { get; set; }
+    /// <summary>The home-care what-if's default rate an hour (CareScout Colorado home health aide, today's dollars).</summary>
+    public double HomeCareHourly { get; set; }
     public List<SourceOut> Sources { get; set; } = [];
     public List<string> Notes { get; set; } = [];
 }
@@ -513,5 +517,69 @@ public sealed class ScenarioResult
     [Total] public double[] FanP50 { get; set; } = [];
     [Total] public double[] FanP10 { get; set; } = [];
     [Total] public double[] FanP90 { get; set; } = [];
+    /// <summary>Median liquid wealth at the end of the plan (changed plan) and its change.</summary>
+    [Total] public double MedianEndWealth { get; set; }
+    public double MedianEndDelta { get; set; }
+    /// <summary>Set when the what-if has a disability (SSDI) for someone still working.</summary>
+    public DisabilityOut? Disability { get; set; }
+    /// <summary>Set when the what-if has home care.</summary>
+    public HomeCareOut? HomeCare { get; set; }
     public List<string> Notes { get; set; } = [];
+}
+
+/// <summary>The disability what-if's figures (today's dollars, from the expected path).</summary>
+public sealed class DisabilityOut
+{
+    public List<DisabledPersonOut> People { get; set; } = [];
+    /// <summary>Household income (pay, Social Security, pensions / disability insurance) lost from the first onset to the
+    /// last planned retirement year, net of SSDI and any disability insurance.</summary>
+    public double IncomeGap { get; set; }
+    /// <summary>Pay (wages + business) that stops, and the savings (401(k), IRA, HSA, match) that stop with it.</summary>
+    public double PayLost { get; set; }
+    public double ContributionsLost { get; set; }
+    /// <summary>Lifetime Social Security change (SSDI early, but no delayed credits and fewer earning years).</summary>
+    public double LifetimeSsDelta { get; set; }
+    /// <summary>Lifetime healthcare change (pre-Medicare cover from onset, then Medicare and IRMAA early).</summary>
+    public double HealthcareDelta { get; set; }
+}
+
+public sealed class DisabledPersonOut
+{
+    public string Name { get; set; } = "";
+    public double OnsetAge { get; set; }
+    public int OnsetYear { get; set; }
+    public double SsdiStartAge { get; set; }
+    public int SsdiStartYear { get; set; }
+    /// <summary>SSDI a month in today's dollars (100% of the PIA at onset); the same amount continues as retirement at FRA.</summary>
+    public double SsdiMonthly { get; set; }
+    public double PlannedMonthly { get; set; }
+    public double PlannedClaimAge { get; set; }
+    public double FraAge { get; set; }
+    public double MedicareStartAge { get; set; }
+    public int MedicareStartYear { get; set; }
+    public double PlannedRetireAge { get; set; }
+    public string PiaNote { get; set; } = "";
+}
+
+/// <summary>The home-care what-if's figures (today's dollars, from the expected path).</summary>
+public sealed class HomeCareOut
+{
+    public double HourlyRate { get; set; }
+    public bool DefaultRate { get; set; }
+    public string RateSource { get; set; } = "";
+    public double HoursPerWeek { get; set; }
+    /// <summary>The first year's cost (hours × 52 × rate), today's dollars.</summary>
+    public double AnnualCost { get; set; }
+    /// <summary>Care cost over the episode(s) before the policy, what the policy paid and what the plan paid.</summary>
+    public double TotalCost { get; set; }
+    public double PolicyPaid { get; set; }
+    public double OutOfPocket { get; set; }
+    public double HomeMods { get; set; }
+    /// <summary>Years of care actually received (deaths can cut it short) and the share of them the policy covered, in years.</summary>
+    public double CareYears { get; set; }
+    public double YearsCoveredByPolicy { get; set; }
+    public double PolicyDaily { get; set; }
+    /// <summary>The costliest year for the plan (care after the policy), today's dollars, and its calendar year.</summary>
+    public double WorstYear { get; set; }
+    public int WorstYearYear { get; set; }
 }
