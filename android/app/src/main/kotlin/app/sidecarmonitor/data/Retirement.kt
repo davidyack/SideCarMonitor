@@ -70,7 +70,29 @@ data class RetPlan(
     val rolling: RetRolling = RetRolling(),
     val accuracy: RetAccuracy = RetAccuracy(),
     val onTrack: RetOnTrack = RetOnTrack(),
+    val budget: RetBudget? = null,
 )
+
+/**
+ * The year-by-year budget expanded on the kiosk (Budget.cs → PlanResult.budget; null in simple mode): each item's amount by
+ * year (today's dollars), its timeline, and the required / discretionary / total rows. Spending, never masked.
+ */
+@Serializable
+data class RetBudget(
+    val years: List<Int> = emptyList(), val ages: List<Int> = emptyList(), val items: List<RetBudgetRow> = emptyList(),
+    val essential: List<Double> = emptyList(), val discretionary: List<Double> = emptyList(), val total: List<Double> = emptyList(),
+    val seeded: Boolean = false, val edited: Boolean = false, val note: String = "", val source: String = "",
+)
+
+@Serializable
+data class RetBudgetRow(
+    val id: String = "", val name: String = "", val category: String = "", val essential: Boolean = false, val inflation: String = "",
+    val survivorShare: Double = 0.0, val amounts: List<Double> = emptyList(), val overrideYears: List<Int> = emptyList(),
+    val timeline: List<RetBudgetSeg> = emptyList(), val summary: String = "",
+)
+
+@Serializable
+data class RetBudgetSeg(val fromYear: Int = 0, val toYear: Int = 0, val fromAge: Int = 0, val toAge: Int = 0, val amount: Double = 0.0)
 
 /**
  * "Get on track" (OnTrack.cs): the target success rate, what drives the gap, the estimates to confirm first, each lever

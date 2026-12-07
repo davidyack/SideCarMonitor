@@ -181,7 +181,8 @@ internal fun markConfirmed(doc: ProfileDoc, ids: Collection<String>) {
 internal fun RetirementEditor(
     info: RetProfileInfo, busy: Boolean, message: String?, onBack: () -> Unit,
     kiosk: app.sidecarmonitor.data.SideCarClient? = null, initialSection: String = "household",
-    focusTitle: String? = null, focusItem: String? = null, onSave: (JsonObject) -> Unit,
+    focusTitle: String? = null, focusItem: String? = null, budget: app.sidecarmonitor.data.RetBudget? = null,
+    onBudgetSeed: (() -> Unit)? = null, onSave: (JsonObject) -> Unit,
 ) {
     val doc = remember(info) { ProfileDoc(info.profile).apply { ensureSpouse(); ensurePriorMagi() } }
     var section by rememberSaveable { mutableStateOf(initialSection) }
@@ -221,7 +222,7 @@ internal fun RetirementEditor(
                 "household" -> HouseholdSection(doc, showErrors = birthTried)
                 "work" -> WorkSection(doc)
                 "ss" -> SsSection(doc, kiosk)
-                "spending" -> SpendingSection(doc)
+                "spending" -> SpendingSection(doc, budget, onBudgetSeed)
                 "goals" -> GoalsSection(doc)
                 "income" -> IncomeSection(doc)
                 "accounts" -> AccountsSection(doc, info.portfolios)
@@ -470,13 +471,22 @@ private suspend fun statementPages(context: android.content.Context, uris: List<
 }
 
 @Composable
-private fun SpendingSection(doc: ProfileDoc) {
+private fun SpendingSection(doc: ProfileDoc, budget: app.sidecarmonitor.data.RetBudget?, onBudgetSeed: (() -> Unit)?) {
+    val hasBudget = doc.get("budget") is JsonObject
     RetGroup("Spending (today's dollars a year)") {
-        MoneyField("Essential: housing, food, utilities, insurance, taxes on property", doc, "essentialSpending", def = 60000.0)
-        MoneyField("Discretionary: travel, hobbies, dining, gifts", doc, "discretionarySpending", def = 30000.0)
-        PctField("Survivor spends this share of the couple's", doc, "survivorSpendingPct", def = 0.8)
-        PctField("Discretionary falls this much a year from 75", doc, "discretionaryDeclineAfter75", def = 0.01, digits = 1)
+        Choice("Plan spending as", listOf("simple" to "Simple: two numbers", "budget" to "Budget: item by item"), if (hasBudget) "budget" else "simple") {
+            if (it == "budget" && !hasBudget) onBudgetSeed?.invoke()
+            else if (it == "simple" && hasBudget) doc.set("budget", JsonNull) // the numbers already hold the budget's first year
+        }
+        if (!hasBudget) {
+            MoneyField("Essential: housing, food, utilities, insurance, taxes on property", doc, "essentialSpending", def = 60000.0)
+            MoneyField("Discretionary: travel, hobbies, dining, gifts", doc, "discretionarySpending", def = 30000.0)
+            PctField("Discretionary falls this much a year from 75", doc, "discretionaryDeclineAfter75", def = 0.01, digits = 1)
+            Hint("Budget starts on the kiosk from a typical retiree budget scaled to these numbers, with life stages (travel slowing, two cars to one to none, health costs rising). Save other changes first.")
+        }
+        PctField("Survivor spends this share of the couple's" + if (hasBudget) " (lines without their own share)" else "", doc, "survivorSpendingPct", def = 0.8)
     }
+    if (hasBudget) BudgetSection(doc, budget)
     RetGroup("Healthcare") {
         MoneyField("Before 65, after leaving work: premium + out-of-pocket per person", doc, "healthcare.pre65PerPerson", def = 12000.0)
         MoneyField("From 65: Medigap / Advantage + Part D + out-of-pocket per person (Part B and IRMAA are added)", doc, "healthcare.medicareExtrasPerPerson", def = 4500.0)
@@ -987,3 +997,171 @@ internal fun RetButton(label: String, color: Color, enabled: Boolean = true, onC
 private fun itemKey(item: JsonObject, index: Int): String = (item["id"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } ?: "idx$index"
 
 private fun newId(prefix: String) = prefix + java.util.UUID.randomUUID().toString().replace("-", "").take(10)
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// The year-by-year budget (profile.budget; Budget.cs on the kiosk). Items list with an editor sheet, each item's
+// timeline as a bar, and the yearly totals. The kiosk expands it (PlanResult.budget), so timelines and totals show the
+// last saved budget; edits show after Save.
+
+private val budgetCategories = listOf(
+    "housing" to "Housing", "utilities" to "Utilities", "food" to "Food", "transport" to "Transport / cars", "travel" to "Travel",
+    "health" to "Health (out-of-pocket)", "insurance" to "Insurance", "gifts" to "Gifts", "personal" to "Personal",
+    "entertainment" to "Entertainment", "upkeep" to "Home upkeep", "other" to "Other",
+)
+
+@Composable
+private fun BudgetSection(doc: ProfileDoc, budget: app.sidecarmonitor.data.RetBudget?) {
+    var open by remember { mutableStateOf<String?>(null) }
+    val items = doc.list("budget.items")
+    RetGroup("Budget") {
+        Hint("Today's dollars a year. Leave out income taxes, health insurance and Medicare (Healthcare adds them) and mortgage payments (Debts). Life-stage ages are " + (if (doc.married) "the older of you." else "yours."))
+        if (doc.bool("budget.seeded") && !doc.bool("budget.edited"))
+            Text("Started from a typical retiree budget (BLS Consumer Expenditure Survey, households 65+) scaled to your numbers. Change any line to make it yours.", fontSize = 14.sp, color = SideCarColors.Amber)
+        if (budget != null && budget.total.isNotEmpty()) {
+            val n = budget.total.size
+            fun at(i: Int) = if (i < n) " · at ${budget.ages[i]}: ${RetFormat.money(budget.total[i])}" else ""
+            Text("${budget.years.first()}: ${RetFormat.money(budget.essential.first())} required + ${RetFormat.money(budget.discretionary.first())} discretionary${at(10)}${at(20)}",
+                fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        }
+        val maxAmt = budget?.items?.flatMap { it.amounts }?.maxOrNull()?.takeIf { it > 0 } ?: 1.0
+        items.forEachIndexed { i, item -> androidx.compose.runtime.key(itemKey(item, i)) {
+            val id = (item["id"] as? JsonPrimitive)?.content ?: ""
+            val row = budget?.items?.firstOrNull { it.id == id }
+            val name = doc.str("budget.items.$i.name").ifBlank { "Item ${i + 1}" }
+            val essential = doc.bool("budget.items.$i.essential", true)
+            Column(Modifier.fillMaxWidth().heightIn(min = 56.dp).background(SideCarColors.Background).clickable { open = id }.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (essential) "Required" else "Discretionary", fontSize = 13.sp, color = if (essential) SideCarColors.Cobalt else SideCarColors.Teal)
+                }
+                Text(row?.summary?.ifBlank { null } ?: RetFormat.money(doc.num("budget.items.$i.amount")) + " a year", fontSize = 13.sp, color = SideCarColors.Muted)
+                if (row != null && row.amounts.isNotEmpty()) BudgetBar(row.amounts, maxAmt, if (essential) SideCarColors.Cobalt else SideCarColors.Teal)
+            }
+        } }
+        RetButton("+ Add an item", SideCarColors.Panel) {
+            val nid = newId("bi_")
+            doc.add("budget.items", buildJsonObject { put("id", nid); put("name", "New item"); put("category", "other"); put("amount", 0); put("essential", false); put("inflation", "cpi") })
+            doc.set("budget.edited", true)
+            open = nid
+        }
+    }
+    if (budget != null && budget.years.isNotEmpty()) BudgetTotals(budget)
+    val idx = items.indexOfFirst { (it["id"] as? JsonPrimitive)?.content == open }
+    if (open != null && idx >= 0) BudgetItemSheet(doc, idx) { open = null }
+}
+
+/** One item's amounts across the plan years as thin bars (height = amount). */
+@Composable
+private fun BudgetBar(amounts: List<Double>, max: Double, color: Color) {
+    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().heightIn(min = 22.dp, max = 22.dp)) {
+        val n = amounts.size
+        if (n == 0) return@Canvas
+        val w = size.width / n
+        amounts.forEachIndexed { t, v ->
+            val h = (v / max).coerceIn(0.0, 1.0).toFloat() * size.height
+            if (h > 0f) drawRect(color, topLeft = androidx.compose.ui.geometry.Offset(t * w, size.height - h), size = androidx.compose.ui.geometry.Size((w - 1f).coerceAtLeast(1f), h))
+        }
+    }
+}
+
+/** Required / discretionary / total by year (a vertical list: no sideways grid on the phone). */
+@Composable
+private fun BudgetTotals(b: app.sidecarmonitor.data.RetBudget) {
+    var all by remember { mutableStateOf(false) }
+    RetGroup("Year by year") {
+        Row { listOf("Year · age" to 0.34f, "Required" to 0.22f, "Discr." to 0.22f, "Total" to 0.22f).forEach { (t, w) -> Text(t, Modifier.weight(w), fontSize = 13.sp, color = SideCarColors.Muted) } }
+        val n = b.years.size
+        val shown = if (all) (0 until n).toList() else (0 until n).filter { it < 5 || it % 5 == 0 || it == n - 1 }
+        for (t in shown) Row {
+            Text("${b.years[t]} · ${b.ages.getOrNull(t) ?: ""}", Modifier.weight(0.34f), fontSize = 14.sp)
+            Text(RetFormat.short(b.essential.getOrElse(t) { 0.0 }), Modifier.weight(0.22f), fontSize = 14.sp, color = SideCarColors.Cobalt)
+            Text(RetFormat.short(b.discretionary.getOrElse(t) { 0.0 }), Modifier.weight(0.22f), fontSize = 14.sp, color = SideCarColors.Teal)
+            Text(RetFormat.short(b.total.getOrElse(t) { 0.0 }), Modifier.weight(0.22f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        }
+        RetButton(if (all) "Show every 5 years" else "Show every year", SideCarColors.Panel) { all = !all }
+        Hint("Health items grow with healthcare inflation in the plan; amounts here are at today's prices. Saved budget: edits show here after Save.")
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BudgetItemSheet(doc: ProfileDoc, i: Int, onClose: () -> Unit) {
+    val b = "budget.items.$i"
+    val before = remember(i) { doc.get(b) }
+    fun close() { if (doc.get(b) != before) doc.set("budget.edited", true); onClose() }
+    val thisYear = java.time.LocalDate.now().year
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = { close() },
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = SideCarColors.Panel) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(doc.str("$b.name").ifBlank { "Item" }, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            TextField("Name", doc.str("$b.name")) { doc.set("$b.name", it) }
+            MoneyField("Amount a year (today's dollars)", doc, "$b.amount")
+            Toggle("Required (off = discretionary: cut first in bad years)", doc, "$b.essential", def = true)
+            Choice("Category", budgetCategories, doc.str("$b.category", "other")) { doc.set("$b.category", it) }
+            if (doc.str("$b.category") == "health") Hint("Out-of-pocket only: health insurance and Medicare are already in the plan.")
+            Choice("Grows with", listOf("cpi" to "Inflation", "healthcare" to "Healthcare inflation", "real" to "Inflation + a fixed %"), doc.str("$b.inflation", "cpi")) { doc.set("$b.inflation", it) }
+            if (doc.str("$b.inflation") == "real") PctField("Above inflation, a year", doc, "$b.realGrowth", digits = 1)
+            if (doc.married) PctField("Continues after the first death (blank = the survivor share above)", doc, "$b.survivorShare", nullable = true)
+            for ((key, label) in listOf("start" to "From", "end" to "Until")) {
+                if (doc.married) Choice("$label: whose age", listOf("0" to doc.personName(0), "1" to doc.personName(1)), doc.num("$b.$key.person").toInt().toString()) { doc.set("$b.$key.person", it.toInt()) }
+                NumField("$label age (blank = ${if (key == "start") "from now" else "to the end"})", doc, "$b.$key.age", integer = true, nullable = true)
+                NumField("…or $label year", doc, "$b.$key.year", integer = true, nullable = true)
+            }
+            Hint("\"Until 87\" stops at 87.")
+
+            Text("Life stages: from an age or year on, the amount changes", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            doc.list("$b.steps").forEachIndexed { j, st -> androidx.compose.runtime.key("step$j${st.hashCode()}") {
+                val s = "$b.steps.$j"
+                RetGroup((doc.str("$s.label").ifBlank { "Stage ${j + 1}" }), onRemove = { doc.removeAt("$b.steps", j) }) {
+                    if (doc.married) Choice("Whose age", listOf("0" to doc.personName(0), "1" to doc.personName(1)), doc.num("$s.person").toInt().toString()) { doc.set("$s.person", it.toInt()) }
+                    NumField("From age", doc, "$s.fromAge", integer = true, nullable = true)
+                    NumField("…or from year", doc, "$s.fromYear", integer = true, nullable = true)
+                    MoneyField("Amount a year from then", doc, "$s.amount")
+                    TextField("Label", doc.str("$s.label")) { doc.set("$s.label", it) }
+                }
+            } }
+            RetButton("+ Add a life stage", SideCarColors.Panel) {
+                doc.add("$b.steps", buildJsonObject { put("person", 0); put("fromAge", 80); put("amount", kotlin.math.round(doc.num("$b.amount") / 2)); put("label", "") })
+            }
+
+            Text("Comes back every few years", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            if (doc.get("$b.repeat") is JsonObject) {
+                RetGroup("Repeat", onRemove = { doc.set("$b.repeat", JsonNull) }) {
+                    MoneyField("Amount each time", doc, "$b.repeat.amount")
+                    NumField("Every N years", doc, "$b.repeat.everyYears", def = 8.0, integer = true)
+                    NumField("First in year (blank = when the item starts)", doc, "$b.repeat.firstYear", integer = true, nullable = true)
+                }
+            } else RetButton("+ Add a repeat (e.g. a car every 8 years)", SideCarColors.Panel) {
+                doc.set("$b.repeat", buildJsonObject { put("everyYears", 8); put("amount", 30000); put("firstYear", thisYear + 2) })
+            }
+
+            Text("One-year amounts (replace that year)", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            val ov = (doc.get("$b.overrides") as? JsonObject).orEmpty()
+            ov.entries.sortedBy { it.key }.forEach { (year, v) ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("$year: ${RetFormat.money((v as? JsonPrimitive)?.doubleOrNull ?: 0.0)}", Modifier.weight(1f), fontSize = 15.sp)
+                    IconButton(onClick = { doc.set("$b.overrides", JsonObject(ov - year)) }, modifier = Modifier.size(48.dp)) { Icon(Icons.Filled.Delete, "Remove", tint = SideCarColors.Muted) }
+                }
+            }
+            var ovYear by remember(i) { mutableStateOf("") }
+            var ovAmt by remember(i) { mutableStateOf("") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(ovYear, { ovYear = it }, Modifier.weight(1f), label = { Text("Year") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                OutlinedTextField(ovAmt, { ovAmt = it }, Modifier.weight(1f), label = { Text("Amount") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+            }
+            RetButton("Set that year", SideCarColors.Panel) {
+                val y = ovYear.trim().toIntOrNull(); val a = ovAmt.replace(",", "").replace("$", "").trim().toDoubleOrNull()
+                if (y != null && y in 1950..2200 && a != null && a >= 0) { doc.set("$b.overrides", JsonObject(ov + (y.toString() to JsonPrimitive(a)))); ovYear = ""; ovAmt = "" }
+            }
+            val note = doc.str("$b.note")
+            if (note.isNotBlank()) Hint(note)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RetButton("Done", SideCarColors.Emerald) { close() }
+                RetButton("Delete item", SideCarColors.Crimson) { doc.removeAt("budget.items", i); doc.set("budget.edited", true); onClose() }
+            }
+            Spacer(Modifier.heightIn(min = 48.dp))
+        }
+    }
+}

@@ -941,6 +941,10 @@ class SideCarClient(private val pairing: Pairing) {
     suspend fun retirementImprove(item: String, action: String): Outbox.Result =
         Outbox.send(this, "/api/retirement/improve", buildJsonObject { put("item", item); put("action", action); put("device", "phone") }.toString(), "Retirement checklist")
 
+    /** The year-by-year budget: "seed" starts one from the kiosk's typical template, "simple" goes back to two numbers. Through the outbox. */
+    suspend fun retirementBudget(action: String): Outbox.Result =
+        Outbox.send(this, "/api/retirement/budget", buildJsonObject { put("action", action); put("device", "phone") }.toString(), "Retirement budget")
+
     /** "Get on track" → Make it my plan: a lever's changes and / or the target success rate, through the outbox. */
     suspend fun retirementAdopt(changes: JsonObject?, targetSuccess: Double?): Outbox.Result =
         Outbox.send(this, "/api/retirement/adopt", buildJsonObject {

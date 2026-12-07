@@ -250,7 +250,20 @@ fun RetirementPanel(vm: AppViewModel, revealed: Boolean, onInteract: () -> Unit,
                 }
                 screen.isNotEmpty() && pi != null -> Readable(900.dp) {
                     RetirementEditor(pi, busy = busy, message = message, onBack = { screen = "" }, kiosk = vm.kiosk, initialSection = editorSection,
-                        focusTitle = focusTitle, focusItem = focusItem) { p ->
+                        focusTitle = focusTitle, focusItem = focusItem, budget = info?.results?.budget, onBudgetSeed = {
+                            vm.kiosk?.let { k ->
+                                scope.launch {
+                                    busy = true
+                                    val r = k.retirementBudget("seed")
+                                    busy = false
+                                    when (r) {
+                                        is Outbox.Result.Sent -> { reload++; openEditor("spending"); message = "Budget started from a typical retiree budget at your current spending. Recomputing…" }
+                                        is Outbox.Result.Offline -> message = "Saved on the phone: the budget starts when the kiosk is back in reach"
+                                        is Outbox.Result.Refused -> message = "Couldn't start the budget: ${r.reason}"
+                                    }
+                                }
+                            }
+                        }) { p ->
                         save(p, "Saved. Recomputing…")
                     }
                 }
