@@ -6,6 +6,20 @@ using SideCarDesk.Services;
 
 namespace SideCarDesk.Pages;
 
+/// <summary>WinUI allows only one open ContentDialog per window; a second ShowAsync throws (and can end the app).
+/// Every desk dialog goes through <see cref="ShowOneAsync"/>, which waits for the open one to close first.</summary>
+public static class Dialogs
+{
+    private static readonly SemaphoreSlim Gate = new(1, 1);
+
+    public static async Task<ContentDialogResult> ShowOneAsync(this ContentDialog dialog)
+    {
+        await Gate.WaitAsync();
+        try { return await dialog.ShowAsync(); }
+        finally { Gate.Release(); }
+    }
+}
+
 /// <summary>What pages get from the window: the kiosk client, the audio player, messages, dialogs, navigation.</summary>
 public sealed class Desk(KioskClient client, AudioPlayer player, DispatcherQueue ui, Func<XamlRoot> root,
     Action<string, bool> say, Action<string> open)
@@ -48,7 +62,7 @@ public sealed class Desk(KioskClient client, AudioPlayer player, DispatcherQueue
             Title = title, Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap },
             PrimaryButtonText = yes, CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary, XamlRoot = root(),
         };
-        return await d.ShowAsync() == ContentDialogResult.Primary;
+        return await d.ShowOneAsync() == ContentDialogResult.Primary;
     }
 
     /// <summary>A large dialog with any content, a main button (true when it's pressed) and Close.</summary>
@@ -61,7 +75,7 @@ public sealed class Desk(KioskClient client, AudioPlayer player, DispatcherQueue
         };
         d.Resources["ContentDialogMaxWidth"] = width;
         d.Resources["ContentDialogMaxHeight"] = 1400.0;
-        return await d.ShowAsync() == ContentDialogResult.Primary;
+        return await d.ShowOneAsync() == ContentDialogResult.Primary;
     }
 
     /// <summary>Like <see cref="DialogAsync"/> with an optional second button (null = none): Primary, Secondary or None (closed).</summary>
@@ -75,7 +89,7 @@ public sealed class Desk(KioskClient client, AudioPlayer player, DispatcherQueue
         if (secondary is not null) d.SecondaryButtonText = secondary;
         d.Resources["ContentDialogMaxWidth"] = width;
         d.Resources["ContentDialogMaxHeight"] = 1400.0;
-        return await d.ShowAsync();
+        return await d.ShowOneAsync();
     }
 
     /// <summary>Asks for a line (or several) of text. Null when cancelled.</summary>
@@ -91,7 +105,7 @@ public sealed class Desk(KioskClient client, AudioPlayer player, DispatcherQueue
             Title = title, Content = box, PrimaryButtonText = ok, CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary, XamlRoot = root(),
         };
-        return await d.ShowAsync() == ContentDialogResult.Primary ? box.Text.Trim() : null;
+        return await d.ShowOneAsync() == ContentDialogResult.Primary ? box.Text.Trim() : null;
     }
 
     /// <summary>Shows any content in a dialog with a Close button (details, long text).</summary>
@@ -103,7 +117,7 @@ public sealed class Desk(KioskClient client, AudioPlayer player, DispatcherQueue
             Content = new ScrollViewer { Content = content, MaxHeight = 640 },
         };
         d.Resources["ContentDialogMaxWidth"] = 900.0;
-        await d.ShowAsync();
+        await d.ShowOneAsync();
     }
 
     public static void OpenUrl(string? url)

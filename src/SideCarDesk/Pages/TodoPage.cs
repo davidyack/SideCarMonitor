@@ -788,7 +788,7 @@ public sealed class TodoPage(Desk desk) : DeskPage(desk)
             XamlRoot = View.XamlRoot,
             Content = new ScrollViewer { Content = Stack(12, title, details, Row(priority, date), clear, hard), MaxHeight = 560 },
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await dialog.ShowOneAsync() != ContentDialogResult.Primary) return;
 
         var body = new JsonObject
         {

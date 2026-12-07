@@ -131,7 +131,7 @@ public sealed class CalendarPage(Desk desk) : DeskPage(desk)
             Title = block ? "Block time" : "Add appointment", Content = form, PrimaryButtonText = "Add", CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary, XamlRoot = View.XamlRoot,
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await dialog.ShowOneAsync() != ContentDialogResult.Primary) return;
         var day = (date.Date ?? new DateTimeOffset(_date)).Date;
         var start = day + time.Time;
         var body = new JsonObject
