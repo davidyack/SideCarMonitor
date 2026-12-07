@@ -177,10 +177,28 @@ public sealed class Tradier
 
     // ---- For the position monitor (market data only: calendar, options chains, fundamentals) ----
 
+    /// <summary>Years Tradier hasn't published a calendar for yet (it answers 400 "Invalid Parameter: year" for next year
+    /// until then), with when that was learned; re-asked after 12 hours.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, DateTime> _calendarUnpublished = new();
+
+    /// <summary>A month of the market calendar, or null when it's a future year Tradier hasn't published yet (no System
+    /// event for that: it's expected every December).</summary>
+    private async Task<JsonNode?> CalendarJsonAsync(int year, int month, CancellationToken ct)
+    {
+        var future = year > DateTime.Today.Year;
+        if (future && _calendarUnpublished.TryGetValue(year, out var at) && DateTime.UtcNow - at < TimeSpan.FromHours(12)) return null;
+        try { return await GetAsync("markets/calendar", $"month={month:00}&year={year}", ct, quietBadRequest: future); }
+        catch (TradierException ex) when (future && ex.Status == HttpStatusCode.BadRequest)
+        {
+            _calendarUnpublished[year] = DateTime.UtcNow;
+            return null;
+        }
+    }
+
     /// <summary>Market days of one month: date → "open" / "closed" (holidays and weekends closed).</summary>
     public async Task<IReadOnlyDictionary<DateOnly, string>> CalendarAsync(int year, int month, CancellationToken ct = default)
     {
-        var json = await GetAsync("markets/calendar", $"month={month:00}&year={year}", ct);
+        var json = await CalendarJsonAsync(year, month, ct);
         var days = new Dictionary<DateOnly, string>();
         foreach (var d in Items(json?["calendar"]?["days"]?["day"]))
             if (DateOnly.TryParseExact(Str(d?["date"]), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
@@ -195,7 +213,7 @@ public sealed class Tradier
     /// <summary>The month's market days with descriptions and session close times (same read-only call as <see cref="CalendarAsync"/>).</summary>
     public async Task<IReadOnlyList<MarketDay>> CalendarDaysAsync(int year, int month, CancellationToken ct = default)
     {
-        var json = await GetAsync("markets/calendar", $"month={month:00}&year={year}", ct);
+        var json = await CalendarJsonAsync(year, month, ct);
         var days = new List<MarketDay>();
         foreach (var d in Items(json?["calendar"]?["days"]?["day"]))
             if (DateOnly.TryParseExact(Str(d?["date"]), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
@@ -271,20 +289,20 @@ public sealed class Tradier
 
     // ---- Transport --------------------------------------------------------------------------
 
-    private async Task<JsonNode?> GetAsync(string path, string query, CancellationToken ct)
+    private async Task<JsonNode?> GetAsync(string path, string query, CancellationToken ct, bool quietBadRequest = false)
     {
-        try { return await SendOnceAsync(path, query, ct); }
+        try { return await SendOnceAsync(path, query, ct, quietBadRequest); }
         catch (TradierException ex) when (ex.Status == HttpStatusCode.Unauthorized && _session is { } used)
         {
             // The token may have been replaced in the file since it was read: read it again and, when it changed, try
             // once more with the new one (the allowlist check runs again inside).
             Reload();
             if (_session is not { } fresh || fresh.Token == used.Token) throw;
-            return await SendOnceAsync(path, query, ct);
+            return await SendOnceAsync(path, query, ct, quietBadRequest);
         }
     }
 
-    private async Task<JsonNode?> SendOnceAsync(string path, string query, CancellationToken ct)
+    private async Task<JsonNode?> SendOnceAsync(string path, string query, CancellationToken ct, bool quietBadRequest = false)
     {
         // The allowlist is checked first, every time, before anything is sent.
         if (!TradierPolicy.IsAllowed(HttpMethod.Get.Method, path))
@@ -318,7 +336,7 @@ public sealed class Tradier
                     HttpStatusCode.TooManyRequests => "Tradier rate limit (429)",
                     _ => $"Tradier error ({(int)res.StatusCode})",
                 };
-                Fail(path, why);
+                if (!(quietBadRequest && res.StatusCode == HttpStatusCode.BadRequest)) Fail(path, why);
                 throw new TradierException(why, res.StatusCode);
             }
             try { return JsonNode.Parse(text); }
