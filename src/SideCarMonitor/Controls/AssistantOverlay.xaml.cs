@@ -508,6 +508,12 @@ public sealed partial class AssistantOverlay : UserControl
             meta.Children.Add(new TextBlock { Text = Relative(c.Updated), FontSize = caption, Foreground = (Brush)res["MutedText"], VerticalAlignment = VerticalAlignment.Center });
             if (c.Id == _conversation)
                 meta.Children.Add(new TextBlock { Text = "· open now", FontSize = caption, Foreground = (Brush)res["AccentText"], VerticalAlignment = VerticalAlignment.Center });
+            if (ChatStore.SourceLabel(c.Source) is { } from)
+                meta.Children.Add(new Border
+                {
+                    Background = (Brush)res["TileInk"], CornerRadius = (CornerRadius)res["SmallCorner"], Padding = (Thickness)res["LabelPadding"],
+                    Child = new TextBlock { Text = from, FontSize = caption, Foreground = (Brush)res["MutedText"] },
+                });
             if (c.Local)
                 meta.Children.Add(new Border
                 {

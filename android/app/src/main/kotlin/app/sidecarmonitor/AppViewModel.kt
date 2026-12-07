@@ -525,14 +525,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (id == _state.value.conversation && _state.value.lines.isNotEmpty()) return null
         val saved = try { c.chat(id) } catch (e: Exception) { return "Couldn't open that chat: ${e.message ?: "the kiosk is out of reach"}" }
             ?: return "That chat is gone."
+        // Pictures come from the kiosk (kept there 7 days) and are kept on the phone; older ones say "Picture (expired)".
+        val app = getApplication<Application>()
+        val pictures: Map<String, String?> = coroutineScope {
+            saved.lines.flatMap { it.attachments.orEmpty() }.distinct().takeLast(40).map { id ->
+                async { id to runCatching { Attachments.saved(app, c, id) ?: EXPIRED }.getOrNull() }
+            }.map { it.await() }.toMap()
+        }
         stopTurn()
         endCurrentChat()
         val lines = saved.lines.mapNotNull { l ->
-            val pictures = l.attachments.orEmpty().size
-            val note = if (pictures == 0) "" else if (pictures == 1) "\uD83D\uDCF7 A picture" else "\uD83D\uDCF7 $pictures pictures"
-            val text = listOf(note, l.text).filter { it.isNotBlank() }.joinToString("\n")
-            if (text.isBlank()) null
-            else ChatLine(fromUser = l.role == "user", text = text, local = l.role != "user" && isLocalModel(l.model))
+            val ids = l.attachments.orEmpty()
+            val shown = ids.mapNotNull { pictures[it]?.takeIf { p -> p != EXPIRED } }
+            val expired = ids.count { pictures[it] == EXPIRED }
+            val unreachable = ids.size - shown.size - expired
+            val notes = listOfNotNull(
+                when (expired) { 0 -> null; 1 -> "\uD83D\uDDBC Picture (expired)"; else -> "\uD83D\uDDBC $expired pictures (expired)" },
+                when (unreachable) { 0 -> null; 1 -> "\uD83D\uDCF7 A picture (kiosk out of reach)"; else -> "\uD83D\uDCF7 $unreachable pictures (kiosk out of reach)" })
+            val text = (notes + l.text).filter { it.isNotBlank() }.joinToString("\n")
+            if (text.isBlank() && shown.isEmpty()) null
+            else ChatLine(fromUser = l.role == "user", text = text, images = shown, local = l.role != "user" && isLocalModel(l.model))
         }
         _state.update { it.copy(lines = lines.takeLast(200), conversation = saved.id, voiceMode = false,
             chatLocal = saved.local && it.localModel?.available != false) }
@@ -549,6 +561,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         return error
     }
+
+    private companion object { const val EXPIRED = "\u0000expired" }
 
     private fun isLocalModel(model: String?) = model != null && (model.startsWith("local", ignoreCase = true) || model.contains("qwen", ignoreCase = true))
 

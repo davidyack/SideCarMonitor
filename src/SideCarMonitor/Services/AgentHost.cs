@@ -261,7 +261,7 @@ public sealed class AgentHost : IAsyncDisposable
     /// <see cref="InvalidOperationException"/>.
     /// </summary>
     public async Task<string> AskAsync(string prompt, string idPrefix, TimeSpan timeout, bool fromUser = false, string? userText = null,
-        string? conversation = null, List<string>? attachments = null)
+        string? conversation = null, List<string>? attachments = null, string? source = null)
     {
         var id = idPrefix + Guid.NewGuid().ToString("N")[..8];
         var last = "";
@@ -279,7 +279,7 @@ public sealed class AgentHost : IAsyncDisposable
         try
         {
             await SendChatAsync(prompt, CancellationToken.None, id, fromUser: fromUser, userText: userText, // userText: what you actually said, for the guards
-                conversation: conversation, attachments: attachments, limit: timeout);
+                conversation: conversation, attachments: attachments, limit: timeout, source: source);
             var exited = _process?.Exited ?? Task.FromResult(-1);
             // 1) Wait in the agent's queue; this doesn't count against the turn's own time.
             var first = await Task.WhenAny(started.Task, done.Task, exited, Task.Delay(MaxQueueWait));
@@ -329,8 +329,9 @@ public sealed class AgentHost : IAsyncDisposable
     /// <param name="conversation">A saved chat (<see cref="ChatStore"/> id): its own session, and the turn is recorded.</param>
     /// <param name="local">For a conversation: answer with the local model (started if needed; throws if it can't be).</param>
     /// <param name="limit">The turn's time limit in the agent, from when it starts (null = the agent's default for its kind).</param>
+    /// <param name="source">For a new conversation: where it started ("car", "watch"), shown as a badge in History.</param>
     public async Task<string> SendChatAsync(string text, CancellationToken ct = default, string? id = null, bool fromUser = true, string? userText = null,
-        string? conversation = null, bool local = false, List<string>? attachments = null, TimeSpan? limit = null)
+        string? conversation = null, bool local = false, List<string>? attachments = null, TimeSpan? limit = null, string? source = null)
     {
         if (conversation is not null && !ChatStore.IsValidId(conversation)) conversation = null;
         if (conversation is null) local = false;
@@ -343,7 +344,7 @@ public sealed class AgentHost : IAsyncDisposable
         id ??= Guid.NewGuid().ToString("N")[..8];
         if (conversation is not null)
         {
-            Chats.AddUser(conversation, userText ?? text, local, attachments);
+            Chats.AddUser(conversation, userText ?? text, local, attachments, source);
             if (_turnConversation.Count > 200) _turnConversation.Clear();
             _turnConversation[id] = (conversation, local);
         }

@@ -156,6 +156,22 @@ object Attachments {
 
     suspend fun uploadAll(client: SideCarClient, paths: List<String>): List<String> = paths.map { upload(client, File(it)) }
 
+    /**
+     * A picture from a saved chat reopened from History: downloaded from the kiosk once (it keeps them 7 days) into app
+     * storage, so it shows again later even after the kiosk dropped it. Null when the kiosk no longer has it;
+     * throws IOException when the kiosk is out of reach.
+     */
+    suspend fun saved(context: Context, client: SideCarClient, id: String): String? = withContext(Dispatchers.IO) {
+        if (!Regex("^att_[A-Za-z0-9]{6,32}$").matches(id)) return@withContext null
+        val file = File(dir(context), "saved-$id.img")
+        if (file.length() > 0) return@withContext file.absolutePath.also { file.setLastModified(System.currentTimeMillis()) }
+        val bytes = client.savedAttachment(id) ?: return@withContext null
+        val tmp = File(file.path + ".tmp")
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(file)) { tmp.delete(); return@withContext null }
+        file.absolutePath
+    }
+
     /** Drops pictures older than a month that nothing in the outbox still needs (chat bubbles then show a blank). */
     fun prune(context: Context) {
         val needed = Outbox.items.value.flatMap { it.images }.toSet()

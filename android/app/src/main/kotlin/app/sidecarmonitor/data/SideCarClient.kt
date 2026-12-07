@@ -275,7 +275,9 @@ const val NOT_ON_KIOSK = "The kiosk doesn't know this yet (it needs an update)"
 /** Saved chats on the kiosk (GET /api/chats); [savedAt] is set when this is the read cache's copy (kiosk out of reach). */
 @Serializable
 data class ChatSummary(val id: String, val title: String = "", val created: String? = null, val updated: String? = null,
-                       val count: Int = 0, val local: Boolean = false, val preview: String = "")
+                       val count: Int = 0, val local: Boolean = false, val preview: String = "",
+                       /** "car" / "watch" when the chat started in Car mode or on the watch (a badge in History); null otherwise. */
+                       val source: String? = null)
 @Serializable
 data class LocalModelInfo(val available: Boolean = false, val name: String = "", val running: Boolean = false)
 @Serializable
@@ -286,7 +288,8 @@ data class SavedChatLine(val role: String = "", val text: String = "", val at: S
                          val attachments: List<String>? = null)
 /** One saved chat (GET /api/chats/{id}). */
 @Serializable
-data class SavedChat(val id: String, val title: String = "", val local: Boolean = false, val lines: List<SavedChatLine> = emptyList())
+data class SavedChat(val id: String, val title: String = "", val local: Boolean = false, val lines: List<SavedChatLine> = emptyList(),
+                     val source: String? = null)
 
 /** One message from the agent over the chat WebSocket. */
 data class ChatEvent(val type: String, val id: String?, val text: String?, val name: String?, val message: String?)
@@ -508,6 +511,20 @@ class SideCarClient(private val pairing: Pairing) {
         }
     }
 
+    /**
+     * A picture from a saved chat (GET /api/attachments/{id}; the kiosk keeps them 7 days), live (not the read cache:
+     * the phone keeps its own copy). Null once the kiosk no longer has it; throws IOException when out of reach.
+     */
+    suspend fun savedAttachment(id: String): ByteArray? = withContext(Dispatchers.IO) {
+        liveClient.newCall(Request.Builder().url("$base/api/attachments/$id").build()).execute().use { r ->
+            when {
+                r.isSuccessful -> r.body.bytes()
+                r.code == 404 -> null
+                else -> throw java.io.IOException("Kiosk returned HTTP ${r.code}")
+            }
+        }
+    }
+
     /** Deletes a saved chat for good (live, never queued). Null when done, else why not. */
     suspend fun deleteChat(id: String): String? = withContext(Dispatchers.IO) {
         try {
@@ -521,11 +538,17 @@ class SideCarClient(private val pairing: Pairing) {
         } catch (e: java.io.IOException) { "The kiosk is out of reach, so the chat can't be deleted right now." }
     }
 
-    /** A queued chat message, answered as one turn (no live connection needed). Throws IOException to retry later. */
-    suspend fun ask(text: String, key: String, attachments: List<String> = emptyList(), conversation: String? = null): String = withContext(Dispatchers.IO) {
+    /**
+     * A chat message answered as one turn (no live connection needed): queued chat messages, Car mode and the watch.
+     * [source] ("car" / "watch") marks a new [conversation] started outside the chat screen (a badge in History).
+     * Throws IOException to retry later.
+     */
+    suspend fun ask(text: String, key: String, attachments: List<String> = emptyList(), conversation: String? = null,
+                    source: String? = null): String = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             put("text", text)
             if (conversation != null) put("conversation", conversation)
+            if (conversation != null && source != null) put("source", source)
             if (attachments.isNotEmpty()) put("attachments", kotlinx.serialization.json.JsonArray(attachments.map { kotlinx.serialization.json.JsonPrimitive(it) }))
         }.toString()
         when (val r = postRaw("/api/ask", body, key)) {
@@ -1088,12 +1111,17 @@ class SideCarClient(private val pairing: Pairing) {
             awaitClose { ws.close(1000, "bye") }
         }
 
-        /** A chat message; [conversation] is the saved chat it belongs to and [local] picks the kiosk's local model. */
-        fun send(text: String, attachments: List<String> = emptyList(), conversation: String? = null, local: Boolean = false) =
+        /**
+         * A chat message; [conversation] is the saved chat it belongs to and [local] picks the kiosk's local model.
+         * [source] ("watch") marks a conversation started outside the chat screen (a badge in History).
+         */
+        fun send(text: String, attachments: List<String> = emptyList(), conversation: String? = null, local: Boolean = false,
+                 source: String? = null) =
             socket?.send(buildJsonObject {
                 put("type", "chat"); put("text", text)
                 if (attachments.isNotEmpty()) put("attachments", kotlinx.serialization.json.JsonArray(attachments.map { kotlinx.serialization.json.JsonPrimitive(it) }))
                 if (conversation != null) { put("conversation", conversation); put("model", if (local) "local" else "cloud") }
+                if (conversation != null && source != null) put("source", source)
             }.toString()) ?: false
 
         /** Sends once the connection is open (a typed message can otherwise go out before it is). */

@@ -75,10 +75,11 @@ class WatchBridgeService : WearableListenerService() {
                     }
                     WatchPaths.ASK -> {
                         val text = json.parseToJsonElement(request.decodeToString()).jsonObject["text"]?.jsonPrimitive?.content ?: ""
-                        try { buildJsonObject { put("reply", askOnce(client(), text)) }.toString() }
+                        val conversation = watchConversation()
+                        try { buildJsonObject { put("reply", askOnce(client(), text, conversation)) }.toString() }
                         catch (e: Exception) {
                             app.sidecarmonitor.data.Outbox.init(this@WatchBridgeService)
-                            app.sidecarmonitor.data.Outbox.queueAsk(text)
+                            app.sidecarmonitor.data.Outbox.queueAsk(text, conversation = conversation, source = "watch")
                             buildJsonObject { put("reply", "Saved. I'll answer on your phone when the kiosk is back in reach.") }.toString()
                         }
                     }
@@ -100,16 +101,17 @@ class WatchBridgeService : WearableListenerService() {
             try {
                 val wav = channels.getInputStream(channel).await().use { it.readBytes() }
                 val c = writeClient()
+                val conversation = watchConversation()
                 heard = try { c.listen(wav) } catch (e: java.io.IOException) {
                     // Out of reach: keep the recording; it's transcribed and answered on the phone when the kiosk is back.
-                    app.sidecarmonitor.data.Outbox.queueAsk("", app.sidecarmonitor.data.Outbox.saveAudio(wav))
+                    app.sidecarmonitor.data.Outbox.queueAsk("", app.sidecarmonitor.data.Outbox.saveAudio(wav), conversation = conversation, source = "watch")
                     reply = "Saved. I'll answer on your phone when the kiosk is back in reach."
                     ""
                 }
                 if (reply.isNotEmpty()) { /* queued */ } else
                 if (heard.isBlank()) error = "Didn't catch that"
                 else {
-                    reply = askOnce(c, heard)
+                    reply = askOnce(c, heard, conversation)
                     audio = runCatching { c.speak(reply) }.getOrDefault(ByteArray(0))
                 }
             } catch (e: Exception) {
@@ -132,8 +134,20 @@ class WatchBridgeService : WearableListenerService() {
         }
     }
 
-    /** One question to the agent over the kiosk's chat WebSocket; returns the final reply text. */
-    private suspend fun askOnce(c: SideCarClient, text: String): String {
+    /**
+     * The watch's saved chat on the kiosk: one rolling conversation per day ("Watch · Sat Dec 6 · …" in History), so
+     * follow-up questions keep their context and everything asked on the watch can be read back on the phone or desk.
+     */
+    private fun watchConversation(): String = synchronized(WatchPaths) {
+        val prefs = getSharedPreferences("watch-chat", MODE_PRIVATE)
+        val today = java.time.LocalDate.now().toString()
+        val id = prefs.getString("id", null)
+        if (prefs.getString("day", null) == today && id != null && Regex("^chat_[0-9a-f]{12}$").matches(id)) return id
+        app.sidecarmonitor.newConversationId().also { prefs.edit().putString("day", today).putString("id", it).apply() }
+    }
+
+    /** One question to the agent over the kiosk's chat WebSocket, in the watch's saved chat; returns the final reply text. */
+    private suspend fun askOnce(c: SideCarClient, text: String, conversation: String): String {
         val chat = c.openChat()
         val result = CompletableDeferred<String>()
         var myId: String? = null
@@ -153,7 +167,7 @@ class WatchBridgeService : WearableListenerService() {
         try {
             // The socket opens when collection starts; send as soon as it's ready.
             var sent = false
-            repeat(50) { if (!sent) { sent = chat.send(text); if (!sent) delay(100) } }
+            repeat(50) { if (!sent) { sent = chat.send(text, conversation = conversation, source = "watch"); if (!sent) delay(100) } }
             if (!sent) throw IllegalStateException("Couldn't reach the assistant")
             return withTimeout(120_000) { result.await() }.trim()
         } finally {

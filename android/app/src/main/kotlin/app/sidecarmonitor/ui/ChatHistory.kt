@@ -55,6 +55,13 @@ internal fun LocalBadge() {
         .padding(horizontal = 7.dp, vertical = 2.dp), fontSize = 11.sp, color = Color(0xFF7FE3E1))
 }
 
+/** Where a chat started outside the chat screen ("Car" / "Watch"), shown on its History row. */
+@Composable
+internal fun SourceBadge(source: String) {
+    Text(source.replaceFirstChar { it.uppercase() }, Modifier.clip(RoundedCornerShape(8.dp)).background(SideCarColors.Amber.copy(alpha = 0.22f))
+        .padding(horizontal = 7.dp, vertical = 2.dp), fontSize = 11.sp, color = Color(0xFFFFD27F))
+}
+
 /**
  * Cloud | Local for this chat. Local is the kiosk's own model; when it isn't available the switch is disabled and
  * says why (e.g. "no model downloaded").
@@ -138,6 +145,7 @@ internal fun ChatHistorySheet(
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(c.title.ifBlank { "Chat" }, Modifier.weight(1f, fill = false), fontSize = 16.sp,
                                         fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    c.source?.takeIf { it.isNotBlank() }?.let { SourceBadge(it) }
                                     if (c.local) LocalBadge()
                                 }
                                 Text(relativeTime(c.updated ?: c.created) + if (c.count > 0) " · ${c.count} messages" else "",
