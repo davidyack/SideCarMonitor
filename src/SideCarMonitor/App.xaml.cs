@@ -91,7 +91,8 @@ public partial class App : Application
         }
 
         // LinkedIn setup: "--linkedin-login" opens the dedicated Chrome profile for you to sign in once;
-        // "--linkedin-test <out.json>" reads the feed once and writes what it found (for checking the reader).
+        // "--linkedin-test <out.json>" reads the feed once and writes what it found (for checking the reader), plus a
+        // structure probe (no post text) in linkedin-feed-diag.json in the kiosk's LocalAppData folder.
         // "--linkedin-post-test <url> <out.json>" reads one post and its comments (page summary in linkedin-post-diag.*).
         var cl = Environment.GetCommandLineArgs();
         if (cl.Contains("--linkedin-post-test", StringComparer.OrdinalIgnoreCase))
@@ -126,7 +127,7 @@ public partial class App : Application
                         File.AppendAllText(log, $"{DateTimeOffset.Now:u} login {(await Services.LinkedInReader.LoginAsync() ? "ok" : "not completed")}\n");
                     else
                     {
-                        var posts = await Services.LinkedInReader.ReadFeedAsync();
+                        var posts = await Services.LinkedInReader.ReadFeedAsync(diagnose: true);
                         var outPath = cl.SkipWhile(a => !a.Equals("--linkedin-test", StringComparison.OrdinalIgnoreCase)).Skip(1).FirstOrDefault()
                                       ?? Path.Combine(Path.GetTempPath(), "linkedin-test.json");
                         File.WriteAllText(outPath, System.Text.Json.JsonSerializer.Serialize(posts, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));

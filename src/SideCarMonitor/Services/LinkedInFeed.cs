@@ -219,6 +219,10 @@ public sealed class LinkedInFeed
             if (read.Count == 0)
                 throw new InvalidOperationException("Read no posts: LinkedIn's page has probably changed (see linkedin-diag.png in the kiosk's LocalAppData folder)");
 
+            // Posts first read without their own link (only the author's profile) get it when a later read finds it.
+            foreach (var p in read)
+                if (State.Posts.TryGetValue(p.Urn, out var known) && !known.HasPostLink && LinkedInReader.IsPostUrl(p.PostLink))
+                    known.Link = p.PostLink;
             var fresh = read.Where(p => !State.Posts.ContainsKey(p.Urn)).ToList();
             var n = 0;
             foreach (var p in fresh)
