@@ -80,7 +80,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         _revealTimer.Start();
     }
 
-    public override void Hidden() { _visible = false; SetReveal(false); }
+    public override void Hidden() { _visible = false; SetReveal(false); EndBasisImportIfIdle(); }
 
     /// <summary>Hides the account totals again (the window was minimized or lost focus).</summary>
     public void Conceal() { if (_revealed) SetReveal(false); }
@@ -237,6 +237,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         _tabHost.Children.Clear();
         _tabHost.Children.Add(TabBar());
         var detail = _tab == StocksTab.Accounts && _pid is not null;
+        if (_basisImport && !detail) EndBasisImportIfIdle(); // the portfolio was left
         _plus.Visibility = _tab == StocksTab.Accounts && !detail ? Visibility.Visible : Visibility.Collapsed;
         _insightsView.Visibility = _tab == StocksTab.Insights ? Visibility.Visible : Visibility.Collapsed;
         _accountsView!.Visibility = _tab == StocksTab.Accounts && !detail ? Visibility.Visible : Visibility.Collapsed;
@@ -479,11 +480,12 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
             menu.Items.Add(item);
         }
         Item("", "Add holding…", () => AddChoiceAsync(null));
-        Item("", "Import CSV…", PickCsvAsync);
-        Item("", "From screenshots…", PickImageAsync);
+        Item("", "Import CSV…", () => { EndBasisImportIfIdle(); return PickCsvAsync(); });
+        Item("", "From screenshots…", () => { EndBasisImportIfIdle(); return PickImageAsync(); });
         Item("", "Paste screenshot", () => PasteAsync(fromButton: true));
         Item("", "Update cost basis only…", BasisImportAsync);
         menu.Items.Add(new MenuFlyoutSeparator());
+        Item("\uE713", "Account settings…", AccountSettingsAsync);
         Item("", "Rename…", RenameAsync);
         Item("", "Delete…", DeleteAsync);
         more.Flyout = menu;
@@ -497,6 +499,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
     private async Task AddChoiceAsync(string? newName)
     {
         var isNew = newName is not null;
+        EndBasisImportIfIdle(); // a fresh Add screen starts without a leftover cost-basis-only import
         var name = new TextBox { Header = "Name", PlaceholderText = "e.g. Brokerage, Roth IRA, 401(k)", Text = newName ?? "", MinWidth = 420 };
         var how = new RadioButtons { Header = isNew ? "Then" : "How" };
         how.Items.Add(isNew ? "Enter holdings" : "Enter a holding (stock, cash, CD/bond or other)");
@@ -1055,11 +1058,12 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
             picker.FileTypeFilter.Add(".csv");
             picker.FileTypeFilter.Add(".txt");
             var file = await picker.PickSingleFileAsync();
-            if (file is null) return;
+            if (file is null) { EndBasisImportIfIdle(); return; } // cancelled: a cost-basis-only import ends here too
             await ImportCsvAsync(await File.ReadAllBytesAsync(file.Path), Path.GetFileName(file.Path));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
         {
+            EndBasisImportIfIdle();
             Desk.Say($"Couldn't open that file: {ex.Message}", error: true);
         }
     }
@@ -1075,11 +1079,14 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
             };
             foreach (var ext in new[] { ".png", ".jpg", ".jpeg", ".webp", ".bmp" }) picker.FileTypeFilter.Add(ext);
             var picked = await picker.PickMultipleFilesAsync();
-            if (picked is null || picked.Count == 0) return;
+            // Cancelled with nothing waiting: a cost-basis-only import ends (with screenshots waiting, it stays for them).
+            if (picked is null || picked.Count == 0) { EndBasisImportIfIdle(); return; }
             await AddShotsAsync(picked.Select(p => ((Func<Task<PendingImage>>)(() => ImageAttachments.FromFileAsync(p.Path)), Path.GetFileName(p.Path))).ToList());
+            if (_shots.Count == 0) EndBasisImportIfIdle(); // none of them opened
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
         {
+            EndBasisImportIfIdle();
             Desk.Say($"Couldn't open the picture picker: {ex.Message}", error: true);
         }
     }
@@ -1228,7 +1235,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         var inner = new StackPanel { Spacing = 8 };
         inner.Children.Add(Heading(_parked is not null
             ? $"Add screenshots to the review ({parkedRows} row{(parkedRows == 1 ? "" : "s")} so far)"
-            : $"Screenshots to read ({_shots.Count})", 16));
+            : $"Screenshots to read ({_shots.Count})" + (_basisImport ? " · update cost basis only" : ""), 16));
         inner.Children.Add(Muted("One per screen of your holdings list: pick several, drop them here or paste with Ctrl+V. Overlaps are fine, repeated rows are dropped.", 13));
         if (_shots.Count > 0)
         {
@@ -1285,7 +1292,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
             back.IsEnabled = !_importing;
             items.Add(back);
         }
-        var cancel = Btn(_parked is not null ? "Discard import" : "Cancel", () => { _parked = null; _newName = null; ClearShots(); DrawShots(); }, "");
+        var cancel = Btn(_parked is not null ? "Discard import" : "Cancel", () => { _parked = null; _newName = null; _basisImport = false; ClearShots(); DrawShots(); }, "");
         cancel.IsEnabled = !_importing;
         items.Add(cancel);
         inner.Children.Add(Actions(items.ToArray()));
@@ -1399,7 +1406,14 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
     /// merges into it and reopens this.
     /// </summary>
     // "Update cost basis only": the next review only sets cost basis / acquired / lots on holdings already in the portfolio.
+    // It ends with that review, or when its picker is cancelled, its screenshots are cancelled, the Add screen is closed,
+    // the portfolio is left or the page is left (unless an import is being read or screenshots are waiting for it).
     private bool _basisImport;
+
+    private void EndBasisImportIfIdle()
+    {
+        if (!_importing && _shots.Count == 0 && _parked is null) _basisImport = false;
+    }
 
     private async Task ReviewAsync(JsonNode review, string source, int? targetIndex = null, string? newName = null)
     {

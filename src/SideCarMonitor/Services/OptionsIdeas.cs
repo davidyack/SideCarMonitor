@@ -432,6 +432,49 @@ public sealed class OptionsIdeas
         return built;
     }
 
+    /// <summary>For <c>--options-test</c>: every strategy on one symbol for a hypothetical account (100 shares held at
+    /// today's price, cash for puts, level 3), quant only. Strikes, per-share premiums and percentages.</summary>
+    public async Task<object> ProbeAsync(string symbol)
+    {
+        symbol = StockMath.NormalizeSymbol(symbol);
+        var today = DateOnly.FromDateTime(NowEastern());
+        var q = (await _stocks.CheckSymbolsAsync([symbol]))?.GetValueOrDefault(symbol);
+        if (q is null || (q.Last ?? q.PrevClose) is not { } spot) return new { error = "no quote" };
+        StocksInsights.Fund? fund = null;
+        try { fund = await _insights.FundamentalsForAsync(symbol); } catch (Tradier.TradierException) { }
+        var dy = (StocksInsights.YieldPct(fund) ?? 0) / 100;
+        var exps = await _stocks.Client.OptionExpirationsAsync(symbol);
+        if (await ChainAsync(symbol, today, spot, dy) is not { } c) return new { error = "no expiry 25-50 days out", expirations = exps.Count };
+        var iv = OptionsMath.AtmIv(c.Chain, spot);
+        var withGreeks = c.Chain.Count(x => x.Delta is not null);
+        var liquid = c.Chain.Count(x => OptionsMath.Liquid(x));
+        var ctx = new OptionIdeaContext(symbol, spot, iv ?? 0.3, (double)_insights.CashYieldNow().Yield / 100, dy, today, spot, 100, spot * 300, spot * 3000,
+            fund?.Dividends.Where(d => !d.Special && d.ExDate >= today).Select(d => (DateOnly?)d.ExDate).FirstOrDefault(), fund?.Dividends.LastOrDefault()?.Amount,
+            fund?.Events.Where(e => e.Earnings && e.Date >= today).Select(e => (DateOnly?)e.Date).FirstOrDefault());
+        var ideas = new[]
+        {
+            OptionsIdeaRules.BuildCoveredCall(ctx, c.Chain, c.Exp), OptionsIdeaRules.BuildCashSecuredPut(ctx, c.Chain, c.Exp),
+            OptionsIdeaRules.BuildCollar(ctx, c.Chain, c.Exp), OptionsIdeaRules.BuildBullPutSpread(ctx, c.Chain, c.Exp),
+        }.OfType<OptionIdea>().ToList();
+        var (rank, pct, days) = iv is { } v ? IvRankOf(symbol, v) : (null, null, 0);
+        List<decimal> closes = [];
+        try { closes = (await _stocks.EnsureDailyBarsAsync(symbol)).Select(b => b.Close).ToList(); } catch (Tradier.TradierException) { }
+        return new
+        {
+            symbol, spot, expiration = c.Exp.ToString("yyyy-MM-dd"), contracts = c.Chain.Count, withGreeksFromChain = withGreeks, liquid,
+            atmIvPct = iv is { } a ? Math.Round(a * 100, 1) : (double?)null, ivRank = rank, ivPercentile = pct, ivDays = days,
+            hv30Pct = OptionsMath.HistoricalVol(closes, 30) is { } hv ? Math.Round(hv * 100, 1) : (double?)null,
+            ideas = ideas.Select(i => new
+            {
+                i.Strategy, legs = i.Legs.Where(l => l.Type != "stock").Select(l => $"{(l.Quantity < 0 ? "sell" : "buy")} {l.Strike:0.##} {l.Type} @ {l.Premium:0.00}"),
+                deltas = i.Quotes.Select(x => x.Delta is { } d ? Math.Round(d, 2) : (double?)null),
+                spreadsPct = i.Quotes.Select(x => OptionsMath.SpreadPct(x.Bid, x.Ask) is { } s ? Math.Round(s * 100, 1) : (double?)null),
+                netPerShare = i.Metrics.NetPremium, breakevens = i.Metrics.Breakevens, popPct = i.Metrics.Pop, assignmentPct = i.Metrics.Assignment,
+                yieldPct = i.Metrics.YieldPct, annualizedPct = i.Metrics.AnnualizedPct, maxProfitUnlimited = i.Metrics.MaxProfit is null, i.Flags, score = OptionsIdeaRules.Score(i, rank),
+            }),
+        };
+    }
+
     private async Task RunAsync(DateOnly today)
     {
         if (Interlocked.Exchange(ref _running, 1) == 1) return;

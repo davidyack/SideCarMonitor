@@ -113,6 +113,8 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
     var refreshNote by remember { mutableStateOf<String?>(null) }
     var concernNote by remember { mutableStateOf<String?>(null) }
     val concernSending = remember { androidx.compose.runtime.mutableStateListOf<String>() }
+    var pitchNote by remember { mutableStateOf<String?>(null) }
+    var pitchRunning by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf<StocksInfo?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var portfolioId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -142,6 +144,8 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
     fun openDrill(path: String) { drillPath?.let { drillStack.add(it) }; drillPath = path }
     // "Update cost basis only": the next import review only sets basis on holdings already in the portfolio.
     var basisMode by remember { mutableStateOf(false) }
+    // Leaving the portfolio or the tab drops it too (a basis review only ever ends by saving or Back).
+    LaunchedEffect(portfolioId, tab) { if (form != "review" && form != "shots") basisMode = false }
     // One timer loop per reveal: conceals once 5 min have passed since the last touch.
     LaunchedEffect(revealed) {
         if (!revealed) return@LaunchedEffect
@@ -204,7 +208,8 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
     }
 
     val pickCsv = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        // Cancelled: a "cost basis only" choice doesn't stick to the next import.
+        if (uri == null) { basisMode = false; return@rememberLauncherForActivityResult }
         val target = portfolioId
         scope.launch {
             busy = true; message = "Reading the file on the kiosk…"
@@ -232,7 +237,11 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
     fun clearShots() { shots.forEach { it.delete() }; shots.clear() }
 
     val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_SHOTS)) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        if (uris.isEmpty()) {
+            // Cancelled with nothing waiting (no pictures, no review to add to): the basis-only choice is dropped.
+            if (shots.isEmpty() && parked == null) basisMode = false
+            return@rememberLauncherForActivityResult
+        }
         scope.launch {
             busy = true; progress = "Getting the pictures ready…"
             var failed = 0
@@ -302,7 +311,7 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
             form == "shots" -> {
                 if (!busy) {
                     clearShots()
-                    if (parked != null) { review = parked; reviewTarget = parkedDest; parked = null; form = "review" } else form = ""
+                    if (parked != null) { review = parked; reviewTarget = parkedDest; parked = null; form = "review" } else { form = ""; basisMode = false }
                 }
             }
             form.isNotEmpty() -> { form = ""; review = null; basisMode = false }
@@ -365,9 +374,29 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
         },
     )
 
+    // Pitch now / Build now are live only (never queued): the kiosk answers with what it started or why not.
+    fun runLive(path: String, body: kotlinx.serialization.json.JsonObject) {
+        val k = vm.kiosk ?: run { pitchNote = "Not paired"; return }
+        if (pitchRunning) return
+        scope.launch {
+            pitchRunning = true; pitchNote = "Asking the kiosk…"
+            val reply = k.drillPost(path, body)
+            pitchRunning = false; pitchNote = reply
+            android.widget.Toast.makeText(context, reply, android.widget.Toast.LENGTH_LONG).show()
+            delay(3_000); reload++
+        }
+    }
+    val pitchActions = PitchActions(
+        pitchNow = { pid -> runLive("/api/stocks/pitches/run", buildJsonObject { put("portfolio", pid) }) },
+        buildOptions = { runLive("/api/stocks/options-ideas/run", buildJsonObject { }) },
+        retirement = { form = ""; symbol = null; portfolioId = null; tab = StocksTab.Retirement; StocksTabMemory.last = tab; message = null },
+        note = pitchNote, running = pitchRunning,
+    )
+
     val landing: @Composable () -> Unit = {
         StocksLanding(info, loadError, stale != null, message, portfolioId, tab, onTab = { tab = it; StocksTabMemory.last = it },
             refreshNote = refreshNote, onRefreshInsights = { refreshInsights() }, onWorkStream = onWorkStream, concernActions = concernActions,
+            pitchActions = pitchActions,
             onBack = onBack, onRefresh = { reload++ },
             onOpen = { portfolioId = it; symbol = null; form = ""; message = null },
             onAdd = { form = "newPortfolio"; message = null },
@@ -392,6 +421,15 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
                 onImportImage = { newName = null; basisMode = false; form = ""; importImage() },
                 onBasisCsv = { newName = null; basisMode = true; form = ""; importCsv() },
                 onBasisImage = { newName = null; basisMode = true; form = ""; importImage() })
+            form == "accountSettings" && portfolioId != null -> {
+                val card = info?.portfolios?.firstOrNull { it.id == portfolioId }
+                AccountSettingsForm(p?.name ?: card?.name ?: "Account", p?.account ?: card?.account, busy, message, back,
+                    onRetirement = { form = ""; symbol = null; portfolioId = null; tab = StocksTab.Retirement; StocksTabMemory.last = tab; message = null }) { on, level ->
+                    val id = portfolioId!!
+                    write("/api/stocks/portfolios/${enc(id)}/settings", buildJsonObject { put("optionsEnabled", on); put("optionsLevel", level) },
+                        if (on) "Options on (level $level)" else "Options off") { form = "" }
+                }
+            }
             form == "rename" && p != null -> NameForm("Rename portfolio", p.name, "Rename", busy, message, back) { name ->
                 write("/api/stocks/portfolios/${p.id}/rename", buildJsonObject { put("name", name) }, "Renamed to $name") { form = "" }
             }
@@ -447,8 +485,9 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
                 spyPct = info?.insights?.market?.spyPct ?: p?.insights?.spyPct,
                 onOpen = { symbol = it; message = null },
                 onAdd = { form = "addChoice"; message = null },
-                onImportCsv = importCsv, onImportImage = importImage,
+                onImportCsv = { basisMode = false; importCsv() }, onImportImage = { basisMode = false; importImage() },
                 onRename = { form = "rename"; message = null },
+                onSettings = { form = "accountSettings"; message = null },
                 onDelete = { id, name -> write("/api/stocks/portfolios/$id/delete", buildJsonObject { }, "Deleted $name") { portfolioId = null } })
             else -> Text(if (info?.portfolios.isNullOrEmpty()) "Add a portfolio to start." else "Tap a portfolio to open it here.",
                 Modifier.padding(24.dp), color = SideCarColors.Muted)
@@ -598,7 +637,7 @@ fun StockLine(values: List<Double>, color: Color, modifier: Modifier, baseline: 
 private fun StocksLanding(
     info: StocksInfo?, loadError: String?, savedCopy: Boolean, message: String?, selected: String?,
     tab: StocksTab, onTab: (StocksTab) -> Unit, refreshNote: String?, onRefreshInsights: () -> Unit, onWorkStream: (() -> Unit)?,
-    concernActions: ConcernActions? = null,
+    concernActions: ConcernActions? = null, pitchActions: PitchActions? = null,
     onBack: () -> Unit, onRefresh: () -> Unit, onOpen: (String) -> Unit, onAdd: () -> Unit,
     retirement: @Composable () -> Unit = { RetirementTab() },
 ) {
@@ -619,7 +658,7 @@ private fun StocksLanding(
         Spacer(Modifier.height(8.dp))
         when {
             info == null || !info.available -> {}
-            tab == StocksTab.Insights -> InsightsTab(info, refreshNote, onRefreshInsights, onWorkStream, concernActions)
+            tab == StocksTab.Insights -> InsightsTab(info, refreshNote, onRefreshInsights, onWorkStream, concernActions, pitchActions)
             tab == StocksTab.Retirement -> retirement()
             else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 info.portfolios.forEach { p -> PortfolioCard(p, p.id == selected) { onOpen(p.id) } }
@@ -668,7 +707,7 @@ private fun PortfolioCard(p: StPortfolioCard, selected: Boolean, onClick: () -> 
 private fun PortfolioDetail(
     p: StPortfolio?, card: StPortfolioCard?, message: String?, busy: Boolean, onBack: () -> Unit, spyPct: Double?,
     onOpen: (String) -> Unit, onAdd: () -> Unit, onImportCsv: () -> Unit, onImportImage: () -> Unit,
-    onRename: () -> Unit, onDelete: (String, String) -> Unit,
+    onRename: () -> Unit, onDelete: (String, String) -> Unit, onSettings: () -> Unit = {},
 ) {
     var sort by rememberSaveable { mutableStateOf("value") }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -678,6 +717,7 @@ private fun PortfolioDetail(
         MenuAction("Import CSV", onClick = onImportCsv),
         MenuAction("From screenshots", onClick = onImportImage),
         MenuAction("Rename", onClick = onRename),
+        MenuAction("Account settings", onClick = onSettings),
         MenuAction("Delete portfolio", danger = true) { confirmDelete = true },
     )
     Column(Modifier.fillMaxSize()) {
@@ -1006,6 +1046,58 @@ internal fun Stat(label: String, value: String, color: Color = Color.White) {
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         Text(label, Modifier.weight(1f), fontSize = 14.sp, color = SideCarColors.Muted)
         Text(value, fontSize = 15.sp, color = color)
+    }
+}
+
+/** The options approval levels as brokers grant them (each includes the ones above it). */
+private val OPTION_LEVELS = listOf(
+    1 to "Covered calls & cash-secured puts",
+    2 to "+ Long calls / puts",
+    3 to "+ Spreads",
+    4 to "+ Naked",
+)
+
+/**
+ * An account's settings: options trading on / off and the approval level (used by the weekly options ideas), with the
+ * owner and tax type from Retirement shown read-only ("Set in Retirement" when it isn't tagged there).
+ */
+@Composable
+private fun AccountSettingsForm(name: String, account: app.sidecarmonitor.data.StAccountSettings?, busy: Boolean, message: String?, onBack: () -> Unit,
+                                onRetirement: () -> Unit, onSave: (enabled: Boolean, level: Int) -> Unit) {
+    var enabled by rememberSaveable(account?.optionsEnabled) { mutableStateOf(account?.optionsEnabled ?: false) }
+    var level by rememberSaveable(account?.optionsLevel) { mutableStateOf((account?.optionsLevel ?: 1).coerceIn(1, 4)) }
+    Column(Modifier.fillMaxSize()) {
+        SubHeader("Account settings", onBack)
+        Note(message)
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(name, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            if (account == null) Text("This kiosk doesn't have account settings yet (it needs an update).", fontSize = 14.sp, color = SideCarColors.Muted)
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).background(SideCarColors.Panel).clickable(enabled = !busy) { enabled = !enabled }.padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Options trading enabled", fontSize = 16.sp)
+                    Text("Weekly options ideas only use accounts with this on", fontSize = 13.sp, color = SideCarColors.Muted)
+                }
+                Switch(checked = enabled, onCheckedChange = { enabled = it }, enabled = !busy)
+            }
+            Text("Approval level", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            OPTION_LEVELS.forEach { (n, label) ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).background(SideCarColors.Panel).clickable(enabled = enabled && !busy) { level = n }.padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    androidx.compose.material3.RadioButton(selected = level == n, onClick = { level = n }, enabled = enabled && !busy)
+                    Text("Level $n · $label", fontSize = 15.sp, color = if (enabled) Color.White else SideCarColors.Muted)
+                }
+            }
+            Text("From Retirement", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            Column(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Stat("Owner", account?.owner ?: "--")
+                Stat("Tax type", account?.taxLabel ?: account?.taxType ?: "--")
+            }
+            if (account != null && !account.tagged) BigChoice("Not tagged — Set in Retirement", "Owner and tax type come from the Retirement tab", SideCarColors.Panel, true, onRetirement)
+            if (account?.employerPlan == true) Text("401(k)-style account: skipped by weekly pitches", fontSize = 13.sp, color = SideCarColors.Muted)
+            Chip(if (busy) "Saving…" else "Save", color = SideCarColors.Cobalt, enabled = !busy && account != null) { onSave(enabled, level) }
+            Text("SideCar never trades: options ideas are suggestions in Workstream.", fontSize = 12.sp, color = SideCarColors.Muted)
+        }
     }
 }
 

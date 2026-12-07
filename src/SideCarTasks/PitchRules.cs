@@ -147,7 +147,7 @@ public static class PitchRules
             else if (h.Kind == HoldingKinds.Fixed || h.Sector is SectorMap.Bonds or SectorMap.FixedIncome) bonds += h.Value;
             else if (h.Sector == SectorMap.International) intl += h.Value;
             else if (h.Sector == SectorMap.BroadUs)
-                foreach (var (s, w) in PortfolioConcerns.SpSectors) sectors[s] = sectors.GetValueOrDefault(s) + h.Value * w / 100m;
+                foreach (var (s, w) in PortfolioConcerns.SpSectors) sectors[s] = sectors.GetValueOrDefault(s) + h.Value * w / PortfolioConcerns.SpSectors.Values.Sum();
             else if (PortfolioConcerns.SpSectors.ContainsKey(h.Sector)) sectors[h.Sector] = sectors.GetValueOrDefault(h.Sector) + h.Value;
             else other += h.Value;
         }

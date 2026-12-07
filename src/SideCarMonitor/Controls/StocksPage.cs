@@ -28,7 +28,7 @@ public sealed partial class StocksPage : UserControl
     private static double Font(string key) => Res<double>(key);
     private static readonly CultureInfo Us = CultureInfo.GetCultureInfo("en-US");
 
-    private enum View { Overview, Portfolio, Holding, AddPortfolio, RenamePortfolio, HoldingForm, Review, Screenshots, AddToPortfolio, Drill }
+    private enum View { Overview, Portfolio, Holding, AddPortfolio, RenamePortfolio, HoldingForm, Review, Screenshots, AddToPortfolio, Drill, AccountSettings }
 
     // Privacy: the account totals (the total across portfolios and each portfolio's value, and the portfolio value
     // sparkline) show as Masked until the eye is tapped; today's change, gains / losses and per-holding values always show.
@@ -299,6 +299,7 @@ public sealed partial class StocksPage : UserControl
             case View.Drill: DrillBack(); break;
             case View.Portfolio: _tab = Tab.Accounts; Go(View.Overview); break;
             case View.Holding or View.RenamePortfolio or View.AddToPortfolio: Go(View.Portfolio); break;
+            case View.AccountSettings: Go(_pid is not null && _svc?.Find(_pid) is not null ? View.Portfolio : View.Overview); break;
             case View.HoldingForm: Go(_editing is not null && _symbol is not null ? View.Holding : _pid is not null && _svc?.Find(_pid) is not null ? View.Portfolio : View.Overview); break;
             case View.Review: _basisMode = false; Go(_reviewTarget is not null && _svc?.Find(_reviewTarget) is not null ? View.Portfolio : View.Overview); break;
             case View.Screenshots:
@@ -336,6 +337,7 @@ public sealed partial class StocksPage : UserControl
             case View.Screenshots: RenderScreenshots(); break;
             case View.AddToPortfolio: RenderAddToPortfolio(); break;
             case View.Drill: RenderDrill(); break;
+            case View.AccountSettings: RenderAccountSettings(); break;
         }
         _scroll.ChangeView(null, top ? 0 : offset, null, disableAnimation: true);
     }
@@ -663,6 +665,7 @@ public sealed partial class StocksPage : UserControl
         Item("", "From screenshots", () => _ = ImportScreenshotAsync(p.Id, paste: false));
         Item("", "Paste screenshot", () => _ = ImportScreenshotAsync(p.Id, paste: true));
         menu.Items.Add(new MenuFlyoutSeparator());
+        Item("\uE713", "Account settings", () => OpenAccountSettings(p.Id));
         Item("", "Rename", () => { _reviewNewName = p.Name; Go(View.RenamePortfolio); });
         Item("", "Delete portfolio…", () =>
         {

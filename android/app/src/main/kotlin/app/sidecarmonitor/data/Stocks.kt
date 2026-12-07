@@ -58,7 +58,114 @@ data class StInsights(val up: List<StMover> = emptyList(), val down: List<StMove
                       // Concerns & recommended actions (kiosk PortfolioConcerns + the advisor's verdict); null from an older kiosk.
                       val concerns: StConcerns? = null,
                       // Risk, position by position: the panel as drill-down blocks (rendered by ui/StocksDrill.kt); null from an older kiosk.
-                      val riskBlocks: kotlinx.serialization.json.JsonArray? = null)
+                      val riskBlocks: kotlinx.serialization.json.JsonArray? = null,
+                      // The weekly stock pitch and options ideas (kiosk WeeklyPitch / OptionsIdeas, history capped at 8); null from an older kiosk.
+                      val pitches: StPitches? = null, val optionsIdeas: StOptionsIdeas? = null)
+
+// ---- Account settings (options trading) and the retirement profile's tags, read-only here ----
+
+/** One account's settings: options on / approval level (1-4), and from Retirement its owner and tax type (tagged false = not set there). */
+@Serializable
+data class StAccountSettings(
+    val optionsEnabled: Boolean = false, val optionsLevel: Int = 1, val tagged: Boolean = false, val taxType: String? = null,
+    val taxLabel: String? = null, val owner: String? = null, val employerPlan: Boolean = false,
+)
+
+// ---- Weekly stock pitch (nullable strings: the kiosk sends nulls and this decoder doesn't coerce them) ----
+
+@Serializable
+data class StBudget(val week: String? = null, val used: Int = 0, val max: Int = 0, val ideasPerWeek: Int? = null)
+
+/** An account as weekly pitches see it: eligibility eligible | employerplan | needstag | empty. */
+@Serializable
+data class StPitchAccount(
+    val id: String = "", val name: String = "", val taxType: String? = null, val taxLabel: String? = null, val owner: String? = null,
+    val tagged: Boolean = false, val eligibility: String = "", val pitchedThisWeek: Boolean = false,
+)
+
+@Serializable
+data class StPitchCatalyst(val `when`: String? = null, val what: String? = null)
+
+/** bull | base | bear with a price target and probability (0-1). */
+@Serializable
+data class StPitchCase(val name: String? = null, val target: Double? = null, val probability: Double? = null, val thesis: String? = null)
+
+@Serializable
+data class StPitch(
+    val id: String = "", val portfolioId: String? = null, val account: String? = null, val taxType: String? = null, val week: String? = null,
+    val created: String? = null, val symbol: String? = null, val name: String? = null, val sector: String? = null,
+    /** writing | sent | uncertain | activity | none | error */
+    val status: String? = null, val error: String? = null,
+    /** open | buy | starter | watch | pass | rejected | deferred | closed */
+    val decision: String? = null, val decidedAt: String? = null,
+    val thesis: String? = null, val fit: String? = null, val valuation: String? = null, val catalysts: List<StPitchCatalyst> = emptyList(),
+    val cases: List<StPitchCase> = emptyList(), val risks: String? = null, val wrongIf: String? = null, val sizePct: Double? = null,
+    val starterPct: Double? = null, val amount: Double? = null, val entryPlan: String? = null, val funding: String? = null,
+    val confidence: String? = null, val facts: List<String> = emptyList(), val rejected: List<String> = emptyList(),
+    val sources: List<StSource> = emptyList(), val entryPrice: Double? = null, val priceNow: Double? = null, val returnPct: Double? = null,
+    val spyPct: Double? = null, val excessPct: Double? = null, val monitorTurnedOn: Boolean = false,
+)
+
+@Serializable
+data class StPitchScore(
+    val count: Int = 0, val measured: Int = 0, val avgReturnPct: Double? = null, val avgExcessPct: Double? = null, val hitRatePct: Double? = null,
+    val bought: Int = 0, val passed: Int = 0, val watched: Int = 0, val open: Int = 0,
+)
+
+@Serializable
+data class StPitches(
+    val enabled: Boolean = false, val writing: Boolean = false, val lastError: String? = null, val budget: StBudget? = null,
+    val accounts: List<StPitchAccount> = emptyList(), val latest: List<StPitch> = emptyList(), val history: List<StPitch> = emptyList(),
+    val score: StPitchScore? = null,
+)
+
+// ---- Weekly options ideas ----
+
+@Serializable
+data class StOptionLeg(val type: String? = null, val strike: Double? = null, val quantity: Int = 0, val premium: Double? = null)
+
+@Serializable
+data class StOptionQuote(
+    val symbol: String? = null, val type: String? = null, val strike: Double? = null, val bid: Double? = null, val ask: Double? = null,
+    val mid: Double? = null, val openInterest: Long? = null, val volume: Long? = null, val iv: Double? = null, val delta: Double? = null,
+)
+
+@Serializable
+data class StOptionOutcome(val result: String? = null, val pnl: Double? = null, val returnPct: Double? = null, val expiryPrice: Double? = null)
+
+@Serializable
+data class StOptionIdea(
+    val id: String = "", val week: String? = null, val created: String? = null, val portfolioId: String? = null, val account: String? = null,
+    val taxType: String? = null, val level: Int = 1, val strategy: String? = null, val strategyLabel: String? = null, val symbol: String? = null,
+    val name: String? = null, val expiration: String? = null, val dte: Int = 0, val contracts: Int = 0, val trade: String? = null,
+    val legs: List<StOptionLeg> = emptyList(), val quotes: List<StOptionQuote> = emptyList(),
+    /** Per share; > 0 is a credit. */
+    val netPremium: Double? = null,
+    /** null = unlimited. */
+    val maxProfit: Double? = null, val maxLoss: Double? = null, val breakevens: List<Double> = emptyList(),
+    val pop: Double? = null, val assignment: Double? = null, val capital: Double? = null, val collateralPct: Double? = null,
+    val yieldPct: Double? = null, val annualizedPct: Double? = null, val netDelta: Double? = null, val thetaPerDay: Double? = null,
+    val vegaPerPoint: Double? = null, val ivNow: Double? = null, val ivRank: Double? = null, val ivPercentile: Double? = null, val ivDays: Int = 0,
+    val hv30: Double? = null, val flags: List<String> = emptyList(), val fit: String? = null, val management: String? = null,
+    val rationale: String? = null, val recommendation: String? = null, val confidence: String? = null, val adjust: String? = null,
+    val status: String? = null, val decision: String? = null, val decidedAt: String? = null, val outcome: StOptionOutcome? = null,
+)
+
+@Serializable
+data class StOptionsAccount(val id: String = "", val name: String = "", val level: Int = 1, val taxType: String? = null)
+
+@Serializable
+data class StOptionsScore(
+    val count: Int = 0, val settled: Int = 0, val won: Int = 0, val winRatePct: Double? = null, val avgReturnPct: Double? = null,
+    val assigned: Int = 0, val placed: Int = 0, val passed: Int = 0, val placedPnl: Double? = null,
+)
+
+@Serializable
+data class StOptionsIdeas(
+    val enabled: Boolean = false, val writing: Boolean = false, val lastError: String? = null, val lastNote: String? = null,
+    val thisWeekDone: Boolean = false, val budget: StBudget? = null, val accounts: List<StOptionsAccount> = emptyList(),
+    val latest: List<StOptionIdea> = emptyList(), val history: List<StOptionIdea> = emptyList(), val score: StOptionsScore? = null,
+)
 
 // ---- Concerns & recommended actions ----
 
@@ -205,6 +312,8 @@ data class StPortfolioCard(
     val id: String = "", val name: String = "", val value: Double = 0.0, val dayChange: Double = 0.0, val dayChangePct: Double? = null,
     val gain: Double? = null, val gainPct: Double? = null, val sparkline: List<Double?> = emptyList(),
     val topMovers: List<StMover> = emptyList(), val holdingsCount: Int = 0, val priced: Int = 0,
+    // Options settings and the retirement tags (null from an older kiosk).
+    val account: StAccountSettings? = null,
 )
 
 @Serializable
@@ -246,6 +355,7 @@ data class StPortfolio(
     val cost: Double? = null, val gain: Double? = null, val gainPct: Double? = null, val sparkline: List<Double?> = emptyList(),
     val concentration: List<StConcentration> = emptyList(), val holdings: List<StHolding> = emptyList(), val allocation: StAllocation? = null,
     val insights: StAccountInsights? = null, val largeFunds: List<StConcentration> = emptyList(),
+    val account: StAccountSettings? = null,
 )
 
 @Serializable

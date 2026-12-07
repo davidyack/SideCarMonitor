@@ -89,8 +89,7 @@ public sealed partial class StocksPage
             return;
         }
         var v = ins.Build();
-        if (v.Concerns is { } concerns) _body.Children.Add(ConcernsPanel(snap, concerns, v.Story));
-        if (Drilldowns is { } dd) _body.Children.Add(RiskPanel(dd));
+        // Today's story first; the Concerns and Risk panels sit at the bottom (the user's layout).
         _body.Children.Add(StoryPanel(v.Story));
         _body.Children.Add(HeadlinePanel(snap, v));
         _body.Children.Add(MarketPanel(v.Market));
@@ -110,6 +109,10 @@ public sealed partial class StocksPage
         cols.Children.Add(left);
         cols.Children.Add(right);
         _body.Children.Add(cols);
+        if (Pitches is { } wp) _body.Children.Add(PitchesPanel(wp));
+        if (OptionIdeas is { } oi) _body.Children.Add(OptionIdeasPanel(oi));
+        if (v.Concerns is { } concerns) _body.Children.Add(ConcernsPanel(snap, concerns, v.Story));
+        if (Drilldowns is { } dd) _body.Children.Add(RiskPanel(dd));
         _body.Children.Add(Caption($"Source: {v.Source}{(snap.AsOf is { } at ? " · prices as of " + at.ToString(at.Date == DateTime.Today ? "h:mm tt" : "ddd MMM d h:mm tt", Us) : "")}. " +
                                    "Periods use today's holdings at past closing prices (no deposits, withdrawals or trades). Not investment advice; SideCar never trades.", "MutedText"));
     }

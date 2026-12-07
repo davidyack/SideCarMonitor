@@ -220,7 +220,7 @@ public static class OptionsIdeaRules
             vega += l.Quantity * 100 * (q?.Vega ?? 0);
             gamma += l.Quantity * 100 * (q?.Gamma ?? 0);
         }
-        var metrics = new OptionMetrics(Math.Round(net, 2), maxP is { } p ? Math.Round(p, 0) : null, maxL is { } m ? Math.Round(m, 0) : null, be, pop, assign,
+        var metrics = new OptionMetrics(Math.Round(net, 3), maxP is { } p ? Math.Round(p, 0) : null, maxL is { } m ? Math.Round(m, 0) : null, be, pop, assign,
             Math.Round(capital, 0), yieldPct, annual, Math.Round(delta, 0), Math.Round(theta, 2), Math.Round(vega, 2), Math.Round(gamma, 3));
         var flags = Flags(strategy, c, exp, legs, quotes);
         var collPct = c.AccountValue > 0 ? Math.Round((double)(capital / c.AccountValue * 100), 1) : 0;
@@ -278,10 +278,14 @@ public static class OptionsIdeaRules
     public static double Score(OptionIdea i, double? ivRank = null)
     {
         var m = i.Metrics;
+        var spot = i.Legs.FirstOrDefault(l => l.Type == "stock")?.Strike ?? 0;
         double s = i.Strategy switch
         {
-            Collar => 40 + Math.Min(30, i.Metrics.NetPremium >= 0 ? 15 : 0) + (double)Math.Min(20m, i.Contracts * 2m),
-            _ => Math.Min(60, (m.AnnualizedPct ?? 0)) * m.Pop / 100 * 1.5,
+            // Protection, not income: worth about a good income idea when it's near zero cost.
+            Collar => spot > 0 && m.NetPremium >= -0.005m * spot ? 12 : 6,
+            // A spread's return is on the capital at risk (not comparable with a covered position's yield): weighted down.
+            BullPutSpread => Math.Min(40, (m.AnnualizedPct ?? 0) * 0.1) * m.Pop / 100,
+            _ => Math.Min(40, m.AnnualizedPct ?? 0) * m.Pop / 100,
         };
         if (ivRank is { } r) s += (r - 50) / 5;
         s -= i.Flags.Count(f => f.StartsWith("Earnings", StringComparison.Ordinal)) * 8;

@@ -486,7 +486,7 @@ public sealed partial class StocksPage
         how.Items.Add("Screenshots of a cost-basis page");
         how.SelectedIndex = 0;
         if (!await Desk.DialogAsync($"Update cost basis in {Str(_portfolio, "name") ?? "this portfolio"}", Stack(10, how,
-                Muted("Only sets cost basis (and acquired dates and lots when the file has them) on holdings already here. Shares never change; nothing is added or removed.", 12)), "Continue", 560)) return;
+                Muted("Only sets cost basis (and acquired dates and lots when the file has them) on holdings already here. Shares never change; nothing is added or removed.", 12)), "Continue", 560)) { EndBasisImportIfIdle(); return; }
         _basisImport = true;
         if (how.SelectedIndex == 0) await PickCsvAsync();
         else await PickImageAsync();

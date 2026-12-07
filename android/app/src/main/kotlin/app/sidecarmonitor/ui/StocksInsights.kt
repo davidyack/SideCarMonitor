@@ -284,15 +284,20 @@ private fun RiskCard(blocks: kotlinx.serialization.json.JsonArray, actions: Conc
     }
 }
 
-/** The whole Insights tab: stacked cards, two columns on tablets. Concerns first, then the narrative. */
+/**
+ * The whole Insights tab: Today's story first (full width), then the narrative cards and Pitches / Options ideas (two
+ * columns on tablets), then Concerns & recommended actions and the Risk card at the bottom (full width).
+ */
 @Composable
-fun InsightsTab(info: StocksInfo, refreshNote: String?, onRefreshInsights: () -> Unit, onWorkStream: (() -> Unit)?, concernActions: ConcernActions? = null) {
+fun InsightsTab(info: StocksInfo, refreshNote: String?, onRefreshInsights: () -> Unit, onWorkStream: (() -> Unit)?, concernActions: ConcernActions? = null,
+                pitchActions: PitchActions? = null) {
     val ins = info.insights
     val cards = mutableListOf<@Composable () -> Unit>()
+    val bottom = mutableListOf<@Composable () -> Unit>()
     val concerns = ins.concerns
-    if (concerns != null && concernActions != null) cards += { ConcernsCard(concerns, ins.story?.status, concernActions) }
+    if (concerns != null && concernActions != null) bottom += { ConcernsCard(concerns, ins.story?.status, concernActions) }
     val riskBlocks = ins.riskBlocks
-    if (!riskBlocks.isNullOrEmpty() && concernActions != null) cards += { RiskCard(riskBlocks, concernActions) }
+    if (!riskBlocks.isNullOrEmpty() && concernActions != null) bottom += { RiskCard(riskBlocks, concernActions) }
     cards += { StoryCard(info, refreshNote, onRefreshInsights) }
     cards += { TotalsCard(info) }
     if (ins.market != null) cards += { MarketCard(ins) }
@@ -303,8 +308,12 @@ fun InsightsTab(info: StocksInfo, refreshNote: String?, onRefreshInsights: () ->
     if (ins.monitor != null) cards += { MonitorCard(ins, onWorkStream) }
     if (ins.performance != null) cards += { PerformanceCard(ins) }
     if (ins.market == null) cards += { LegacyMovers(ins) }
+    val pitches = ins.pitches
+    if (pitches != null && pitchActions != null) cards += { PitchesCard(pitches, pitchActions, onWorkStream) }
+    val optionIdeas = ins.optionsIdeas
+    if (optionIdeas != null && pitchActions != null) cards += { OptionsIdeasCard(optionIdeas, pitchActions, onWorkStream) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        val full = if (concerns != null && concernActions != null) 2 else 1 // concerns and the story span the width
+        val full = 1 // the story spans the width
         if (isWide() && cards.size > full + 1) {
             cards.take(full).forEach { it() }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -312,10 +321,322 @@ fun InsightsTab(info: StocksInfo, refreshNote: String?, onRefreshInsights: () ->
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) { cards.drop(full).filterIndexed { i, _ -> i % 2 == 1 }.forEach { it() } }
             }
         } else cards.forEach { it() }
+        // Concerns & recommended actions and the risk view: at the bottom, full width.
+        bottom.forEach { it() }
         val foot = listOfNotNull(ins.source ?: "Tradier market data", asOf(info.asOf), ins.performance?.basis?.takeIf { it.isNotBlank() }).joinToString(" · ")
         Caption(foot)
         if (info.portfolios.isEmpty()) Text("No portfolios yet: open Accounts and tap + to add one.", fontSize = 14.sp, color = SideCarColors.Muted)
         Spacer(Modifier.heightIn(min = 96.dp)) // room above the mic button
+    }
+}
+
+// ---- Weekly stock pitch and options ideas (kiosk WeeklyPitch / OptionsIdeas; SideCar never trades) ----
+
+/** What the Pitches and Options ideas cards can do: Pitch now / Build now (live only), Set in Retirement; [note] the last answer. */
+class PitchActions(
+    val pitchNow: (portfolioId: String) -> Unit, val buildOptions: () -> Unit, val retirement: () -> Unit,
+    val note: String? = null, val running: Boolean = false,
+)
+
+private fun decisionLabel(d: String?) = when (d) {
+    "open" -> "Open"; "buy" -> "Bought"; "starter" -> "Starter"; "watch" -> "Watching"; "pass" -> "Passed"; "rejected" -> "Rejected"
+    "deferred" -> "Deferred"; "closed" -> "Closed"; "place" -> "Placed"; "adjust" -> "Adjusted"; null, "" -> "Open"; else -> d.replaceFirstChar { it.uppercase() }
+}
+
+private fun decisionColor(d: String?) = when (d) {
+    "buy", "starter", "place", "adjust" -> SideCarColors.Teal
+    "watch" -> SideCarColors.Cobalt
+    "open", null, "" -> SideCarColors.Amber
+    else -> SideCarColors.Steel
+}
+
+/** The chip on a pitch / idea: Writing…, the error, or the decision. */
+@Composable
+private fun StatusChip(status: String?, decision: String?) = when (status) {
+    "writing" -> SmallChip("Writing…", SideCarColors.Amber)
+    "error" -> SmallChip("Failed", SideCarColors.Crimson)
+    "none" -> SmallChip("No pick", SideCarColors.Steel)
+    else -> SmallChip(decisionLabel(decision), decisionColor(decision))
+}
+
+@Composable
+private fun Labeled(label: String, text: String?) {
+    if (text.isNullOrBlank()) return
+    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(label, fontSize = 12.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
+        Text(text, fontSize = 14.sp, lineHeight = 19.sp)
+    }
+}
+
+private fun us(f: String, vararg a: Any?) = String.format(java.util.Locale.US, f, *a)
+
+/** "+4.20% vs SPY +1.10% (+3.10 pts)" since the pitch; null before it has prices. */
+private fun sincePitch(p: app.sidecarmonitor.data.StPitch): String? {
+    val r = p.returnPct ?: return null
+    return StockFormat.arrowPct(r) + (p.spyPct?.let { " vs SPY " + StockFormat.pct(it) } ?: "") + (p.excessPct?.let { " (" + StockFormat.pts(it) + ")" } ?: "")
+}
+
+/**
+ * Pitches: one new stock idea a week per eligible account (written on the kiosk, sent to Workstream for a decision).
+ * The score since pitching, this week's pitches (tap for the full case), accounts needing a Retirement tag, the history,
+ * Pitch now (live) and Open Workstream. Only per-position amounts show; never an account total.
+ */
+@Composable
+private fun PitchesCard(p: app.sidecarmonitor.data.StPitches, actions: PitchActions, onWorkStream: (() -> Unit)?) {
+    var picking by remember { mutableStateOf(false) }
+    val eligible = p.accounts.filter { it.eligibility == "eligible" }
+    InsightCard("Pitches", "pitches", trailing = p.budget?.takeIf { it.max > 0 }?.let { "${it.used} of ${it.max} this week" }) {
+        if (!p.enabled) Caption("Weekly pitches are off on the kiosk.")
+        val s = p.score
+        if (s != null && s.count > 0) {
+            val parts = mutableListOf("${s.count} pitch${if (s.count == 1) "" else "es"}")
+            if (s.avgReturnPct != null) parts += "avg ${StockFormat.pct(s.avgReturnPct)} since pitch" + (s.avgExcessPct?.let { " (${StockFormat.pts(it)} vs SPY)" } ?: "")
+            if (s.hitRatePct != null) parts += "beat SPY ${StockFormat.weight(s.hitRatePct, 0)}"
+            Text(parts.joinToString(" · "), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, style = Num, color = upDown(s.avgExcessPct).takeIf { s.avgExcessPct != null } ?: Color.White)
+            Caption(listOf("${s.bought} bought", "${s.watched} watching", "${s.passed} passed", "${s.open} open").joinToString(" · ") +
+                (if (s.measured < s.count) " · ${s.measured} with prices" else ""))
+        } else Caption("No pitches yet: one a week for each eligible account, each sent to Workstream for your decision.")
+        if (p.writing) Text("Writing a pitch…", fontSize = 14.sp, color = SideCarColors.Amber)
+        p.lastError?.takeIf { it.isNotBlank() }?.let { Caption("Last try failed: $it", SideCarColors.Amber) }
+        if (p.latest.isNotEmpty()) {
+            Text("This week", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            p.latest.forEach { PitchItem(it) }
+        } else if (p.enabled) Caption("No pitch this week yet.")
+        val needTag = p.accounts.filter { it.eligibility == "needstag" }
+        if (needTag.isNotEmpty()) Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(onClick = actions.retirement), verticalAlignment = Alignment.CenterVertically) {
+            Text("Needs tagging: " + needTag.joinToString(", ") { it.name }, Modifier.weight(1f), fontSize = 14.sp, color = SideCarColors.Amber)
+            Text("Set in Retirement ›", fontSize = 14.sp, color = SideCarColors.Cobalt, fontWeight = FontWeight.SemiBold)
+        }
+        val employer = p.accounts.filter { it.eligibility == "employerplan" }
+        if (employer.isNotEmpty()) Caption("Skipped (401(k)): " + employer.joinToString(", ") { it.name })
+        val latestIds = p.latest.map { it.id }.toSet()
+        val history = p.history.filter { it.id !in latestIds }.take(8)
+        if (history.isNotEmpty()) {
+            Text("Earlier", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            history.forEach { h ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(h.symbol ?: "--", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Caption(listOfNotNull(h.account, h.created?.let { StockFormat.date(it) }, decisionLabel(h.decision)).joinToString(" · "))
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        NumText(h.returnPct?.let { StockFormat.arrowPct(it) } ?: "--", size = 14.sp, color = upDown(h.returnPct))
+                        NumText(h.excessPct?.let { StockFormat.pts(it) + " vs SPY" } ?: "", size = 12.sp, color = upDown(h.excessPct))
+                    }
+                }
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Chip(if (actions.running) "Asking…" else "Pitch now", color = SideCarColors.Cobalt, enabled = p.enabled && eligible.isNotEmpty() && !actions.running && !p.writing) {
+                if (eligible.size == 1) actions.pitchNow(eligible.first().id) else picking = true
+            }
+            if (onWorkStream != null) Chip("Open Workstream", onClick = onWorkStream)
+        }
+        if (p.enabled && eligible.isEmpty()) Caption("No account can be pitched right now (tag accounts in Retirement; 401(k)-style and empty accounts are skipped).")
+        actions.note?.let { Text(it, fontSize = 13.sp, color = SideCarColors.Amber) }
+        Caption("Ideas to research, not personal investment advice. SideCar never trades: Workstream only records your decision.")
+    }
+    if (picking) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { picking = false },
+        title = { Text("Pitch for which account?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                eligible.forEach { a ->
+                    Column(Modifier.fillMaxWidth().heightIn(min = 52.dp).background(SideCarColors.PanelBorder).clickable { picking = false; actions.pitchNow(a.id) }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(a.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Caption(listOfNotNull(a.taxLabel, a.owner, if (a.pitchedThisWeek) "pitched this week" else null).joinToString(" · "))
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { androidx.compose.material3.TextButton(onClick = { picking = false }) { Text("Cancel") } },
+        containerColor = SideCarColors.Panel,
+    )
+}
+
+/** Which pitch / idea cards are open, for the app session. */
+private object PitchOpenMemory { val open = mutableSetOf<String>() }
+
+@Composable
+private fun PitchItem(p: app.sidecarmonitor.data.StPitch) {
+    var open by remember(p.id) { mutableStateOf(p.id in PitchOpenMemory.open) }
+    val uri = LocalUriHandler.current
+    Column(Modifier.fillMaxWidth().background(SideCarColors.PanelBorder.copy(alpha = 0.45f)).clickable {
+        open = !open; if (open) PitchOpenMemory.open += p.id else PitchOpenMemory.open -= p.id
+    }.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(listOfNotNull(p.symbol?.takeIf { it.isNotBlank() }, p.name?.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { if (p.status == "writing") "Writing…" else "No pick" },
+                Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            StatusChip(p.status, p.decision)
+            Text(if (open) "▲" else "▼", fontSize = 13.sp, color = SideCarColors.Muted)
+        }
+        Caption(listOfNotNull(p.account, p.sector?.takeIf { it.isNotBlank() }, p.confidence?.takeIf { it.isNotBlank() }?.let { "$it confidence" }).joinToString(" · "))
+        if (p.status == "error" || p.status == "none") p.error?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 13.sp, color = SideCarColors.Amber) }
+        if (p.status == "uncertain") Caption("Workstream was slow to answer; check it there (it won't be sent again).", SideCarColors.Amber)
+        p.thesis?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 14.sp, lineHeight = 19.sp) }
+        val size = listOfNotNull(
+            p.sizePct?.takeIf { it > 0 }?.let { "Size " + StockFormat.weight(it) + (p.starterPct?.takeIf { s -> s > 0 }?.let { s -> " (starter ${StockFormat.weight(s)})" } ?: "") },
+            p.amount?.takeIf { it > 0 }?.let { "≈ " + StockFormat.whole(it) },
+        ).joinToString(" · ")
+        if (size.isNotBlank()) Text(size, fontSize = 14.sp, style = Num)
+        p.funding?.takeIf { it.isNotBlank() }?.let { Caption("Funding: $it") }
+        sincePitch(p)?.let { Text("Since pitch " + it, fontSize = 13.sp, color = upDown(p.excessPct ?: p.returnPct), style = Num) }
+        if (open) {
+            Labeled("Fit", p.fit)
+            if (p.facts.isNotEmpty()) {
+                Text("Facts", fontSize = 12.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
+                p.facts.forEach { Text("• $it", fontSize = 14.sp, lineHeight = 19.sp) }
+            }
+            Labeled("Valuation", p.valuation)
+            if (p.catalysts.isNotEmpty()) {
+                Text("Catalysts", fontSize = 12.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
+                p.catalysts.forEach { c -> Text("• " + listOfNotNull(c.`when`?.takeIf { it.isNotBlank() }, c.what).joinToString(": "), fontSize = 14.sp) }
+            }
+            if (p.cases.isNotEmpty()) {
+                Text("Bull / base / bear", fontSize = 12.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
+                p.cases.forEach { c ->
+                    val color = when (c.name) { "bull" -> SideCarColors.Ok; "bear" -> SideCarColors.Alert; else -> Color.White }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text((c.name ?: "").replaceFirstChar { it.uppercase() }, Modifier.width(48.dp), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = color)
+                        NumText(StockFormat.money(c.target), Modifier.width(92.dp), size = 14.sp, align = TextAlign.Start)
+                        NumText(c.probability?.let { StockFormat.weight(it * 100, 0) } ?: "--", Modifier.width(48.dp), size = 14.sp)
+                    }
+                    c.thesis?.takeIf { it.isNotBlank() }?.let { Caption("   $it") }
+                }
+                p.entryPrice?.let { Caption("Price at pitch ${StockFormat.money(it)}" + (p.priceNow?.let { n -> " · now ${StockFormat.money(n)}" } ?: "")) }
+            }
+            Labeled("Risks", p.risks)
+            Labeled("I'm wrong if", p.wrongIf)
+            Labeled("Entry plan", p.entryPlan)
+            if (p.sources.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                p.sources.forEach { src -> Chip(src.title.ifBlank { "Source" }) { runCatching { uri.openUri(src.url) } } }
+            }
+            if (p.rejected.isNotEmpty()) Caption("Also looked at: " + p.rejected.joinToString("; "))
+            if (p.monitorTurnedOn) Caption("Position monitor turned on for ${p.symbol}.")
+        }
+    }
+}
+
+/**
+ * Options ideas: a few option trades a week for accounts with options turned on (Account settings), within each one's
+ * approval level. The score, this week's ideas with their numbers (tap for the chain quotes and the management plan),
+ * the history with outcomes, Build now (live) and Open Workstream.
+ */
+@Composable
+private fun OptionsIdeasCard(o: app.sidecarmonitor.data.StOptionsIdeas, actions: PitchActions, onWorkStream: (() -> Unit)?) {
+    InsightCard("Options ideas", "options-ideas", trailing = o.budget?.takeIf { it.max > 0 }?.let { "${it.used} of ${it.max} this week" }) {
+        if (!o.enabled) Caption("Options ideas are off on the kiosk.")
+        val s = o.score
+        if (s != null && s.count > 0) {
+            val parts = mutableListOf("${s.count} idea${if (s.count == 1) "" else "s"}", "${s.settled} settled")
+            if (s.winRatePct != null) parts += "won ${StockFormat.weight(s.winRatePct, 0)}"
+            if (s.avgReturnPct != null) parts += "avg ${StockFormat.pct(s.avgReturnPct)}"
+            Text(parts.joinToString(" · "), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, style = Num)
+            Caption(listOfNotNull("${s.placed} placed", "${s.passed} passed", if (s.assigned > 0) "${s.assigned} assigned" else null,
+                s.placedPnl?.takeIf { s.placed > 0 }?.let { "placed P/L ${StockFormat.signedWhole(it)}" }).joinToString(" · "))
+        } else Caption("No options ideas yet: they come weekly, each sent to Workstream for your decision.")
+        if (o.accounts.isEmpty()) Text("Turn on options in an account's … > Account settings.", fontSize = 14.sp, color = SideCarColors.Amber)
+        else Caption("Accounts: " + o.accounts.joinToString(", ") { "${it.name} (L${it.level})" })
+        if (o.writing) Text("Building options ideas…", fontSize = 14.sp, color = SideCarColors.Amber)
+        o.lastError?.takeIf { it.isNotBlank() }?.let { Caption("Last try failed: $it", SideCarColors.Amber) }
+        o.lastNote?.takeIf { it.isNotBlank() }?.let { Caption(it) }
+        if (o.latest.isNotEmpty()) {
+            Text("This week", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            o.latest.forEach { OptionIdeaItem(it) }
+        }
+        val latestIds = o.latest.map { it.id }.toSet()
+        val history = o.history.filter { it.id !in latestIds }.take(8)
+        if (history.isNotEmpty()) {
+            Text("Earlier", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            history.forEach { h ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(listOfNotNull(h.symbol, h.strategyLabel).joinToString(" · "), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Caption(listOfNotNull(h.account, h.expiration?.let { "exp " + StockFormat.date(it) }, decisionLabel(h.decision)).joinToString(" · "))
+                    }
+                    val out = h.outcome
+                    Column(horizontalAlignment = Alignment.End) {
+                        NumText(out?.pnl?.let { StockFormat.signedWhole(it) } ?: "--", size = 14.sp, color = upDown(out?.pnl))
+                        Text(out?.result ?: "Not settled", fontSize = 12.sp, color = SideCarColors.Muted, maxLines = 1)
+                    }
+                }
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (!o.thisWeekDone) Chip(if (actions.running) "Asking…" else "Build now", color = SideCarColors.Cobalt,
+                enabled = o.enabled && o.accounts.isNotEmpty() && !actions.running && !o.writing, onClick = actions.buildOptions)
+            if (onWorkStream != null) Chip("Open Workstream", onClick = onWorkStream)
+        }
+        actions.note?.let { Text(it, fontSize = 13.sp, color = SideCarColors.Amber) }
+        Caption("Options can lose more than expected; check each trade at your broker. SideCar never trades.")
+    }
+}
+
+@Composable
+private fun OptionIdeaItem(i: app.sidecarmonitor.data.StOptionIdea) {
+    var open by remember(i.id) { mutableStateOf(i.id in PitchOpenMemory.open) }
+    Column(Modifier.fillMaxWidth().background(SideCarColors.PanelBorder.copy(alpha = 0.45f)).clickable {
+        open = !open; if (open) PitchOpenMemory.open += i.id else PitchOpenMemory.open -= i.id
+    }.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text((i.strategyLabel ?: i.strategy ?: "Idea") + " on " + listOfNotNull(i.symbol, i.account).joinToString(" · "),
+                Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            StatusChip(i.status, i.decision)
+            Text(if (open) "▲" else "▼", fontSize = 13.sp, color = SideCarColors.Muted)
+        }
+        i.trade?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 14.sp, style = Num) }
+        Caption(listOfNotNull(i.name, i.expiration?.let { "exp ${StockFormat.date(it)} (${i.dte} days)" }, "${i.contracts} contract${if (i.contracts == 1) "" else "s"}", "level ${i.level}").joinToString(" · "))
+        i.netPremium?.let { n -> Text((if (n >= 0) "Net credit " else "Net debit ") + StockFormat.money(kotlin.math.abs(n)) + " per share", fontSize = 14.sp, style = Num) }
+        Text(listOfNotNull(i.pop?.let { "POP ${StockFormat.weight(it, 0)}" }, i.assignment?.let { "assignment ${StockFormat.weight(it, 0)}" },
+            i.yieldPct?.let { "yield ${StockFormat.weight(it, 2)}" }, i.annualizedPct?.let { "annualized ${StockFormat.weight(it, 1)}" }).joinToString(" · "), fontSize = 14.sp, style = Num)
+        Text("Max profit " + (i.maxProfit?.let { StockFormat.whole(it) } ?: "unlimited") + " · max loss " + (i.maxLoss?.let { StockFormat.whole(it) } ?: "unlimited"),
+            fontSize = 14.sp, style = Num, color = if (i.maxLoss == null) SideCarColors.Amber else Color.White)
+        if (i.breakevens.isNotEmpty()) Caption("Breakeven " + i.breakevens.joinToString(", ") { StockFormat.money(it) })
+        Caption(listOfNotNull(i.ivNow?.let { "IV ${StockFormat.weight(it, 1)}" },
+            if (i.ivRank != null) "IV rank ${us("%.0f", i.ivRank)}" + (i.ivPercentile?.let { " (pctl ${us("%.0f", it)})" } ?: "") else "IV rank building, ${i.ivDays} days",
+            i.hv30?.let { "HV30 ${StockFormat.weight(it, 1)}" }).joinToString(" · "))
+        i.capital?.takeIf { it > 0 }?.let { Caption("Collateral ${StockFormat.whole(it)}" + (i.collateralPct?.let { c -> " (${StockFormat.weight(c, 1)} of the account)" } ?: "")) }
+        Caption(listOfNotNull(i.netDelta?.let { "Δ ${us("%+.2f", it)}" }, i.thetaPerDay?.let { "θ ${StockFormat.signedMoney(it)}/day" },
+            i.vegaPerPoint?.let { "vega ${StockFormat.signedMoney(it)}/pt" }).joinToString(" · "))
+        i.flags.forEach { Text("⚠ $it", fontSize = 13.sp, color = SideCarColors.Amber) }
+        i.rationale?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 14.sp, lineHeight = 19.sp) }
+        val rec = i.recommendation?.takeIf { it.isNotBlank() }
+        if (rec != null) Text("Recommendation: " + when (rec) { "place" -> "Place"; "adjust" -> "Adjust"; "pass" -> "Pass"; else -> rec } +
+            (i.confidence?.takeIf { it.isNotBlank() }?.let { " · $it confidence" } ?: ""), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+            color = when (rec) { "pass" -> SideCarColors.Muted; "adjust" -> SideCarColors.Amber; else -> Color.White })
+        i.adjust?.takeIf { it.isNotBlank() }?.let { Caption("Adjust: $it") }
+        i.outcome?.let { out -> Text("Outcome: " + listOfNotNull(out.result, out.pnl?.let { StockFormat.signedWhole(it) }, out.returnPct?.let { StockFormat.pct(it) },
+            out.expiryPrice?.let { "at ${StockFormat.money(it)}" }).joinToString(" · "), fontSize = 13.sp, color = upDown(out.pnl), style = Num) }
+        if (open) {
+            if (i.quotes.isNotEmpty()) {
+                Text("Quotes", fontSize = 12.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row {
+                            listOf("Contract" to 110, "Bid" to 60, "Ask" to 60, "OI" to 64, "Vol" to 60, "IV" to 56, "Delta" to 56).forEach { (h, w) ->
+                                Text(h, Modifier.width(w.dp), fontSize = 12.sp, color = SideCarColors.Muted, textAlign = if (h == "Contract") TextAlign.Start else TextAlign.End)
+                            }
+                        }
+                        i.quotes.forEach { q ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                NumText(listOfNotNull(q.strike?.let { us("%.2f", it).trimEnd('0').trimEnd('.') }, q.type?.firstOrNull()?.uppercaseChar()?.toString()).joinToString(""),
+                                    Modifier.width(110.dp), size = 13.sp, align = TextAlign.Start)
+                                NumText(StockFormat.num(q.bid), Modifier.width(60.dp), size = 13.sp)
+                                NumText(StockFormat.num(q.ask), Modifier.width(60.dp), size = 13.sp)
+                                NumText(StockFormat.volume(q.openInterest), Modifier.width(64.dp), size = 13.sp)
+                                NumText(StockFormat.volume(q.volume), Modifier.width(60.dp), size = 13.sp)
+                                NumText(q.iv?.let { StockFormat.weight(if (it <= 5) it * 100 else it, 0) } ?: "--", Modifier.width(56.dp), size = 13.sp)
+                                NumText(q.delta?.let { us("%.2f", it) } ?: "--", Modifier.width(56.dp), size = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            Labeled("Fit", i.fit)
+            Labeled("Management plan", i.management)
+        }
     }
 }
 
