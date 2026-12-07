@@ -222,7 +222,7 @@ public sealed partial class StocksPage
         p.Children.Add(head);
 
         if (c.Verdict is { Length: > 0 } verdict)
-            p.Children.Add(new TextBlock { Text = verdict, FontSize = Font("FontTitle"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) });
+            p.Children.Add(Tick(new TextBlock { Text = verdict, FontSize = Font("FontTitle"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) }));
         if (c.Changes.Count > 0)
         {
             p.Children.Add(Label("What I'd change" + (c.ChangesAsOf is { } at ? " · " + at.ToString(at.Date == DateTime.Today ? "h:mm tt" : "ddd MMM d", Us) : "")));
@@ -232,7 +232,7 @@ public sealed partial class StocksPage
                 n++;
                 var row = new StackPanel { Spacing = 4 };
                 var num = new TextBlock { Text = $"{n}.", FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, Foreground = Res<Brush>("AccentText"), VerticalAlignment = VerticalAlignment.Top };
-                var title = new TextBlock { Text = ch.Title, FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) };
+                var title = Tick(new TextBlock { Text = ch.Title, FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) });
                 var tg = new Grid { ColumnSpacing = 10 };
                 tg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 tg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -244,7 +244,7 @@ public sealed partial class StocksPage
                 Grid.SetColumn(chip, 2);
                 tg.Children.Add(chip);
                 row.Children.Add(tg);
-                if (ch.Why.Length > 0) row.Children.Add(Text(ch.Why, "FontCaption", "MutedText"));
+                if (ch.Why.Length > 0) row.Children.Add(TText(ch.Why, "FontCaption", "MutedText"));
                 if (ch.Tradeoff.Length > 0) row.Children.Add(Caption("Trade-off: " + ch.Tradeoff, "MutedText"));
                 if (ch.Ask.Length > 0) row.Children.Add(Caption("Ask your CPA / advisor: " + ch.Ask, "MutedText"));
                 if (ch.ChangeMyMind.Length > 0) row.Children.Add(Caption("What would change my mind: " + ch.ChangeMyMind, "MutedText"));
@@ -283,14 +283,14 @@ public sealed partial class StocksPage
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.Children.Add(Chip(c.Severity.ToUpperInvariant(), SeverityBrush(c.Severity)));
-        var title = new TextBlock { Text = c.Title, FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), VerticalAlignment = VerticalAlignment.Center };
+        var title = Tick(new TextBlock { Text = c.Title, FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), VerticalAlignment = VerticalAlignment.Center });
         Grid.SetColumn(title, 1);
         head.Children.Add(title);
         s.Children.Add(head);
-        s.Children.Add(Text(c.Detail, "FontCaption", "MutedText"));
+        s.Children.Add(TText(c.Detail, "FontCaption", "MutedText"));
         var rec = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = Font("FontCaption"), Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) };
         rec.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "What I'd do: ", FontWeight = FontWeights.SemiBold });
-        rec.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = c.Recommendation });
+        TickerText.AddText(rec, rec.Inlines, c.Recommendation);
         s.Children.Add(rec);
         var meta = $"{c.Category} · {c.Confidence} confidence" + (c.Accounts.Count > 0 ? " · " + string.Join(", ", c.Accounts) : "");
         s.Children.Add(Caption(meta, "MutedText"));
@@ -394,7 +394,7 @@ public sealed partial class StocksPage
         }
         p.Children.Add(head);
         if (s.Text is { Length: > 0 } text)
-            p.Children.Add(new TextBlock { Text = text, FontSize = Font("FontBody"), TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), LineHeight = Font("FontBody") * 1.35 });
+            p.Children.Add(Tick(new TextBlock { Text = text, FontSize = Font("FontBody"), TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), LineHeight = Font("FontBody") * 1.35 }));
         else
             p.Children.Add(Caption(s.Status switch
             {
@@ -405,7 +405,7 @@ public sealed partial class StocksPage
         if (s.Watch.Count > 0)
         {
             p.Children.Add(Label("Watch next"));
-            foreach (var w in s.Watch) p.Children.Add(Text("• " + w, "FontCaption", "MutedText"));
+            foreach (var w in s.Watch) p.Children.Add(TText("• " + w, "FontCaption", "MutedText"));
         }
         if (s.Sources.Count > 0)
         {
@@ -663,7 +663,7 @@ public sealed partial class StocksPage
         if (m.Items.Count == 0)
             p.Children.Add(Caption(m.Monitored == 0 ? "Turn Monitor on for a holding (open it from Accounts) and SideCar watches it like a portfolio manager." : "No findings in the last two weeks: nothing needed your attention.", "MutedText"));
         foreach (var f in m.Items.Take(5))
-            p.Children.Add(Text($"{f.At.ToString(f.At.Date == DateTime.Today ? "h:mm tt" : "MMM d", Us)} · {f.Title}", "FontCaption", f.Card.StartsWith("decision", StringComparison.Ordinal) ? "TileAmber" : "MutedText"));
+            p.Children.Add(TText($"{f.At.ToString(f.At.Date == DateTime.Today ? "h:mm tt" : "MMM d", Us)} · {f.Title}", "FontCaption", f.Card.StartsWith("decision", StringComparison.Ordinal) ? "TileAmber" : "MutedText"));
         if (m.Items.Count > 0 && WorkStreamRequested is { } open) p.Children.Add(Btn("", "Open Workstream", "PanelBorder", open));
         return Panel(p);
     }

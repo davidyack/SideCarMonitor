@@ -94,7 +94,7 @@ public sealed partial class ScheduledPage : UserControl
         panel.Children.Add(Caption(meta, "MutedText"));
         if (j.OriginalRequest.Length > 0) panel.Children.Add(Caption($"You asked: “{ScheduledJobRules.Short(j.OriginalRequest, 240)}”", "MutedText"));
         if (j.LastResult.Length > 0)
-            panel.Children.Add(Caption($"Last ({j.LastRun:ddd h:mm tt}): {j.LastResult}" + (j.LastDeliveredTo.StartsWith("activity", StringComparison.Ordinal) ? " · Workstream was down, see Activity" : ""),
+            panel.Children.Add(TickerCaption($"Last ({j.LastRun:ddd h:mm tt}): {j.LastResult}" + (j.LastDeliveredTo.StartsWith("activity", StringComparison.Ordinal) ? " · Workstream was down, see Activity" : ""),
                 j.LastStatus is "error" or "missed" ? "AlertBrush" : "MutedText"));
         if (j.Active)
         {
@@ -134,6 +134,13 @@ public sealed partial class ScheduledPage : UserControl
         if (_armed is null) return;
         _armed = null;
         Render();
+    }
+
+    private static TextBlock TickerCaption(string text, string brush)
+    {
+        var tb = Caption(text, brush);
+        TickerText.Set(tb, text);
+        return tb;
     }
 
     private static TextBlock Caption(string text, string brush) => new()

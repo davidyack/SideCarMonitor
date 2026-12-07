@@ -164,7 +164,7 @@ public sealed partial class ActivityPage : UserControl
     private void ShowDetailText(MotionEvent ev)
     {
         DetailAi.Text = ev.IsCamera ? (ev.VerdictText.Length > 0 ? $"AI: {ev.VerdictText}" : "") : (ev.Alert ? "Worth a look" : "");
-        DetailDescription.Text = ev.Description;
+        TickerText.Set(DetailDescription, ev.Description);
         DetailDescription.Visibility = ev.HasDescription ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -174,10 +174,10 @@ public sealed partial class ActivityPage : UserControl
         _selected = ev;
         PickText.Visibility = Visibility.Collapsed;
         DetailScroll.Visibility = Visibility.Visible;
-        DetailTitle.Text = $"{ev.Label} \u00B7 {ev.CameraName}";
-        DetailWhen.Text = ev.IsCamera
+        TickerText.Set(DetailTitle, $"{ev.Label} \u00B7 {ev.CameraName}");
+        TickerText.Set(DetailWhen, ev.IsCamera
             ? $"{ev.Start:dddd h:mm:ss tt} \u00B7 lasted {ev.DurationText}"
-            : $"{ev.Start:dddd h:mm:ss tt}" + (ev.Detail.Length > 0 ? $" \u00B7 {ev.Detail}" : "");
+            : $"{ev.Start:dddd h:mm:ss tt}" + (ev.Detail.Length > 0 ? $" \u00B7 {ev.Detail}" : ""));
         ShowDetailText(ev);
         WatchLiveButton.Visibility = ev.IsCamera && ev.CameraIndex >= 0 ? Visibility.Visible : Visibility.Collapsed;
 

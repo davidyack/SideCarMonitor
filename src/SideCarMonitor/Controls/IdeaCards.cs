@@ -335,8 +335,8 @@ public static class IdeaCards
             var at = 0;
             foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(line, @"\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?://[^)\s]+)\)|(https?://[^\s)]+)"))
             {
-                if (m.Index > at) t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = line[at..m.Index] });
-                if (m.Groups[1].Success) t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = m.Groups[1].Value, FontWeight = FontWeights.SemiBold });
+                if (m.Index > at) TickerText.AddText(t, t.Inlines, line[at..m.Index]);
+                if (m.Groups[1].Success) { var bold = new Microsoft.UI.Xaml.Documents.Span { FontWeight = FontWeights.SemiBold }; TickerText.AddText(t, bold.Inlines, m.Groups[1].Value); t.Inlines.Add(bold); }
                 else if (m.Groups[2].Success) t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = m.Groups[2].Value, FontFamily = new FontFamily("Consolas") });
                 else
                 {
@@ -349,7 +349,7 @@ public static class IdeaCards
                 }
                 at = m.Index + m.Length;
             }
-            if (at < line.Length) t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = line[at..] });
+            if (at < line.Length) TickerText.AddText(t, t.Inlines, line[at..]);
             panel.Children.Add(t);
         }
         return panel;

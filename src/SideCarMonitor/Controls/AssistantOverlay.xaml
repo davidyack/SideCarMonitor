@@ -120,7 +120,7 @@
                             <Border Background="{x:Bind Background}" HorizontalAlignment="{x:Bind Alignment}"
                                     CornerRadius="{StaticResource SmallCorner}" Padding="{StaticResource LabelPadding}">
                                 <StackPanel Spacing="{StaticResource SmallGap}">
-                                    <TextBlock Text="{x:Bind Text, Mode=OneWay}" FontSize="{StaticResource FontBody}"
+                                    <TextBlock local:TickerText.Text="{x:Bind Text, Mode=OneWay}" FontSize="{StaticResource FontBody}"
                                                TextWrapping="Wrap" IsTextSelectionEnabled="False" />
                                     <Border Visibility="{x:Bind LocalVisibility}" HorizontalAlignment="Left" Background="{StaticResource TileInk}"
                                             CornerRadius="{StaticResource SmallCorner}" Padding="{StaticResource LabelPadding}">

@@ -937,7 +937,7 @@ public sealed partial class MainWindow : Window
     {
         _shownBrief = b;
         BriefTitle.Text = b?.Title ?? "No brief yet";
-        BriefText.Text = b?.Text ?? "Briefs are made at 8 AM and 8 PM. Tap Make it now for one now.";
+        Controls.TickerText.Set(BriefText, b?.Text ?? "Briefs are made at 8 AM and 8 PM. Tap Make it now for one now.");
         BriefRemake.Content = "Make it now";
         BriefRemake.IsEnabled = true;
         BriefPopup.Visibility = Visibility.Visible;
@@ -985,7 +985,7 @@ public sealed partial class MainWindow : Window
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            BriefText.Text += $"\n\n(Couldn't play: {ex.Message})";
+            BriefText.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = $"\n\n(Couldn't play: {ex.Message})" });
             StopBriefSpeech();
         }
     }

@@ -113,13 +113,26 @@ public sealed partial class MainWindow
         StocksView.OptionIdeas = _optionsIdeas;
         _stockTools!.Pitches = () => _weeklyPitch;
         _stockTools!.OptionIdeas = () => _optionsIdeas;
+        // Tap-a-ticker: tickers in chat, Workstream, Activity and Stocks texts open a small info card.
+        _tickers = new TickerBriefs(stocks) { Insights = () => _stocksInsights, Pitches = () => _weeklyPitch };
+        stocks.Changed += _tickers.Invalidate;
+        Controls.TickerText.Briefs = _tickers;
+        Controls.TickerText.OpenInStocks = (sym, pid) => { ShowStocks(); StocksView.OpenSymbol(sym, pid); };
+        Controls.TickerText.OpenScenarios = (sym, pid) =>
+        {
+            ShowStocks();
+            StocksView.OpenDrill($"/api/stocks/scenarios/{Uri.EscapeDataString(sym)}?portfolio={Uri.EscapeDataString(pid)}");
+        };
+        Controls.TickerText.Ask = text => Assistant.OpenWithText(text);
         if (_gateway is not null)
         {
+            _gateway.Tickers = _tickers;
             _gateway.PositionFiles = _positionFiles; _gateway.Monitor = _positionMonitor; _gateway.Insights = _stocksInsights; _gateway.Drilldowns = _drilldowns;
             _gateway.Pitches = _weeklyPitch; _gateway.OptionIdeas = _optionsIdeas;
         }
     }
 
+    private TickerBriefs? _tickers;
     private WeeklyPitch? _weeklyPitch;
     private OptionsIdeas? _optionsIdeas;
 

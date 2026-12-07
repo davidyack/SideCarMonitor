@@ -114,7 +114,7 @@ public sealed partial class StocksPage
         var title = status == "writing" ? $"Writing a pitch for {JS(pitch, "account")}…"
             : status is "none" or "error" ? $"No pitch for {JS(pitch, "account")} this time"
             : $"{JS(pitch, "symbol")} · {JS(pitch, "name") ?? ""}";
-        head.Children.Add(new TextBlock { Text = title, FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) });
+        head.Children.Add(Tick(new TextBlock { Text = title, FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) }));
         if (status is "sent" or "uncertain" or "activity")
         {
             var chip = Chip(DecisionLabel(JS(pitch, "decision")), DecisionBrush(JS(pitch, "decision")));
@@ -129,21 +129,21 @@ public sealed partial class StocksPage
             return CardBorder(s, "PanelBorder");
         }
         if (status == "writing") return CardBorder(s, "TileCobalt");
-        s.Children.Add(Text(JS(pitch, "thesis") ?? "", "FontCaption", "MutedText"));
+        s.Children.Add(TText(JS(pitch, "thesis") ?? "", "FontCaption", "MutedText"));
         s.Children.Add(Caption($"{JS(pitch, "account")} · {JS(pitch, "sector")} · size ~{JD(pitch, "sizePct"):0.#}% (starter {JD(pitch, "starterPct"):0.#}%, ~{Usd(JD(pitch, "amount"))}) · {JS(pitch, "confidence")} confidence", "MutedText"));
         if (JS(pitch, "funding") is { } f) s.Children.Add(Caption("Funding: " + f, "MutedText"));
         if (JD(pitch, "returnPct") is { } ret) s.Children.Add(Caption($"Since the pitch: {Signed(ret)} (SPY {Signed(JD(pitch, "spyPct"))})", "MutedText"));
         if (open)
         {
-            if (JS(pitch, "fit") is { } fit) s.Children.Add(Text("Why it fits: " + fit, "FontCaption", "MutedText"));
+            if (JS(pitch, "fit") is { } fit) s.Children.Add(TText("Why it fits: " + fit, "FontCaption", "MutedText"));
             foreach (var fact in JA(pitch, "facts")) s.Children.Add(Caption("• " + fact, "MutedText"));
-            if (JS(pitch, "valuation") is { } val) s.Children.Add(Text("Valuation: " + val, "FontCaption", "MutedText"));
+            if (JS(pitch, "valuation") is { } val) s.Children.Add(TText("Valuation: " + val, "FontCaption", "MutedText"));
             var cats = JA(pitch, "catalysts").Select(c => $"{JS(c, "when")}: {JS(c, "what")}").ToList();
             if (cats.Count > 0) s.Children.Add(Caption("Catalysts: " + string.Join("; ", cats), "MutedText"));
             foreach (var cs in JA(pitch, "cases"))
                 s.Children.Add(Caption($"{JS(cs, "name")} {UsdPx(JD(cs, "target"))} ({(JD(cs, "probability") ?? 0) * 100:0}%): {JS(cs, "thesis")}", JS(cs, "name") == "bear" ? "TileAmber" : "MutedText"));
-            if (JS(pitch, "risks") is { } risks) s.Children.Add(Caption("Risks: " + risks, "MutedText"));
-            if (JS(pitch, "wrongIf") is { } w) s.Children.Add(Caption("Wrong if: " + w, "MutedText"));
+            if (JS(pitch, "risks") is { } risks) s.Children.Add(TCaption("Risks: " + risks, "MutedText"));
+            if (JS(pitch, "wrongIf") is { } w) s.Children.Add(TCaption("Wrong if: " + w, "MutedText"));
             if (JS(pitch, "entryPlan") is { } e) s.Children.Add(Caption("Entry: " + e, "MutedText"));
             var src = JA(pitch, "sources").Select(x => JS(x, "title")).Where(t => t is not null).Take(5).ToList();
             if (src.Count > 0) s.Children.Add(Caption("Sources: " + string.Join(" · ", src), "AccentText"));
@@ -219,8 +219,8 @@ public sealed partial class StocksPage
         Grid.SetColumn(chip, 1);
         head.Children.Add(chip);
         s.Children.Add(head);
-        s.Children.Add(Text(JS(idea, "trade") ?? "", "FontCaption", "MutedText"));
-        s.Children.Add(Text(JS(idea, "fit") ?? "", "FontCaption", "MutedText"));
+        s.Children.Add(TText(JS(idea, "trade") ?? "", "FontCaption", "MutedText"));
+        s.Children.Add(TText(JS(idea, "fit") ?? "", "FontCaption", "MutedText"));
         var net = JD(idea, "netPremium") ?? 0;
         s.Children.Add(Caption($"Net {(net >= 0 ? "credit" : "debit")} {UsdPx(Math.Abs(net))}/share · profit chance {JD(idea, "pop"):0}% · assignment {JD(idea, "assignment")?.ToString("0", Us) ?? "n/a"}%" +
                                (JD(idea, "yieldPct") is { } y ? $" · {y:0.00}% ({JD(idea, "annualizedPct"):0}%/yr)" : ""), "MutedText"));
@@ -232,7 +232,7 @@ public sealed partial class StocksPage
         {
             var rec = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = Font("FontCaption"), Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) };
             rec.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = $"{(JS(idea, "recommendation") switch { "adjust" => "Adjust", "pass" => "Pass", _ => "Place it" })} ({JS(idea, "confidence")} confidence): ", FontWeight = FontWeights.SemiBold });
-            rec.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = rat + (JS(idea, "adjust") is { } adj && JS(idea, "recommendation") == "adjust" ? " → " + adj : "") });
+            TickerText.AddText(rec, rec.Inlines, rat + (JS(idea, "adjust") is { } adj && JS(idea, "recommendation") == "adjust" ? " → " + adj : ""));
             s.Children.Add(rec);
         }
         if (open)
