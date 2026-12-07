@@ -543,6 +543,8 @@ public sealed partial class RetirementView
         Grid.SetColumn(text, 1);
         hero.Children.Add(text);
         _body.Children.Add(Card(hero));
+        // Get on track: the centerpiece right under the gauge (RetirementView.OnTrack.cs).
+        _body.Children.Add(OnTrackSection(r));
         // The data-quality warnings are the checklist now (no duplicates); cross-check warnings stay inside it.
         _body.Children.Add(AccuracySection(r));
         if (ThisYearCard(r) is { } thisYear) _body.Children.Add(thisYear);

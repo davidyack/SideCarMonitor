@@ -13,7 +13,8 @@ kiosk, desk and phone/tablet. It lives in the Stocks page's **Retirement** tab.
 |---|---|
 | Tables (tax, Medicare, RMD, Colorado, LTC, capital markets, history) | `src/SideCarTasks/RetirementTables/*.json`, `history-returns.csv` (embedded) |
 | Engine (pure, unit tested) | `src/SideCarTasks/Retirement/` |
-| Tests | `tests/SideCarTasks.Tests/RetirementTests.cs` |
+| Tests | `tests/SideCarTasks.Tests/RetirementTests.cs` (+ `RetirementOnTrackTests.cs`, `RetirementAccuracyTests.cs`, ...) |
+| Get on track (solver) | `src/SideCarTasks/Retirement/OnTrack.cs`; views kiosk `Controls/RetirementView.OnTrack.cs`, desk `Pages/RetirementView.OnTrack.cs`, phone `ui/RetirementOnTrack.kt` |
 | Kiosk service (profile store, results cache, advisor report, Workstream cards, agent tools) | `src/SideCarMonitor/Services/RetirementService.cs`, `RetirementAdvisor.cs`, `RetirementTools.cs` |
 | Gateway | `src/SideCarMonitor/Services/Gateway.Retirement.cs` |
 | Kiosk UI | `src/SideCarMonitor/Controls/RetirementView.cs` (+ `.Start.cs`: Quick start, accuracy checklist) |
@@ -240,7 +241,49 @@ size, the conversion window, plan success vs the earliest claim, IRMAA), what wo
 yield, a market drop before claiming, working before FRA, an estimated benefit), and "claim now or wait a year" for
 anyone 62-70 not yet claimed (the rise, the cost, the break-even, the weighted value and success both ways; wait when
 it's worth more and success doesn't fall more than a point). Someone past the planned claiming age is treated as
-collecting. A full plan with the decision takes ~2 s on a desktop.
+collecting. A full plan with the decision and Get on track takes ~3 s on a desktop (Get on track ~0.6-0.8 s of it).
+
+**Get on track** (`OnTrack.Solve`, unit tested in `RetirementOnTrackTests.cs`) → `onTrack`, computed after the accuracy
+check in every full plan (not in quick runs). It answers "I'm at 31%, what do I do?" like a planner would:
+- **Target**: `profile.targetSuccess` (0.80 default; the apps offer 70 / 80 / 90% or any level 50-95%). It says what
+  success means (the money lasts to the planning age in X% of simulated futures; in the rest you'd cut back at some
+  point) and why 80% (with guardrail flexibility, fee-only planners commonly aim for 75-85%, not 100%).
+- **Accuracy caveat** (`OnTrack.Caveat`): unless accuracy is Detailed, the checklist items whose re-runs moved success
+  (Social Security ±25%, spending ±10%, pre-65 healthcare +50%; `ImproveItem.low/high`) are named with the range they
+  could move success; with a swing of 10+ points the apps put "Confirm these first" before the levers.
+- **Diagnosis** (`OnTrack.Diagnose`, from the base projection): spending vs guaranteed income in the first full retired
+  year (the withdrawal rate vs ~4%), years to bridge before the last Social Security claim and the share of the
+  portfolio they use, pre-65 healthcare person-years, loan payments in retirement, a defensive mix (< 40% stocks at
+  retirement), sequence risk (the year-one crash stress and the typical failing age), and planned spending above the 80%
+  sustainable level; the four weightiest.
+- **Single levers**, each solved on the same `min(comparePaths, 500)` futures so they compare like for like. The
+  solver's base success on those futures is set against the headline and the difference (pure sampling: the same seeds)
+  is carried over, so its numbers read on the headline's scale; the precision (±1.96·√(t(1-t)/n)) is stated.
+  Spend less (bisection to $500, discretionary first, up to 40%; also as % and per month), retire later per person still
+  working (integer search, up to 8 years / 75; the other spouse held), save more until retirement (bisection to $500, up
+  to $60k or half the pay; 401(k) room first per person: the year's elective limit + catch-up minus what's deferred, the
+  rest to taxable, `ScenarioChanges.SavingsSplit`), part-time pay after retiring (bisection to $1,000, up to $60k, for
+  the years until the primary's claim when 2-8, else 5; payroll tax taken off, earnings test not modeled), claiming ages
+  (the claiming decision's recommended pair, 70 for either / both; the first that reaches the target, recommended first,
+  else the best unless the recommended is within a point), the stock share at retirement (now ±10 / ±20 points, 20-90%;
+  shown as alternatives with their success, never as a promise, with a pointer to Stocks > Risk), home equity (the
+  largest property: the latest sale year from retirement that still reaches the target, buying a home for half the
+  price; the loan is paid off from the sale), guardrails (Guyton-Klinger: success, the worst-10% spending dip and typical
+  spending), and an inflation-adjusted annuity floor sized to the essential gap (illustrative payout
+  `ScenarioChanges.AnnuityPayout`: 5% at 65 for one life, +0.2 points a year older, -0.7 for two lives; capped at 40% of
+  savings; Try it only). A lever that can't reach the target in its range is marked "not enough on its own" with the
+  most it reaches; levers that reach are listed first, by pain.
+- **Balanced plan** (`Solver.Balance`): a lazy greedy search over small steps of the gentler levers (3% less spending =
+  pain 1, a year later = 2, $5k more saved = 1, $10k part-time = 1.5, guardrails = 1.5, the recommended claiming ages =
+  0.3, other ages = 1): each round takes the step with the most success per unit of pain (re-checking only the leader),
+  until the target is reached; an overshoot on spending is trimmed by bisection. It reports the steps, success, the
+  median ending wealth ([Total]) and lifetime tax vs the current plan. Downsizing, the mix and the annuity are left to
+  the single levers (bigger decisions).
+- Every lever carries its `changes` (a `ScenarioChanges`): Try it posts them to `/api/retirement/whatif`; Make it my plan
+  posts them to `/api/retirement/adopt`, which writes them into the profile (spending, retirement ages, claiming ages,
+  extra savings into 401(k) deferral / taxable savings, a "Part-time work" income stream, a sale year plus a "Next home"
+  goal, guardrails, the glide path) and recomputes. New what-if fields: `extraSavings`, `partTimeIncome`,
+  `partTimeYears`, `sellHomeYear`, `downsizePct`, `annuityAmount`.
 
 **Comparisons**: Social Security grid (62-70 × 62-70, ranked by after-tax legacy at the end of the plan; cumulative
 benefit curves at 62 / FRA / 70), Roth strategies, withdrawal orders, guardrails vs fixed, bucket with vs without.
@@ -328,6 +371,10 @@ the outbox with an Idempotency-Key; what-ifs are live-only (never queued).
   spouseRetireAge, spending (omit = typical), income, spouseIncome, device}` → `{ok, problems, updated}`; 400 `{ok: false,
   error}` for missing / bad birth dates or ages. Through the outbox. Keeps what the profile already has.
 - `POST /api/retirement/improve` `{item, action: skip|unskip|done|undone, device}` → `{ok}` (checklist; through the outbox).
+- `POST /api/retirement/adopt` `{changes?: ScenarioChanges, targetSuccess?: 0.5-0.95 (or 50-95), device}` → `{ok,
+  updated}`: Get on track's Make it my plan and the target. Only the lever fields can be adopted (retire / claiming ages,
+  spending, extraSavings, partTime*, sellHomeYear / downsizePct, guardrails, stockPctAtRetirement); anything else
+  (one-off conversions or expenses, assumptions, the annuity) is a 400. Through the outbox; recomputes like a save.
 - `GET /api/retirement/profile` → `{profile: RetirementProfile, portfolios: [{id, name, holdings, guessedTaxType,
   linked: {taxType, owner, include} | null}], taxTypes: [...], disclaimer}` (no portfolio values: those are totals).
 - `POST /api/retirement/profile` `{profile, device}` → `{ok, problems: [string], updated}`; stores it (stamps
@@ -335,7 +382,8 @@ the outbox with an Idempotency-Key; what-ifs are live-only (never queued).
 - `POST /api/retirement/whatif` `ScenarioChanges` (any subset: `retireAge`, `spouseRetireAge`, `spendingDelta`,
   `essential`, `discretionary`, `ssAge`, `spouseSsAge`, `returnAdjust` (fraction, or points if |x| ≥ 0.2),
   `inflation`, `convertThisYear`, `convertEachYear`, `conversionStrategy`, `conversionBracket`, `withdrawal`,
-  `guardrails`, `bucketYears`, `oneTimeExpense`, `oneTimeYear`, `lifeExpectancy`, `stockPctAtRetirement`) →
+  `guardrails`, `bucketYears`, `oneTimeExpense`, `oneTimeYear`, `lifeExpectancy`, `stockPctAtRetirement`,
+  `extraSavings`, `partTimeIncome`, `partTimeYears`, `sellHomeYear`, `downsizePct`, `annuityAmount`) →
   `ScenarioResult` (~1 s).
 - `GET /api/retirement/report` → `{status: none|writing|ready|error, at, markdown, error}`; `POST /api/retirement/report`
   → `{ok}` writes a fresh one (background `ret-` turn).
@@ -390,8 +438,14 @@ conversionRate, rmd, qcd, gainHarvestRoom, taxableIncome, magi, marginalRate, br
 medianSpendingGuardrails, rule}; `bucket` {years, target, cashNow, coveredYears, ladder [{year, need, guaranteed, gap,
 covered, source}], maturities [{name, date, value}], refillRule, successWith, successWithout};
 `stress` [{id, name, description, success, successDelta, ruinAge, survives, **endWealth**}];
-`accuracy` {score, level, summary, items / skipped [{id, title, detail, impact, swing, weight, section, action, link,
-status}], doneCount, totalCount, assumptions [{field, label, value, source, section, item}], warnings};
+`accuracy` {score, level, summary, items / skipped [{id, title, detail, impact, swing, low, high, weight, section,
+action, link, status}], doneCount, totalCount, assumptions [{field, label, value, source, section, item}], warnings};
+`onTrack` {available, target, success, onTrack, headline, whatSuccessMeans, targetNote, diagnosis [{id, title, detail,
+weight}], caveat {confirmFirst, text, low, high, items [{id, label, section, low, high}]} | null, levers [{id (spend|
+retire|retireSpouse|save|parttime|ss|mix|home|guardrails|annuity), title, summary, detail, reaches, notEnough, success,
+successDelta, amount, unit, pain, changes, canAdopt, adoptText, options [{label, success, chosen, changes}]}], balanced
+{steps, description, reaches, success, pain, **medianEndWealth**, lifetimeTax, lifetimeTaxDelta, changes, adoptText} |
+null, paths, precision, evaluations, note, spendingRoom}; `onTrackSeconds`;
 `rmds` [{year, age, amount, qcd}]; `allocation` {us, intl, bonds, cash, byType [{type, us, intl, bonds, cash}], glide
 [{age, stockPct}], note}; `location` {moves, suggested, annualSavings}; `taxLoss` [{symbol, account, loss, value,
 taxValue, washSaleRisk, note}]; `gainHarvest` [{year, room}]; `giving` {annual, qcdFromYear, qcdTaxSaved,
@@ -432,7 +486,7 @@ saveSurplus, conversionEnd (life|rmd)}, `assumptions` {inflation, returnAdjust, 
 stockPctAt85, paths, fatTails, model, ssDiscountRate (0.02), ssInvestReturn (0 = plan's)}, `giving` {annual, useQcd, otherItemized}, `estate` {beneficiariesReviewed,
 willReviewed, hasTrust, hasPoa, hasHealthcareDirective, lifeInsurance, legacyGoal}, `setupDone`, `setupMode`
 (quick|full), `spendingTypical`, `confirmed` [checklist ids whose section was saved], `skipped` [checklist ids using the
-estimate], `updated`, `updatedBy`, `version` (3). Stocks portfolios with no entry in `accounts` are linked automatically with the tax type guessed from
+estimate], `targetSuccess` (Get on track's target, 0.80), `updated`, `updatedBy`, `version` (3). Stocks portfolios with no entry in `accounts` are linked automatically with the tax type guessed from
 the name (`TaxTypes.Guess`: "Roth Contributory IRA" → roth) or taxable.
 
 ## Kiosk behaviour
@@ -450,10 +504,26 @@ the name (`TaxTypes.Guess`: "Roth Contributory IRA" → roth) or taxable.
   card (`ss-decision-<name>-<yyyyMM>`) goes out within 90 days of a person's 62nd birthday month, full retirement age
   or the recommended age (not yet claimed): the call, every alternative with the recommended one starred (monthly,
   plan success, life-table value), the reasons, what would change it and claim-now-or-wait.
+- Get on track decision card: when the plan is below the target, one `record_decision` ("Retirement: 31% vs your 80%
+  target — choose a way to get on track") with the balanced plan (recommended), up to three single levers that reach the
+  target and "Confirm the estimates first" when the caveat is large; the rationale has the diagnosis and every lever.
+  Records only: approving records the choice, the plan changes only through Make it my plan. A new card goes out only
+  when the numbers change materially (`OnTrack.Material`: success moved 5+ points, the target changed or the recommended
+  plan differs) and at most once a week; the last one's numbers are in `retirement-cards.json`. Activity when Workstream
+  is down.
 - Agent tools: `retirement_summary()`, `retirement_scenario(changes)`, `retirement_actions()`,
   `retirement_social_security(personAges?)` (the claiming comparison without wealth totals; "68" or "68/66" also runs
-  that choice through the full plan on 1,000 paths, with deltas vs the planned ages). The `ret-` report has a Social
-  Security section from `socialSecurityDecision` in the facts.
+  that choice through the full plan on 1,000 paths, with deltas vs the planned ages), `retirement_get_on_track()`
+  (target, diagnosis, the estimates to confirm, each lever with its what-if, the balanced plan; no wealth totals). The
+  `ret-` report has a Social Security section from `socialSecurityDecision` and a Get on track section from
+  `getOnTrack` in the facts.
+- Get on track views (kiosk `Controls/RetirementView.OnTrack.cs`, desk `Pages/RetirementView.OnTrack.cs`, phone
+  `ui/RetirementOnTrack.kt`), right under the success gauge on the Plan / Overview section: the headline, target chips
+  (70 / 80 / 90%, "the confidence I'm comfortable with" slider 50-95%, saved through `/adopt`), "What does success
+  mean?", Confirm these first (opens the profile section of each estimate), Why it's X%, the recommended path and each
+  lever with its success, delta, "not enough on its own", alternatives, Try it (a what-if on 2,000 futures, shown under
+  the row) and Make it my plan (kiosk: tap twice; desk: a confirm dialog; phone: an inline confirm; desk and phone go
+  through the outbox).
 - Social Security views (kiosk `Controls/RetirementView.SocialSecurity.cs`, desk `Pages/RetirementView.SocialSecurity.cs`,
   phone `ui/RetirementSocialSecurity.kt`): tabs Decision (the call per person with confidence, reasons, what would
   change my mind, claim now or wait a year, the alternatives, health), Benefit by age (today's $ / with COLAs),

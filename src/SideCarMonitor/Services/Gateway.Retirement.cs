@@ -195,6 +195,27 @@ public sealed partial class Gateway
             return Results.Text(JsonSerializer.Serialize(res, RetJson), "application/json");
         });
 
+        // "Get on track" → Make it my plan: {changes?, targetSuccess?, device}. Writes a lever's (or the balanced plan's)
+        // changes into the profile and / or sets the target success rate, then recomputes. Through the outbox; refusals are 400.
+        app.MapPost("/api/retirement/adopt", async (HttpRequest req) =>
+        {
+            if (Retirement is not { } s) return Results.Json(new { ok = false, error = "The retirement planner isn't available on the kiosk" }, statusCode: 404);
+            if (!s.HasProfile) return Results.Json(new { ok = false, error = "Set up the retirement profile first" }, statusCode: 409);
+            JsonObject body;
+            try { body = await JsonNode.ParseAsync(req.Body) as JsonObject ?? []; }
+            catch (JsonException) { return Results.Json(new { ok = false, error = "That isn't JSON" }, statusCode: 400); }
+            var changes = body["changes"] is JsonObject c ? ScenarioChanges.FromJson(c) : null;
+            double? target = (body["targetSuccess"] as JsonValue)?.TryGetValue<double>(out var t) == true && double.IsFinite(t) ? t : null;
+            if ((changes is null || changes.IsEmpty) && target is null) return Results.Json(new { ok = false, error = "Nothing to change" }, statusCode: 400);
+            var device = ((body["device"] as JsonValue)?.TryGetValue<string>(out var d) == true ? d : req.Headers["X-SideCar-Device"].ToString()).ToLowerInvariant() == "desk" ? "desk" : "phone";
+            try
+            {
+                var error = s.Adopt(changes, target, device);
+                return error is null ? Results.Json(new { ok = true, updated = s.Profile.Updated }) : Results.Json(new { ok = false, error }, statusCode: 400);
+            }
+            catch (IOException ex) { return Results.Json(new { ok = false, error = "The kiosk couldn't save it: " + ex.Message }, statusCode: 503); }
+        });
+
         app.MapGet("/api/retirement/report", () =>
             RetirementReportJson() is { } r ? Results.Json(r) : Results.Json(new { status = "none", markdown = "" }));
 

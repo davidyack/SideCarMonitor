@@ -172,6 +172,19 @@ fun RetirementPanel(vm: AppViewModel, revealed: Boolean, onInteract: () -> Unit,
         }
     }
 
+    /** Get on track → Make it my plan / the target, through the outbox. */
+    val adopt: (JsonObject?, Double?, String) -> Unit = { changes, target, done ->
+        vm.kiosk?.let { k ->
+            scope.launch {
+                when (val r = k.retirementAdopt(changes, target)) {
+                    is Outbox.Result.Sent -> { message = done; reload++ }
+                    is Outbox.Result.Offline -> message = "Saved on the phone: it goes to the kiosk when it's back in reach"
+                    is Outbox.Result.Refused -> message = "Couldn't update the plan: ${r.reason}"
+                }
+            }
+        } ?: run { message = "Not paired" }
+    }
+
     /** Saves through the outbox: sent now, or kept on the phone and sent when the kiosk is back. */
     fun save(p: JsonObject, done: String, leave: Boolean = true) {
         val k = vm.kiosk ?: run { message = "Not paired"; return }
@@ -274,7 +287,7 @@ fun RetirementPanel(vm: AppViewModel, revealed: Boolean, onInteract: () -> Unit,
                                     onBeneficiaries = markBeneficiaries,
                                     quickSave = quickSave,
                                     onEditSs = { openEditor("ss") },
-                                    onOpen = openFocus, onMark = mark)
+                                    onOpen = openFocus, onMark = mark, onAdopt = adopt)
                             }
                             if (twoPane) Row(Modifier.fillMaxSize()) {
                                 ScrollPane(Modifier.weight(1f)) { body("overview") }
@@ -320,9 +333,10 @@ private fun SectionBody(
     onSection: (String) -> Unit, onWriteReport: () -> Unit, onRecompute: () -> Unit, onBeneficiaries: () -> Unit,
     quickSave: (String, (ProfileDoc) -> Unit) -> Unit = { _, _ -> }, onEditSs: () -> Unit = {},
     onOpen: (String, String?, String) -> Unit = { _, _, _ -> }, onMark: (String, String) -> Unit = { _, _ -> },
+    onAdopt: (JsonObject?, Double?, String) -> Unit = { _, _, _ -> },
 ) {
     when (s) {
-        "overview" -> Overview(plan, info, onSection, onOpen, onMark)
+        "overview" -> Overview(plan, info, onSection, onOpen, onMark, vm, onAdopt)
         "cashflow" -> CashFlowSection(plan)
         "wealth" -> WealthSection(plan)
         "ss" -> SsDecisionSection(plan, quickSave, onEditSs) { SocialSecuritySection(plan) }
@@ -450,7 +464,8 @@ private fun categoryColor(c: String): Color = when (c) {
 // Overview (dashboard)
 
 @Composable
-private fun Overview(plan: RetPlan, info: RetirementInfo, onSection: (String) -> Unit, onOpen: (String, String?, String) -> Unit = { _, _, _ -> }, onMark: (String, String) -> Unit = { _, _ -> }) {
+private fun Overview(plan: RetPlan, info: RetirementInfo, onSection: (String) -> Unit, onOpen: (String, String?, String) -> Unit = { _, _, _ -> }, onMark: (String, String) -> Unit = { _, _ -> },
+    vm: AppViewModel? = null, onAdopt: (JsonObject?, Double?, String) -> Unit = { _, _, _ -> }) {
     val h = plan.headline
     val verdictColor = RetColors.success(h.success)
     Card("Can you retire?") {
@@ -474,6 +489,9 @@ private fun Overview(plan: RetPlan, info: RetirementInfo, onSection: (String) ->
             fontSize = 12.sp, color = SideCarColors.Muted)
         Hint("Success = every year's spending is met to the end of the plan. The outer ring is the range across both models.")
     }
+
+    // Get on track: the centerpiece right under the gauge (RetirementOnTrack.kt).
+    if (vm != null) OnTrackCard(plan.onTrack, vm, onAdopt, onOpen)
 
     // The data-quality warnings are the checklist now (no duplicates); cross-check warnings stay inside it.
     AccuracyCard(plan.accuracy, onOpen, onMark)

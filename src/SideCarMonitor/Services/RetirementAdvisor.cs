@@ -44,6 +44,11 @@ public sealed class RetirementAdvisor
         public Dictionary<string, DateTime> Sent { get; set; } = [];
         public string Month { get; set; } = "";
         public int MonthCount { get; set; }
+        /// <summary>The last "Get on track" decision card: its numbers, so a new one goes out only when they change materially.</summary>
+        public double? OnTrackSuccess { get; set; }
+        public double? OnTrackTarget { get; set; }
+        public string? OnTrackPlan { get; set; }
+        public DateTime? OnTrackSentAt { get; set; }
     }
 
     private readonly RetirementService _svc;
@@ -93,6 +98,7 @@ public sealed class RetirementAdvisor
     private async Task AfterComputeAsync(PlanResult r)
     {
         await CheckCardsAsync(r);
+        await CheckOnTrackCardAsync(r);
         // A first report as soon as there's a plan.
         if (_report.At is null && _agent is not null && r.Ready) await WriteReportAsync();
     }
@@ -174,6 +180,12 @@ public sealed class RetirementAdvisor
                spousal top-up timing, the earnings test if anyone claims before full retirement age while working, 'claim now
                or wait a year' for anyone already eligible, and what would change the call. Say where each benefit figure
                came from (statement, earnings record, or a rough estimate) and urge entering the statement if it's an estimate.
+            ## Get on track — from getOnTrack. If it's on track, one line (and the spending room at the target if given). If not:
+               what success means and their target (most fee-only planners aim for 75-85% because spending can flex), the
+               estimates to confirm first when confirmFirst is given (lead with them when confirmBeforeActing, with the range
+               they could move success), what drives the gap (diagnosis), the recommended balanced plan (steps, success,
+               lifetime tax change), then the single levers that reach the target on their own (with the amount) and the ones
+               that aren't enough alone. Be opinionated: say which path you'd take and why.
             ## By December 31 — from thisYearByDec31 (whole-year income): the conversion with its tax and true rate, the
                year's RMD / QCD, 0% gain room, IRMAA headroom. Skip if nothing is due.
             ## Next 12 months — a dated action calendar (table: date, action, who).
@@ -232,6 +244,56 @@ public sealed class RetirementAdvisor
         catch (Exception ex) when (ex is IOException or JsonException or InvalidOperationException)
         {
             SystemEvents.Report("Retirement cards failed", ex.GetType().Name, dedupe: TimeSpan.FromHours(6));
+        }
+        finally { _carding.Release(); }
+    }
+
+    /// <summary>One Workstream decision card with the balanced plan and the single levers that reach the target, when the plan
+    /// is below it: records only (approving records the choice; the plan changes only through Make it my plan), and a new
+    /// card only when the numbers change materially (<see cref="OnTrack.Material"/>), at most once a week.</summary>
+    public async Task CheckOnTrackCardAsync(PlanResult r)
+    {
+        var o = r.OnTrack;
+        if (!r.Ready || !o.Available || o.IsOnTrack || o.Balanced is null) return;
+        if (!await _carding.WaitAsync(0)) return;
+        try
+        {
+            var state = Load<CardState>(CardsPath) ?? new CardState();
+            if (!OnTrack.Material(state.OnTrackSuccess, state.OnTrackTarget, state.OnTrackPlan, o)) return;
+            if (state.OnTrackSentAt is { } last && DateTime.Now - last < TimeSpan.FromDays(7)) return;
+            var (summary, options, recommended, rationale) = OnTrack.Card(o);
+            var sensitive = _svc.SensitiveAmounts();
+            var footer = "\n\n---\n_Retirement planner · " + DateTime.Now.ToString("MMM d") + " · approving only records your choice; open Stocks > Retirement > Plan to make it your plan._";
+            var title = MonitorPrivacy.Redact(summary, sensitive);
+            var body = MonitorPrivacy.Redact(rationale, sensitive);
+            string? problem = WorkStream?.Invoke() is { } ws
+                ? await ws.PublishAsync("record_decision", new JsonObject
+                {
+                    ["summary"] = ScheduledJobRules.Short(title, 500),
+                    ["options"] = new JsonArray(options.Select(x => (JsonNode)new JsonObject
+                    {
+                        ["id"] = x.Id, ["label"] = ScheduledJobRules.Short(MonitorPrivacy.Redact(x.Label, sensitive), 200),
+                        ["description"] = ScheduledJobRules.Short(MonitorPrivacy.Redact(x.Description, sensitive), 500),
+                    }).ToArray()),
+                    ["recommended_option"] = recommended,
+                    ["rationale"] = ScheduledJobRules.Short(body + footer, 6000),
+                    ["urgency"] = "low", ["attribution"] = Attribution,
+                })
+                : "Workstream is turned off";
+            if (problem is not null)
+            {
+                AddActivity?.Invoke("Retirement: " + title, ScheduledJobRules.Short(VoiceService.PlainText(body), 1500));
+                SystemEvents.Report("Retirement on-track card went to Activity", $"Workstream: {problem}", dedupe: TimeSpan.FromHours(6));
+            }
+            state.OnTrackSuccess = o.Success;
+            state.OnTrackTarget = o.Target;
+            state.OnTrackPlan = o.Balanced.Description;
+            state.OnTrackSentAt = DateTime.Now;
+            Save(CardsPath, state);
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or InvalidOperationException)
+        {
+            SystemEvents.Report("Retirement on-track card failed", ex.GetType().Name, dedupe: TimeSpan.FromHours(6));
         }
         finally { _carding.Release(); }
     }

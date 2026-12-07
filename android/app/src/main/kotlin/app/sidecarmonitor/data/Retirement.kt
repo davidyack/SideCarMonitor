@@ -69,6 +69,44 @@ data class RetPlan(
     val thisYear: RetThisYear = RetThisYear(),
     val rolling: RetRolling = RetRolling(),
     val accuracy: RetAccuracy = RetAccuracy(),
+    val onTrack: RetOnTrack = RetOnTrack(),
+)
+
+/**
+ * "Get on track" (OnTrack.cs): the target success rate, what drives the gap, the estimates to confirm first, each lever
+ * alone and the balanced plan. Each lever's [RetLever.changes] is a what-if body (POST /api/retirement/whatif) and what
+ * "Make it my plan" adopts (POST /api/retirement/adopt). [RetBalanced.medianEndWealth] is a [Total].
+ */
+@Serializable
+data class RetOnTrack(
+    val available: Boolean = false, val target: Double = 0.8, val success: Double = 0.0, val onTrack: Boolean = false,
+    val headline: String = "", val whatSuccessMeans: String = "", val targetNote: String = "",
+    val diagnosis: List<RetDiagnosis> = emptyList(), val caveat: RetCaveat? = null, val levers: List<RetLever> = emptyList(),
+    val balanced: RetBalanced? = null, val paths: Int = 0, val precision: Double = 0.0, val note: String = "", val spendingRoom: Double? = null,
+)
+
+@Serializable data class RetDiagnosis(val id: String = "", val title: String = "", val detail: String = "")
+
+@Serializable
+data class RetCaveat(val confirmFirst: Boolean = false, val text: String = "", val low: Double = 0.0, val high: Double = 0.0, val items: List<RetCaveatItem> = emptyList())
+
+@Serializable data class RetCaveatItem(val id: String = "", val label: String = "", val section: String = "", val low: Double = 0.0, val high: Double = 0.0)
+
+@Serializable
+data class RetLever(
+    val id: String = "", val title: String = "", val summary: String = "", val detail: String = "", val reaches: Boolean = false,
+    val notEnough: Boolean = false, val success: Double = 0.0, val successDelta: Double = 0.0, val amount: Double? = null, val unit: String = "",
+    val pain: Double = 0.0, val changes: JsonObject = JsonObject(emptyMap()), val canAdopt: Boolean = false, val adoptText: String = "",
+    val options: List<RetOption> = emptyList(),
+)
+
+@Serializable data class RetOption(val label: String = "", val success: Double = 0.0, val chosen: Boolean = false)
+
+@Serializable
+data class RetBalanced(
+    val steps: List<String> = emptyList(), val description: String = "", val reaches: Boolean = false, val success: Double = 0.0,
+    val pain: Double = 0.0, val medianEndWealth: Double = 0.0, val lifetimeTax: Double = 0.0, val lifetimeTaxDelta: Double = 0.0,
+    val changes: JsonObject = JsonObject(emptyMap()), val adoptText: String = "",
 )
 
 /** How much of the plan rests on real inputs (Accuracy.cs): score, level, the "Improve your plan" checklist, assumed values. */

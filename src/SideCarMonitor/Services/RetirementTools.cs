@@ -14,7 +14,7 @@ namespace SideCarMonitor.Services;
 /// </summary>
 public sealed class RetirementTools(RetirementService svc)
 {
-    public static readonly string[] Names = ["retirement_summary", "retirement_scenario", "retirement_actions", "retirement_social_security"];
+    public static readonly string[] Names = ["retirement_summary", "retirement_scenario", "retirement_actions", "retirement_social_security", "retirement_get_on_track"];
     public static bool Handles(string name) => Names.Contains(name);
 
     public async Task<object?> HandleAsync(AgentHost.ToolCall call)
@@ -34,6 +34,7 @@ public sealed class RetirementTools(RetirementService svc)
                 }),
                 "retirement_scenario" => Redact(await ScenarioAsync(call.Args as JsonObject ?? [])),
                 "retirement_social_security" => Redact(await SocialSecurityAsync(r, call.Args as JsonObject ?? [])),
+                "retirement_get_on_track" => Redact(OnTrackFacts(r.OnTrack)),
                 _ => new { error = $"Unknown retirement tool '{call.Name}'." },
             };
         }
@@ -135,6 +136,43 @@ public sealed class RetirementTools(RetirementService svc)
         };
     }
 
+    /// <summary>"Get on track" without wealth totals: the target, the diagnosis, the caveat, each lever (value, success,
+    /// whether it reaches the target alone, the what-if to run) and the balanced plan (success and lifetime tax change, no
+    /// ending wealth).</summary>
+    public static JsonObject OnTrackFacts(OnTrackOut o)
+    {
+        if (!o.Available) return new JsonObject { ["available"] = false, ["note"] = "Not computed yet (the plan recomputes in full shortly)." };
+        JsonArray Arr<T>(IEnumerable<T> xs, Func<T, JsonNode?> f) => new(xs.Select(f).ToArray());
+        return new JsonObject
+        {
+            ["available"] = true,
+            ["target"] = o.Target, ["success"] = o.Success, ["onTrack"] = o.IsOnTrack, ["headline"] = o.Headline,
+            ["whatSuccessMeans"] = o.WhatSuccessMeans, ["targetNote"] = o.TargetNote,
+            ["spendingRoomAtTarget"] = o.SpendingRoom,
+            ["confirmFirst"] = o.Caveat is { } c ? new JsonObject
+            {
+                ["confirmBeforeActing"] = c.ConfirmFirst, ["text"] = c.Text, ["successLow"] = c.Low, ["successHigh"] = c.High,
+                ["estimates"] = Arr(c.Items, i => new JsonObject { ["input"] = i.Label, ["successLow"] = i.Low, ["successHigh"] = i.High }),
+            } : null,
+            ["diagnosis"] = Arr(o.Diagnosis, d => new JsonObject { ["title"] = d.Title, ["detail"] = d.Detail }),
+            ["levers"] = Arr(o.Levers, l => new JsonObject
+            {
+                ["id"] = l.Id, ["lever"] = l.Title, ["what"] = l.Summary, ["detail"] = l.Detail, ["reachesTargetAlone"] = l.Reaches,
+                ["success"] = l.Success, ["successDelta"] = l.SuccessDelta, ["amount"] = l.Amount, ["unit"] = l.Unit, ["pain"] = l.Pain,
+                ["options"] = Arr(l.Options, x => new JsonObject { ["option"] = x.Label, ["success"] = x.Success, ["chosen"] = x.Chosen }),
+                ["whatIf"] = JsonSerializer.SerializeToNode(l.Changes, RetirementProfile.Json),
+            }),
+            ["balancedPlan"] = o.Balanced is { } b ? new JsonObject
+            {
+                ["steps"] = Arr(b.Steps, x => x), ["reachesTarget"] = b.Reaches, ["success"] = b.Success, ["pain"] = b.Pain,
+                ["lifetimeTax"] = b.LifetimeTax, ["lifetimeTaxDelta"] = b.LifetimeTaxDelta,
+                ["whatIf"] = JsonSerializer.SerializeToNode(b.Changes, RetirementProfile.Json),
+            } : null,
+            ["paths"] = o.Paths, ["precisionPlusMinus"] = o.Precision, ["note"] = o.Note,
+            ["units"] = "Success rates 0-1 on the headline's scale; dollars are today's dollars a year unless noted. Wealth totals are never given. The user can apply a lever with 'Make it my plan' in Stocks > Retirement > Plan; you can't change the plan.",
+        };
+    }
+
     private JsonNode Redact(JsonNode node)
     {
         var text = MonitorPrivacy.Redact(node.ToJsonString(), svc.SensitiveAmounts());
@@ -209,6 +247,7 @@ public sealed class RetirementTools(RetirementService svc)
                 ["notes"] = new JsonArray(r.SocialSecurity.Notes.Select(n => (JsonNode)n).ToArray()),
             },
             ["socialSecurityDecision"] = SsFacts(r.SsDecision),
+            ["getOnTrack"] = OnTrackFacts(r.OnTrack),
             ["rothConversions"] = new JsonObject
             {
                 ["recommended"] = r.Roth.Recommended, ["window"] = r.Roth.Window, ["thisYearAmount"] = r.Roth.ThisYearAmount, ["thisYearTax"] = r.Roth.ThisYearTax, ["thisYearTaxRate"] = r.Roth.ThisYearRate,
