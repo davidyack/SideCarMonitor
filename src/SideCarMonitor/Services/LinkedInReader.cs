@@ -109,12 +109,28 @@ public static class LinkedInReader
     }
 
     /// <summary>Reads roughly <paramref name="maxPosts"/> posts from the top of your feed.</summary>
-    public static async Task<List<FeedPost>> ReadFeedAsync(int maxPosts = 40, CancellationToken ct = default)
+    public static async Task<List<FeedPost>> ReadFeedAsync(int maxPosts = 40, CancellationToken ct = default, bool diagnose = false)
     {
         using var turn = await TakeBrowserAsync(ct);
         using var pw = await Playwright.CreateAsync();
         await using var context = await OpenAsync(pw, minimized: true);
         var page = context.Pages.FirstOrDefault() ?? await context.NewPageAsync();
+        var responses = new List<(string Path, int Urns, string Sample)>();
+        if (diagnose)
+            page.Response += async (_, r) =>
+            {
+                try
+                {
+                    var u = new Uri(r.Url);
+                    if (!u.Host.EndsWith("linkedin.com")) return;
+                    var type = r.Headers.TryGetValue("content-type", out var t) ? t : "";
+                    if (!(type.Contains("json") || type.Contains("text") || type.Contains("x-component"))) return;
+                    var body = await r.TextAsync();
+                    var m = System.Text.RegularExpressions.Regex.Matches(body, @"urn:li:(activity|ugcPost|share):\d+");
+                    lock (responses) responses.Add((u.AbsolutePath, m.Count, m.Count > 0 ? m[0].Value : ""));
+                }
+                catch { }
+            };
         await page.GotoAsync("https://www.linkedin.com/feed/", new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 60_000 });
         CheckForChallenge(page.Url);
 
@@ -140,7 +156,49 @@ public static class LinkedInReader
             await Task.Delay(random.Next(1800, 4200), ct);
         }
         if (posts.Count == 0) await SaveDiagnosticsAsync(page, "linkedin-diag");
+        if (diagnose) await SaveFeedProbeAsync(page, responses);
         return posts.Values.Take(maxPosts).ToList();
+    }
+
+    // Read-only look at where (if anywhere) a feed card's post id lives: card attributes, hidden links, page JSON,
+    // and the URNs in the feed's own network responses. Writes linkedin-feed-diag.json (no post text).
+    private static async Task SaveFeedProbeAsync(IPage page, List<(string Path, int Urns, string Sample)> responses)
+    {
+        var path = Path.Combine(Path.GetDirectoryName(DiagnosticsPath)!, "linkedin-feed-diag.json");
+        try
+        {
+            var probe = await page.EvaluateAsync<string>("""
+                () => {
+                  const feed = document.querySelector('[data-testid="mainFeed"]');
+                  const cards = feed ? [...feed.children].filter(c => (c.innerText || '').startsWith('Feed post')) : [];
+                  const urnRe = /urn(?::|%3A)li(?::|%3A)(activity|share|ugcPost|fsd_update|fs_updateV2|aggregate)(?::|%3A)[^"'&\s<>\\]{0,80}/gi;
+                  const idRe = /\b\d{19}\b/g;
+                  const card = c => {
+                    const html = c.outerHTML;
+                    const attrs = {};
+                    for (const e of [c, ...c.querySelectorAll('*')]) for (const a of e.attributes) {
+                      if (['class', 'style', 'src', 'srcset', 'd', 'viewBox', 'alt', 'aria-label', 'href', 'title'].includes(a.name)) continue;
+                      if (/urn|\d{12,}/i.test(a.value) || a.name === 'componentkey' || a.name.startsWith('data-') && a.name !== 'data-testid') (attrs[a.name] ||= new Set()).add(a.value.slice(0, 160));
+                    }
+                    return {
+                      htmlLen: html.length, urns: [...new Set(html.match(urnRe) || [])].slice(0, 20), ids19: [...new Set(html.match(idRe) || [])].slice(0, 20),
+                      attrs: Object.fromEntries(Object.entries(attrs).map(([k, v]) => [k, [...v].slice(0, 25)])),
+                      hrefKinds: [...new Set([...c.querySelectorAll('a[href]')].map(a => { try { const u = new URL(a.href); return u.host + u.pathname.split('/').slice(0, 2).join('/'); } catch (e) { return '?'; } }))],
+                      // The comment bar's key prefix (base64 protobuf: first byte >> 3 is the id kind).
+                      idKeys: [...c.querySelectorAll('[componentkey*="-replaceableCommentTools"],[componentkey*="-commentsSectionAnchorRef"]')].map(e => e.getAttribute('componentkey').split('-')[0]),
+                    };
+                  };
+                  const scripts = [...document.querySelectorAll('script,code')].map(s => ({ tag: s.tagName, type: s.type, id: s.id, len: (s.textContent || '').length, urns: ((s.textContent || '').match(urnRe) || []).length }))
+                    .filter(s => s.urns > 0);
+                  const docHtml = document.documentElement.outerHTML;
+                  return JSON.stringify({ cardCount: cards.length, cards: cards.slice(0, 12).map(card), scripts: scripts.slice(0, 50),
+                    docUrns: [...new Set(docHtml.match(urnRe) || [])].slice(0, 300), docUrnCount: (docHtml.match(urnRe) || []).length }, null, 1);
+                }
+                """);
+            var net = System.Text.Json.JsonSerializer.Serialize(responses.Select(r => new { path = r.Path, urns = r.Urns, sample = r.Sample }));
+            await File.WriteAllTextAsync(path, "{\"dom\":" + probe + ",\n\"responses\":" + net + "}");
+        }
+        catch (Exception ex) { await File.WriteAllTextAsync(path, "{\"error\":\"" + ex.GetType().Name + "\"}"); }
     }
 
     /// <summary>Where an empty read leaves a screenshot and a page summary (URL, title, the markup's view names).</summary>
@@ -442,6 +500,30 @@ public static class LinkedInReader
           }
           // LinkedIn's markup (Dec 2026): [data-testid="mainFeed"] > div cards whose text starts "Feed post";
           // the post text is [data-testid="expandable-text-box"] (a second one is the reshared post), no view names.
+          // Cards carry no post link, but the comment bar's componentkey starts with the post's id as base64 protobuf:
+          // "CgsIgIDM1PvYvZPRAQ-replaceableCommentTools<hash>FeedType_…" = field 1 (activity) or 2 (ugcPost) holding a
+          // message whose field 1 is the id as a zigzag varint. A shown comment's key names the activity too.
+          const keyLink = n => {
+            const url = (kind, id) => 'https://www.linkedin.com/feed/update/urn:li:' + kind + ':' + id + '/';
+            for (const e of n.querySelectorAll('[componentkey*="-replaceableCommentTools"],[componentkey*="-commentsSectionAnchorRef"]')) {
+              const k = e.getAttribute('componentkey');
+              const b64 = k.slice(0, k.indexOf('-'));
+              try {
+                const b = [...atob(b64.replace(/_/g, '/') + '==='.slice((b64.length + 3) % 4))].map(c => c.charCodeAt(0));
+                const kind = { 1: 'activity', 2: 'ugcPost' }[b[0] >> 3];
+                if (!kind || (b[0] & 7) !== 2 || b[1] !== b.length - 2 || b[2] !== 0x08) continue;
+                let v = 0n, s = 0n, i = 3, end = false;
+                while (i < b.length) { const x = b[i++]; v |= BigInt(x & 0x7f) << s; s += 7n; if (x < 0x80) { end = true; break; } }
+                const id = (v >> 1n) ^ -(v & 1n);
+                if (end && id > 1000000000000000000n) return url(kind, id.toString());
+              } catch (err) { }
+            }
+            for (const e of n.querySelectorAll('[componentkey^="replaceableComment_urn:li:comment:("]')) {
+              const m = e.getAttribute('componentkey').match(/comment:\((activity|ugcPost):(\d{16,20}),/);
+              if (m) return url(m[1], m[2]);
+            }
+            return '';
+          };
           const feed = document.querySelector('[data-testid="mainFeed"]');
           const ctxRe = /(likes this|loves this|celebrates this|supports this|finds this|commented on this|reposted this|replied|^Followed by|^Suggested|^Recommended for you|insightful|funny|curious about this)/i;
           const ageRe = /^(\d+(m|h|d|w|mo|yr))\b/;
@@ -462,7 +544,7 @@ public static class LinkedInReader
             let text = boxes[0] || '';
             if (boxes.length > 1) text += '\n\nReshared: ' + boxes.slice(1).join('\n\n');
             if (!text) { const ai = lines.findIndex(l => l === 'Connect' || l === 'Follow' || ageRe.test(l)); text = lines.slice(ai + 1).join('\n'); }
-            const postLink = [...n.querySelectorAll('a[href*="/feed/update/"], a[href*="/posts/"]')].map(a => a.href.split('?')[0])[0] || '';
+            const postLink = keyLink(n) || [...n.querySelectorAll('a[href*="/feed/update/"], a[href*="/posts/"]')].map(a => a.href.split('?')[0])[0] || '';
             out.push({
               urn: hash(author + '|' + text.slice(0, 300)),
               author, authorUrl: authorLink ? authorLink.href.split('?')[0] : '',
