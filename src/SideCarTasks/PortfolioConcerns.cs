@@ -671,7 +671,10 @@ public static partial class PortfolioConcerns
     private static IEnumerable<Concern> RiskConcerns(Ctx c)
     {
         if (c.Input.Risk is not { } r || r.Vol <= 0) yield break;
-        foreach (var h in RiskBudget.RiskHogs(r).Take(3))
+        // Broad diversified funds carry equity risk by design: a risk-concentration finding is about single names and narrow bets.
+        bool Broad(PositionRisk h) => c.Positions.FirstOrDefault(p => Same(p.H.Symbol, h.Symbol))?.H is { Class: not ConcentrationClass.Single } ch
+                                      && ch.Sector is SectorMap.BroadUs or SectorMap.International or SectorMap.Bonds;
+        foreach (var h in RiskBudget.RiskHogs(r).Where(h => !Broad(h)).Take(3))
         {
             var ratio = h.RiskShare / Math.Max(0.1, h.Weight);
             yield return new Concern(Id("riskconc", h.Symbol), h.RiskShare >= 15 ? "medium" : "low", "risk",

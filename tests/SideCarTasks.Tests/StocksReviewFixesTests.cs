@@ -55,13 +55,13 @@ public class StocksReviewFixesTests
     public void Coupons_count_in_the_next_30_and_90_days()
     {
         var inc = PortfolioAnalytics.Income([], [
-            new FixedHolding("CD1", 20_000, 5m, new DateOnly(2026, 12, 20)),   // final coupon in 14 days
-            new FixedHolding("CD2", 10_000, 4m, new DateOnly(2027, 8, 15)),    // semiannual: Feb 15 within 90 days
+            new FixedHolding("CD1", 20_000, 5m, new DateOnly(2026, 12, 20)),   // a short CD: a year of interest at maturity in 14 days
+            new FixedHolding("CD2", 10_000, 4m, new DateOnly(2027, 8, 15), CouponFrequency.Semiannual), // semiannual: Feb 15 within 90 days
             new FixedHolding("CD3", 10_000, 4m, new DateOnly(2026, 11, 1)),    // matured: nothing
             new FixedHolding("CD4", 10_000, null, new DateOnly(2027, 1, 10)),  // no rate: principal only
         ], 0m, Today);
-        Assert.Equal(500m, inc.Next30);
-        Assert.Equal(500m + 200m, inc.Next90);
+        Assert.Equal(1_000m, inc.Next30);
+        Assert.Equal(1_000m + 200m, inc.Next90);
         Assert.Equal(20_000m + 10_000m, inc.MaturingNext90);
         Assert.Equal(1_000m + 400m, inc.ForwardAnnual);
         Assert.Equal(2, inc.Upcoming.Count(i => i.Kind == "coupon"));

@@ -81,7 +81,7 @@ public sealed partial class StocksDrilldowns
             {
                 x.Id, x.Label, x.NewShares, weightOfAccountPct = x.WeightAccount, weightOfAllPct = x.WeightOverall, x.Concentration,
                 cashMoved = x.CashDelta, realizedGain = x.RealizedGain, term = x.Term, estimatedTax = x.Tax, x.TaxNote, incomeChangePerYear = x.IncomeChange,
-                oneYearPositionPctVsHoldToday = new { p10 = Pct(x.PositionP10), p50 = Pct(x.PositionP50), p90 = Pct(x.PositionP90) },
+                oneYearPctVsToday = new { p10 = Pct(x.P10), p50 = Pct(x.P50), p90 = Pct(x.P90), basis = "position + cash moved (at the cash yield) a year on, vs today's position value" },
                 probLossPct = x.ProbLoss, var95 = x.Var95, portfolioVolPct = x.PortfolioVol, riskSharePct = x.RiskShare,
             }),
             analogs = r.Analogs,

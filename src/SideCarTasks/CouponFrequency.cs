@@ -63,7 +63,7 @@ public static partial class CouponFrequency
 
     /// <summary>Interest payments between <paramref name="from"/> and <paramref name="to"/> (inclusive): dates counted back
     /// from maturity every 12 ÷ n months, each face × rate ÷ n; at maturity one payment of face × rate × term (term =
-    /// issue → maturity when known, else the time left rounded up to a quarter).</summary>
+    /// issue → maturity when known, else a year (or the time left when longer)).</summary>
     public static IEnumerable<(DateOnly Date, decimal PerHundred, decimal Amount)> Payments(decimal face, decimal ratePct, DateOnly maturity, string frequency,
         DateOnly from, DateOnly to, DateOnly? issued = null)
     {
@@ -71,7 +71,8 @@ public static partial class CouponFrequency
         if (n == 0)
         {
             if (maturity < from || maturity > to) yield break;
-            var years = issued is { } i ? Math.Max(0.0, (maturity.DayNumber - i.DayNumber) / 365.25) : Math.Max(0.25, Math.Ceiling((maturity.DayNumber - from.DayNumber) / 365.25 * 4) / 4);
+            // Without the issue date, a CD paying at maturity is assumed to be a 1-year CD (the usual term), or the time left when longer.
+            var years = issued is { } i ? Math.Max(0.0, (maturity.DayNumber - i.DayNumber) / 365.25) : Math.Max(1.0, Math.Round((maturity.DayNumber - from.DayNumber) / 365.25, 2));
             yield return (maturity, ratePct * (decimal)years, face * ratePct / 100m * (decimal)years);
             yield break;
         }
