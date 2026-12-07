@@ -900,7 +900,18 @@ private fun ManualHoldingDetail(h: StHolding, message: String?, onBack: () -> Un
             Text("Market value", fontSize = 12.sp, color = SideCarColors.Muted)
             NumText(acct(h.value), size = 30.sp, weight = FontWeight.SemiBold, align = TextAlign.Start)
             when (h.kind) {
-                "cash" -> Stat("Amount", acct(h.value))
+                "cash" -> {
+                    Stat("Amount", acct(h.value))
+                    // Its interest rate as set (and when), else what the cash findings assume or "Not set".
+                    val asOf = h.rateAsOf?.let { runCatching { java.time.LocalDate.parse(it).format(java.time.format.DateTimeFormatter.ofPattern("MMM d", java.util.Locale.US)) }.getOrNull() }
+                    Stat("Interest", StockFormat.apy(h.rate)?.let { it + (asOf?.let { d -> " · as of $d" } ?: "") }
+                        ?: when {
+                            h.rateNote == "money-market fund" -> "Money-market fund"
+                            h.rateNote?.endsWith("assumed") == true -> "Not set (sweep: ~0.5% assumed)"
+                            else -> "Not set"
+                        })
+                    h.rate?.takeIf { it > 0 }?.let { r -> Stat("Interest a year", acct((h.value ?: h.shares) * r / 100)) }
+                }
                 "fixed" -> {
                     Stat("Face value", acct(h.faceValue ?: h.shares))
                     Stat("Price", h.price?.let { StockFormat.par(it) } ?: "Not set")
@@ -925,7 +936,7 @@ private fun ManualHoldingDetail(h: StHolding, message: String?, onBack: () -> Un
             if (!h.note.isNullOrBlank()) Stat("Note", h.note)
             Text("No day change: the price is what you or the import set. Update it when your statement changes.", fontSize = 13.sp, color = SideCarColors.Muted)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Chip(if (h.kind == "cash") "Edit amount" else "Edit price / value", color = SideCarColors.Cobalt, onClick = onEdit)
+                Chip(if (h.kind == "cash") "Edit amount / rate" else "Edit price / value", color = SideCarColors.Cobalt, onClick = onEdit)
                 Chip("Remove", color = SideCarColors.Crimson) { confirmRemove = true }
             }
             extra()
@@ -1168,7 +1179,7 @@ private fun HoldingForm(vm: AppViewModel, existing: StHolding?, busy: Boolean, m
     fun okDate(s: String) = s.isBlank() || runCatching { java.time.LocalDate.parse(s.trim()) }.isSuccess
     val numbersOk = listOf(shares, amount, face, price, value, cost, total, rate).all(::okNum) && okDate(acquired) && okDate(maturity)
     val valid = numbersOk && when (kind) {
-        "cash" -> (num(amount) ?: 0.0) > 0
+        "cash" -> (num(amount) ?: 0.0) > 0 && (num(rate) ?: 0.0) <= 25
         "fixed" -> (num(face) ?: 0.0) > 0 && (sym.isNotBlank() || name.isNotBlank()) && (existing != null || num(price) != null || num(value) != null)
         "other" -> (num(shares) ?: 0.0) > 0 && (sym.isNotBlank() || name.isNotBlank()) && (existing != null || num(price) != null || num(value) != null)
         else -> sym.isNotBlank() && (num(shares) ?: 0.0) > 0
@@ -1189,7 +1200,9 @@ private fun HoldingForm(vm: AppViewModel, existing: StHolding?, busy: Boolean, m
                 "cash" -> {
                     Field(name, { name = it.take(120) }, "Name (e.g. Cash, Sweep, SPAXX)", number = false)
                     Field(amount, { amount = it }, "Amount")
-                    Text("Cash, core cash, sweep or a money market fund: just the amount, as of today.", fontSize = 13.sp, color = SideCarColors.Muted)
+                    Field(rate, { rate = it }, "Interest rate, APY % (optional)", error = (num(rate) ?: 0.0) > 25)
+                    Text("Cash, core cash, sweep, savings or a money market fund: the amount, as of today, and its interest rate from your statement if you know it (the cash findings use it).",
+                        fontSize = 13.sp, color = SideCarColors.Muted)
                 }
                 "fixed" -> {
                     Field(name, { name = it.take(120) }, "Name (e.g. Bank of X CD 4.5% 03/15/2027)", number = false)
@@ -1246,6 +1259,7 @@ private fun HoldingForm(vm: AppViewModel, existing: StHolding?, busy: Boolean, m
                         "cash" -> {
                             put("amount", num(amount)!!)
                             put("name", name.trim().ifEmpty { "Cash" })
+                            put("rate", num(rate))
                             existing?.let { put("symbol", it.symbol) }
                         }
                         "fixed" -> {
@@ -1387,6 +1401,8 @@ private fun ReviewScreen(
             val d = r.description?.takeIf { it.isNotBlank() && it != "--" } ?: if (r.kind == "cash") "Cash" else null
             d?.let { put("name", it) }
             if (r.kind == "fixed") { r.original.maturity?.let { put("maturity", it) }; r.original.rate?.let { put("rate", it) } }
+            // A cash row's APY when the file or picture had one (none = the kiosk keeps the rate it knows).
+            if (r.kind == "cash") r.original.rate?.let { put("rate", it) }
         }
         r.account?.let { put("note", "Imported from $it") }
         // Cost-basis exports: the earliest acquired date, the lots and the file's total cost.
@@ -1439,7 +1455,7 @@ private fun ReviewScreen(
                             label = { Text(if (r.kind == "fixed") "% of par" else "Price") }, singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
                     }
-                    val terms = if (r.kind == "fixed") listOfNotNull(r.original.rate?.let { "${StockFormat.shares(it)}%" }, r.original.maturity?.let { "matures $it" }).joinToString(" · ").ifEmpty { null } else null
+                    val terms = if (r.kind == "fixed") listOfNotNull(r.original.rate?.let { "${StockFormat.shares(it)}%" }, r.original.maturity?.let { "matures $it" }).joinToString(" · ").ifEmpty { null } else if (r.kind == "cash") StockFormat.apy(r.original.rate) else null
                     val worth = if (r.kind == "cash" || r.kind == "fixed") r.original.value?.let { "Value " + acct(it) } else null
                     val sub = listOfNotNull(r.description, terms, worth, r.account, if (manyPictures && r.original.picture > 0) "Picture ${r.original.picture}" else null, r.flag).joinToString(" · ")
                     if (sub.isNotBlank()) Text(sub, Modifier.padding(start = 48.dp), fontSize = 13.sp,

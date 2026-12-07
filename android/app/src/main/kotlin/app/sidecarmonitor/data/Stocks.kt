@@ -356,6 +356,9 @@ data class StHolding(
     val monitor: Boolean = false, val canMonitor: Boolean = false,
     // Share of the portfolio's risk (%), coupon frequency (fixed; null = by term) and what it pays as shown, lots count.
     val riskShare: Double? = null, val couponFrequency: String? = null, val pays: String? = null, val lots: Int? = null,
+    // Cash: when its interest rate (rate, APY %) was set, and where its yield comes from as the kiosk judges it
+    // ("4.1% stated", "money-market fund", "0.5% assumed" for a sweep, "rate unknown").
+    val rateAsOf: String? = null, val rateNote: String? = null,
 ) {
     /** What to call it: a manual holding's name (or CUSIP / symbol when its key isn't made up). */
     val title: String get() = when {
@@ -505,12 +508,16 @@ object StockFormat {
             h.rate?.let { parts += String.format(us, "%s%%", java.math.BigDecimal(it).stripTrailingZeros().toPlainString()) }
             h.maturityNote?.let { parts += it }
         }
+        if (h.kind == "cash") parts += apy(h.rate) ?: "rate not set"
         val asOf = h.asOf?.let { runCatching { java.time.LocalDate.parse(it).format(java.time.format.DateTimeFormatter.ofPattern("MMM d", us)) }.getOrNull() }
         parts += "manual price" + (asOf?.let { " · as of $it" } ?: "")
         return parts.joinToString(" · ")
     }
 
     fun money(v: Double?): String = if (v == null) "--" else "$" + String.format(us, "%,.2f", v)
+
+    /** A cash holding's interest rate: "4.10% APY"; null without one. */
+    fun apy(rate: Double?): String? = rate?.let { String.format(us, "%.2f%% APY", it) }
 
     /** A CD / bond price, already % of par: "99.85% of par". */
     fun par(pct: Double?): String = if (pct == null) "--" else String.format(us, "%.2f%% of par", pct)
