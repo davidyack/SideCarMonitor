@@ -685,7 +685,9 @@ public static partial class PortfolioConcerns
                 [O("a", $"Trim {h.Symbol} by a third", "Bring its risk share toward its weight"), O("b", $"Cut {h.Symbol} in half", ""), O("c", "Keep it: it earns its risk", "")], "a",
                 Math.Min(90, h.RiskShare * 3));
         }
-        foreach (var g in r.Clusters.Where(g => g.RiskShare >= 15 && g.RiskShare >= 1.75 * Math.Max(0.1, g.Weight)).Take(2))
+        // Broad-market clusters are just "the equity part" (most of the risk in any balanced portfolio): only narrower bets count.
+        foreach (var g in r.Clusters.Where(g => g.Name is not (SectorMap.BroadUs or SectorMap.International or SectorMap.Bonds) &&
+                                                g.RiskShare >= 15 && g.RiskShare >= 1.75 * Math.Max(0.1, g.Weight)).Take(2))
             yield return new Concern(Id("riskcluster", g.Name), "low", "risk",
                 $"{g.Name}: {P((decimal)g.Weight)} of the money, {P((decimal)g.RiskShare)} of the risk",
                 $"These holdings move together, so their risk adds up: {P((decimal)g.RiskShare)} of portfolio variance from {P((decimal)g.Weight)} of the money.",

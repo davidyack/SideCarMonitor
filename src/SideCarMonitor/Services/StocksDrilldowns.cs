@@ -160,8 +160,42 @@ public sealed partial class StocksDrilldowns
     private static string PathOnly(string pathAndQuery) => pathAndQuery.Split('?')[0].TrimEnd('/');
 
     /// <summary>A drill-down document (GET). Paths: /api/stocks/scenarios/{symbol}?portfolio=&amp;custom=,
-    /// /api/stocks/ladder?portfolio=&amp;target=&amp;cash=, /api/stocks/taxharvest, /api/stocks/risk, /api/stocks/basis.</summary>
+    /// /api/stocks/ladder?portfolio=&amp;target=&amp;cash=, /api/stocks/taxharvest, /api/stocks/risk, /api/stocks/basis.
+    /// Every text in it is masked for account totals (a sum of CDs or a position that happens to equal an account's or a
+    /// portfolio's total value shows as $•••, like everywhere else on Stocks).</summary>
     public async Task<Answer> GetAsync(string pathAndQuery)
+    {
+        var a = await BuildAsync(pathAndQuery);
+        if (a.Status == 200) Mask(a.Body, Sensitive());
+        return a;
+    }
+
+    private static readonly HashSet<string> Structural = ["path", "url", "kind", "type", "id", "param", "post", "tone", "state", "status", "key", "unit", "asOf"];
+
+    /// <summary>Masks account totals in every string of a document (not in paths, ids or other structural fields).</summary>
+    public static void Mask(JsonNode? node, IReadOnlyList<decimal> sensitive)
+    {
+        switch (node)
+        {
+            case JsonObject o:
+                foreach (var key in o.Select(kv => kv.Key).ToList())
+                {
+                    if (Structural.Contains(key)) continue;
+                    if (o[key] is JsonValue v && v.TryGetValue<string>(out var s)) o[key] = MonitorPrivacy.Redact(s, sensitive);
+                    else Mask(o[key], sensitive);
+                }
+                break;
+            case JsonArray arr:
+                for (var i = 0; i < arr.Count; i++)
+                {
+                    if (arr[i] is JsonValue v && v.TryGetValue<string>(out var s)) arr[i] = MonitorPrivacy.Redact(s, sensitive);
+                    else Mask(arr[i], sensitive);
+                }
+                break;
+        }
+    }
+
+    private async Task<Answer> BuildAsync(string pathAndQuery)
     {
         var path = PathOnly(pathAndQuery);
         var q = Query(pathAndQuery);
