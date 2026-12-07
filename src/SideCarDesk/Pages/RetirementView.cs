@@ -1527,11 +1527,14 @@ public sealed partial class RetirementView
         // NumberBox parses typed text with Windows.Globalization, which fails on some setups ("No installed components");
         // with InvalidInputOverwritten that silently put the old value back. Read the text ourselves on leaving the box
         // and again just before saving (CommitTypedNumbers), so "6,000" or "$6000" always sticks.
+        // NumberBox.Text only updates when the box commits, so read the template's inner TextBox (what's on screen).
+        TextBox? inner = null;
+        string Typed() => inner?.Text ?? nb.Text ?? "";
         void Apply()
         {
             try
             {
-                var t = (nb.Text ?? "").Replace("$", "").Replace(",", "").Replace("%", "").Trim();
+                var t = Typed().Replace("$", "").Replace(",", "").Replace("%", "").Trim();
                 if (t.Length == 0 || !double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) || !double.IsFinite(v)) return;
                 var r = Math.Round(Math.Clamp(v, min, max), decimals);
                 set(r);
@@ -1540,6 +1543,23 @@ public sealed partial class RetirementView
             catch (Exception ex) { Fail("That change", ex); }
         }
         nb.LostFocus += (_, _) => Apply();
+        nb.Loaded += (_, _) =>
+        {
+            if (inner is not null) return;
+            inner = FindTextBox(nb);
+            // Every keystroke updates the profile copy (like the kiosk's boxes), so Save always has what's on screen.
+            if (inner is not null) inner.TextChanged += (_, _) =>
+            {
+                try
+                {
+                    var t = Typed().Replace("$", "").Replace(",", "").Replace("%", "").Trim();
+                    if (t.Length == 0 || !double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) || !double.IsFinite(v)) return;
+                    var r = Math.Round(Math.Clamp(v, min, max), decimals);
+                    if (!(nb.Value is var cur && double.IsFinite(cur) && Math.Abs(cur - r) < 1e-9)) { set(r); MarkDirty(); }
+                }
+                catch (Exception ex) { Fail("That change", ex); }
+            };
+        };
         _typedNumbers.Add(Apply);
         // Grouped digits are nice to have; Windows.Globalization's formatter throws "No installed components were
         // detected" on some Windows setups, so the box works without it (the value is still rounded on change).
@@ -1559,6 +1579,17 @@ public sealed partial class RetirementView
             catch (Exception ex) { Fail("That change", ex); }
         };
         return nb;
+    }
+
+    private static TextBox? FindTextBox(DependencyObject root)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var c = VisualTreeHelper.GetChild(root, i);
+            if (c is TextBox tb) return tb;
+            if (FindTextBox(c) is { } found) return found;
+        }
+        return null;
     }
 
     private NumberBox Money(string header, double value, Action<double> set, string? tip = null, double max = 10_000_000) => Num(header, value, set, 0, max, 1000, tip);
