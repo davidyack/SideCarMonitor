@@ -216,6 +216,27 @@ public sealed partial class Gateway
             catch (IOException ex) { return Results.Json(new { ok = false, error = "The kiosk couldn't save it: " + ex.Message }, statusCode: 503); }
         });
 
+        // The year-by-year budget: {action: seed|simple, replace?, device}. seed starts one from the typical template (its
+        // first year equals today's spending numbers); simple goes back to the two numbers. Through the outbox; editing items
+        // goes through POST /api/retirement/profile (profile.budget).
+        app.MapPost("/api/retirement/budget", async (HttpRequest req) =>
+        {
+            if (Retirement is not { } s) return Results.Json(new { ok = false, error = "The retirement planner isn't available on the kiosk" }, statusCode: 404);
+            if (!s.HasProfile) return Results.Json(new { ok = false, error = "Set up the retirement profile first" }, statusCode: 409);
+            JsonObject body;
+            try { body = await JsonNode.ParseAsync(req.Body) as JsonObject ?? []; }
+            catch (JsonException) { return Results.Json(new { ok = false, error = "That isn't JSON" }, statusCode: 400); }
+            var action = (body["action"] as JsonValue)?.TryGetValue<string>(out var a) == true ? a : "";
+            var replace = (body["replace"] as JsonValue)?.TryGetValue<bool>(out var rp) == true && rp;
+            var device = ((body["device"] as JsonValue)?.TryGetValue<string>(out var d) == true ? d : req.Headers["X-SideCar-Device"].ToString()).ToLowerInvariant() == "desk" ? "desk" : "phone";
+            try
+            {
+                var error = s.SetBudgetMode(action, replace, device);
+                return error is null ? Results.Json(new { ok = true, updated = s.Profile.Updated }) : Results.Json(new { ok = false, error }, statusCode: 400);
+            }
+            catch (IOException ex) { return Results.Json(new { ok = false, error = "The kiosk couldn't save it: " + ex.Message }, statusCode: 503); }
+        });
+
         app.MapGet("/api/retirement/report", () =>
             RetirementReportJson() is { } r ? Results.Json(r) : Results.Json(new { status = "none", markdown = "" }));
 

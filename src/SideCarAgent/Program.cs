@@ -352,8 +352,11 @@ var retirementTools = new[]
     HostTool("retirement_get_on_track",
         [Description("\"Get on track\": when the plan is below the user's target success rate (80% by default), what it takes to reach it. Returns what success means, the target, a diagnosis of what drives the gap (spending vs guaranteed income, years to bridge before Social Security, healthcare before 65, loan payments, sequence risk, a defensive mix), the estimates to confirm first with how far they could move success, each lever on its own (spend less, retire later per person, save more, part-time pay after retiring, claiming ages, investment mix, downsizing, guardrails, an annuity floor) with the value that reaches the target or 'not enough on its own', and the recommended balanced plan (smallest total change) with its success and lifetime tax change. Each lever carries a whatIf you can pass to retirement_scenario. Percentages and spending/income line items only, never wealth totals.")]
         async () => await AskHostAsync("retirement_get_on_track", null, 30)),
+    HostTool("retirement_budget",
+        [Description("The retirement spending plan. With a year-by-year budget: each item (name, category, required or discretionary, first-year amount, its timeline in words such as '$9,000 a year until 80, then $5,000 until 87, then none', repeats like a car every 7 years, survivor share, overridden years) and the required / discretionary / total for every plan year with the older person's age. Without one: the two flat numbers. Today's dollars; spending only, never wealth totals. Use for 'what does my budget look like at 85?' or 'when do the cars go away?'.")]
+        async () => await AskHostAsync("retirement_budget", null, 30)),
 };
-string[] retirementToolNames = ["retirement_summary", "retirement_scenario", "retirement_actions", "retirement_social_security", "retirement_get_on_track"];
+string[] retirementToolNames = ["retirement_summary", "retirement_scenario", "retirement_actions", "retirement_social_security", "retirement_get_on_track", "retirement_budget"];
 
 // ---- Flights: read-only search (never books or pays) -----
 var flightTools = new[]
@@ -735,7 +738,8 @@ var template = new CreateSessionOptions
 
             Retirement: retirement_summary, retirement_actions, retirement_scenario, retirement_social_security (the
             claiming decision: "should I claim at 62 or wait?") and retirement_get_on_track ("what do I do to get to 80%?":
-            the levers and the balanced plan; lead with the estimates to confirm first when it lists them) read the household's retirement plan
+            the levers and the balanced plan; lead with the estimates to confirm first when it lists them) and retirement_budget (the
+            year-by-year spending budget and its life stages, if they made one) read the household's retirement plan
             (computed on the kiosk from their Stocks portfolios and the profile they entered in Stocks > Retirement). Use them
             for "can I retire at 62?", "what if we spend $10k more?", "should I claim at 70?", "how much should I convert this
             year?". Give success rates, deltas and line items; never state net worth, account totals, projected wealth or

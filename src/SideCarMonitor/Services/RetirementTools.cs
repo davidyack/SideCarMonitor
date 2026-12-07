@@ -14,7 +14,7 @@ namespace SideCarMonitor.Services;
 /// </summary>
 public sealed class RetirementTools(RetirementService svc)
 {
-    public static readonly string[] Names = ["retirement_summary", "retirement_scenario", "retirement_actions", "retirement_social_security", "retirement_get_on_track"];
+    public static readonly string[] Names = ["retirement_summary", "retirement_scenario", "retirement_actions", "retirement_social_security", "retirement_get_on_track", "retirement_budget"];
     public static bool Handles(string name) => Names.Contains(name);
 
     public async Task<object?> HandleAsync(AgentHost.ToolCall call)
@@ -35,6 +35,7 @@ public sealed class RetirementTools(RetirementService svc)
                 "retirement_scenario" => Redact(await ScenarioAsync(call.Args as JsonObject ?? [])),
                 "retirement_social_security" => Redact(await SocialSecurityAsync(r, call.Args as JsonObject ?? [])),
                 "retirement_get_on_track" => Redact(OnTrackFacts(r.OnTrack)),
+                "retirement_budget" => Redact(BudgetFacts(r, svc.Profile)),
                 _ => new { error = $"Unknown retirement tool '{call.Name}'." },
             };
         }
@@ -42,6 +43,42 @@ public sealed class RetirementTools(RetirementService svc)
         {
             return new { error = ex.Message };
         }
+    }
+
+    /// <summary>retirement_budget(): the year-by-year budget (items, life stages, yearly required / discretionary totals).
+    /// Spending only, never wealth.</summary>
+    private static JsonNode BudgetFacts(PlanResult r, RetirementProfile p)
+    {
+        if (r.Budget is not { } b)
+            return new JsonObject
+            {
+                ["mode"] = "simple",
+                ["essentialSpending"] = p.EssentialSpending, ["discretionarySpending"] = p.DiscretionarySpending,
+                ["discretionaryDeclineAfter75"] = p.DiscretionaryDeclineAfter75, ["survivorSpendingShare"] = p.SurvivorSpendingPct,
+                ["note"] = "No year-by-year budget: the plan uses two flat numbers (today's dollars). The user can switch to a budget in Stocks > Retirement > Spending (Simple | Budget).",
+            };
+        var years = new JsonArray();
+        for (var t = 0; t < b.Years.Length; t++)
+            years.Add(new JsonObject { ["year"] = b.Years[t], ["olderAge"] = b.Ages[t], ["required"] = b.Essential[t], ["discretionary"] = b.Discretionary[t], ["total"] = b.Total[t] });
+        var items = new JsonArray();
+        foreach (var row in b.Items)
+        {
+            var src = p.Budget?.Items.FirstOrDefault(i => i.Id == row.Id);
+            items.Add(new JsonObject
+            {
+                ["name"] = row.Name, ["category"] = row.Category, ["required"] = row.Essential, ["inflation"] = row.Inflation,
+                ["firstYear"] = row.Amounts.Length > 0 ? row.Amounts[0] : 0, ["timeline"] = row.Summary, ["survivorShare"] = row.SurvivorShare,
+                ["repeats"] = src?.Repeat is { } rp ? $"{rp.Amount:0} every {rp.EveryYears} years" : null,
+                ["overriddenYears"] = new JsonArray(row.OverrideYears.Select(y => (JsonNode)y).ToArray()),
+            });
+        }
+        return new JsonObject
+        {
+            ["mode"] = "budget",
+            ["seededFromTemplate"] = b.Seeded, ["editedSinceSeeded"] = b.Edited,
+            ["items"] = items, ["years"] = years,
+            ["units"] = "Today's dollars a year. Health items grow with healthcare inflation in the plan; health insurance, Medicare and mortgage payments are modeled outside the budget. Life-stage ages are the older person's.",
+        };
     }
 
     private async Task<JsonNode> ScenarioAsync(JsonObject a)

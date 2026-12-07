@@ -120,6 +120,8 @@ public sealed class RetirementService
             }
         }
         var problems = p.Normalize();
+        // A change to the spending numbers over a budget (Make it my plan, Quick start) is written into its items.
+        Budget.Bake(p, DateTime.Now.Year);
         p.Updated = DateTime.Now;
         p.UpdatedBy = by;
         Directory.CreateDirectory(Path.GetDirectoryName(ProfilePath)!);
@@ -143,6 +145,35 @@ public sealed class RetirementService
         RetirementProfile? existing;
         lock (_lock) existing = _profile?.Clone();
         return (true, SaveProfile(SideCarTasks.Retirement.QuickStart.Apply(existing, input, today), by, fromEditor: false));
+    }
+
+    /// <summary>Spending as a year-by-year budget: "seed" starts one from the typical template (first year = today's
+    /// numbers; replaces an existing budget only when <paramref name="replace"/>), "simple" goes back to the two numbers
+    /// (they keep the budget's first-year totals). Returns an error, or null.</summary>
+    public string? SetBudgetMode(string action, bool replace, string by)
+    {
+        RetirementProfile p;
+        lock (_lock)
+        {
+            if (_profile is null) return "Set up the retirement profile first.";
+            p = _profile.Clone();
+        }
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        switch (action)
+        {
+            case "seed":
+                if (p.Budget is not null && !replace) return null;
+                if (p.Budget is not null) Budget.StopBudget(p, today.Year);
+                Budget.StartBudget(p, today);
+                break;
+            case "simple":
+                if (p.Budget is null) return null;
+                Budget.StopBudget(p, today.Year);
+                break;
+            default: return "Unknown budget action (seed or simple).";
+        }
+        SaveProfile(p, by, fromEditor: false);
+        return null;
     }
 
     /// <summary>Marks an "Improve your plan" item: skip (use the estimate), unskip, done or undone. False when unknown.</summary>

@@ -71,6 +71,9 @@ public sealed class Household
 
     public double Essential, Discretionary, SurvivorPct, DiscDecline, Giving, OtherItemized;
     public bool UseQcd;
+    /// <summary>The year-by-year budget (null = the flat numbers). The projection scales it by <see cref="Essential"/> /
+    /// RefE and <see cref="Discretionary"/> / RefD, so what-ifs that change those numbers still work.</summary>
+    public BudgetArrays? Budget;
     public double[] GoalEssential = [];      // real $ by plan year
     public double[] GoalDisc = [];
     public double[] Extra = [];
@@ -223,6 +226,7 @@ public sealed class Household
         h.Discretionary = p.DiscretionarySpending;
         h.SurvivorPct = p.SurvivorSpendingPct;
         h.DiscDecline = p.DiscretionaryDeclineAfter75;
+        h.Budget = SideCarTasks.Retirement.Budget.Arrays(p, h.StartYear, h.Years);
         h.Giving = p.Giving.Annual;
         h.UseQcd = p.Giving.UseQcd;
         h.OtherItemized = p.Giving.OtherItemized;

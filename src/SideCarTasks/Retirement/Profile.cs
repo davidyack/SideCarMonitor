@@ -360,8 +360,11 @@ public sealed class RetirementProfile
     public double DiscretionarySpending { get; set; } = 30000;
     /// <summary>Spending of the survivor as a share of the couple's (0.8 default).</summary>
     public double SurvivorSpendingPct { get; set; } = 0.8;
-    /// <summary>Discretionary falls by this share a year from 75 ("retirement spending smile"); 0 = flat.</summary>
+    /// <summary>Discretionary falls by this share a year from 75 ("retirement spending smile"); 0 = flat. Not used with a budget.</summary>
     public double DiscretionaryDeclineAfter75 { get; set; } = 0.01;
+    /// <summary>The year-by-year budget (null = the simple essential + discretionary numbers). With a budget, the two numbers
+    /// above are kept equal to its first year (<see cref="SideCarTasks.Retirement.Budget.Sync"/>).</summary>
+    public BudgetProfile? Budget { get; set; }
     public List<Goal> Goals { get; set; } = [];
     public HealthcareProfile Healthcare { get; set; } = new();
     public List<IncomeStream> Income { get; set; } = [];
@@ -506,6 +509,12 @@ public sealed class RetirementProfile
         Healthcare.MedigapShare = Math.Clamp(Healthcare.MedigapShare, 0, 1);
         Healthcare.CobraMonths = Math.Clamp(Healthcare.CobraMonths, 0, 36);
         Strategy.ConversionEnd = Strategy.ConversionEnd is "rmd" ? "rmd" : "life";
+        if (Budget is { } budget)
+        {
+            SideCarTasks.Retirement.Budget.Clean(budget);
+            if (budget.Items.Count == 0) Budget = null;
+            else SideCarTasks.Retirement.Budget.Sync(this, DateTime.Today.Year);
+        }
         // One entry per year, newest first; a blank or negative MAGI isn't an entry.
         PriorMagi = (PriorMagi ?? []).Where(m => m is not null && m.Year > 1990 && m.Magi > 0)
             .GroupBy(m => m.Year).Select(g => g.Last()).OrderByDescending(m => m.Year).ToList();
