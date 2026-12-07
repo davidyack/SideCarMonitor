@@ -39,7 +39,7 @@ public sealed partial class MainWindow
             ws.Arrived += c => DispatcherQueue.TryEnqueue(() => OnWorkStreamCard(c));
             ws.Start();
             // SideCar's own cards: incidents from System alerts, decisions for to-do review questions.
-            if (cfg.Publish) _workStreamPublisher = new WorkStreamPublisher(ws, _taskService);
+            if (cfg.Publish) _workStreamPublisher = new WorkStreamPublisher(ws, _taskService) { ReviewQuestions = cfg.PublishReviewQuestions };
         }
         UpdateWorkStreamTile();
     }

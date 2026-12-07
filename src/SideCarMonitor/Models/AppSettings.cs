@@ -152,6 +152,8 @@ public sealed class CoWorkStreamSettings
     public int QuietFrom { get; set; } = 22;
     public int QuietUntil { get; set; } = 7;
     /// <summary>SideCar publishes its own cards: incidents from System alerts, decisions for to-do review questions.</summary>
+    /// <summary>Also publish to-do review questions as decision cards (off: answer them in To-do).</summary>
+    public bool PublishReviewQuestions { get; set; }
     public bool Publish { get; set; } = true;
 }
 

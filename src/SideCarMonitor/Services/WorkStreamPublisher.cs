@@ -35,6 +35,9 @@ public sealed class WorkStreamPublisher : IDisposable
     private readonly SemaphoreSlim _checkGate = new(1, 1);
     private bool _disposed;
 
+    /// <summary>Decision cards for to-do review questions (off by default: the user answers those in To-do).</summary>
+    public bool ReviewQuestions { get; init; }
+
     public WorkStreamPublisher(CoWorkStream ws, TaskService? tasks)
     {
         _ws = ws;
@@ -97,6 +100,17 @@ public sealed class WorkStreamPublisher : IDisposable
     private async Task CheckQuestionsAsync()
     {
         if (_tasks is null || _disposed) return;
+        if (!ReviewQuestions)
+        {
+            // Turned off: clear any review cards published earlier (once each), and publish nothing new.
+            foreach (var card in _ws.Cards.Where(c => c.Attribution == ReviewAttribution).ToList())
+            {
+                lock (_lock) { if (!_resolveTried.Add(card.Id)) continue; }
+                var failed = await _ws.ActAsync(card.Id, "ignore", null, "To-do questions are answered in To-do, not Workstream.", actor: "sidecar");
+                CoWorkStreamTools.Log("clear:review", card.Id, "ignore", failed is null, failed);
+            }
+            return;
+        }
         var now = DateTimeOffset.Now;
         var tasks = _tasks.All();
 
