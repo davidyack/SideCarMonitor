@@ -61,7 +61,9 @@ public static class StockImportReview
                 shares = amount; price = 1m; value = amount;
                 flag = FlagFor(kind, sym, shares, price, null, null, true, null, hasToken, today);
                 include = flag is null;
-                return new ReviewedHolding(sym, r.Description, shares, null, null, true, r.Account, null, include, flag, 0, kind, price, value);
+                // The cash interest rate (APY) when the file or picture gave one, else from the description ("4.10% APY").
+                return new ReviewedHolding(sym, r.Description, shares, null, null, true, r.Account, null, include, flag, 0, kind, price, value,
+                    Rate: CashRates.CleanRate(r.Rate) ?? CashRates.ParseRate(r.Description));
             case HoldingKinds.Fixed:
                 price ??= HoldingKinds.PriceFromValue(kind, value, shares);
                 value ??= shares is { } face && price is { } pc ? face * pc / 100m : null;

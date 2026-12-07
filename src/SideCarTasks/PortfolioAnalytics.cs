@@ -18,11 +18,16 @@ public sealed record DividendRecord(DateOnly ExDate, DateOnly? PayDate, decimal 
 public sealed record IncomeItem(string Symbol, string Kind, DateOnly Date, DateOnly? ExDate, decimal PerShare, decimal Amount, bool Estimated);
 
 /// <summary>Expected income: dividends and CD / bond coupons in the next 30 / 90 days (by pay date), the trailing 12 months, the forward
-/// annual rate (dividends at the current rate plus CD / bond coupons), yields in percent of the portfolio, and the
-/// CD / bond principal coming back within 90 days (not income, listed apart).</summary>
+/// annual rate (dividends at the current rate plus CD / bond coupons plus interest on cash with a stated rate), yields in
+/// percent of the portfolio, and the CD / bond principal coming back within 90 days (not income, listed apart).
+/// <see cref="CashInterestAnnual"/> is the cash part of the forward rate.</summary>
 public sealed record IncomeSummary(
     decimal Next30, decimal Next90, decimal Trailing12, decimal ForwardAnnual, decimal? TrailingYieldPercent, decimal? ForwardYieldPercent,
-    decimal MaturingNext90, IReadOnlyList<IncomeItem> Upcoming);
+    decimal MaturingNext90, IReadOnlyList<IncomeItem> Upcoming, decimal CashInterestAnnual = 0);
+
+/// <summary>A cash holding for the income math: the amount and its stated interest rate (APY, percent; null = unknown,
+/// which counts nothing: a sweep's assumed rate is never income).</summary>
+public sealed record CashHolding(string Symbol, decimal Amount, decimal? Rate);
 
 /// <summary>A stock / ETF for the income math: shares and its dividend history.</summary>
 public sealed record DividendHolding(string Symbol, decimal Shares, IReadOnlyList<DividendRecord> History);
@@ -311,8 +316,11 @@ public static class PortfolioAnalytics
     /// monthly / quarterly / semiannual / annual counted back from maturity, or all at maturity; default by term) and
     /// counts in the next 30 / 90 days. Yields are in percent of
     /// <paramref name="portfolioValue"/>. A CD / bond maturing within 90 days is listed with its face value (principal).
+    /// Cash with a stated rate (<paramref name="cash"/>) adds amount × rate to the forward rate and a month's interest
+    /// per 30 days to the next 30 / 90 days (not itemized); cash without a rate adds nothing.
     /// </summary>
-    public static IncomeSummary Income(IEnumerable<DividendHolding> stocks, IEnumerable<FixedHolding> fixedIncome, decimal portfolioValue, DateOnly today)
+    public static IncomeSummary Income(IEnumerable<DividendHolding> stocks, IEnumerable<FixedHolding> fixedIncome, decimal portfolioValue, DateOnly today,
+        IEnumerable<CashHolding>? cash = null)
     {
         var items = new List<IncomeItem>();
         decimal trailing = 0, forward = 0;
@@ -365,15 +373,17 @@ public static class PortfolioAnalytics
                 maturing += b.Face;
             }
         }
+        var cashInterest = (cash ?? []).Where(c => c.Amount > 0 && c.Rate is > 0).Sum(c => c.Amount * c.Rate!.Value / 100m);
+        forward += cashInterest;
         var income = items.Where(i => i.Kind is "dividend" or "coupon").ToList();
         return new IncomeSummary(
-            income.Where(i => i.Date <= today.AddDays(30)).Sum(i => i.Amount),
-            income.Sum(i => i.Amount),
+            income.Where(i => i.Date <= today.AddDays(30)).Sum(i => i.Amount) + cashInterest / 12m,
+            income.Sum(i => i.Amount) + cashInterest / 4m,
             trailing, forward,
             portfolioValue > 0 ? trailing / portfolioValue * 100m : null,
             portfolioValue > 0 ? forward / portfolioValue * 100m : null,
             maturing,
-            items.OrderBy(i => i.Date).ThenBy(i => i.Symbol, StringComparer.Ordinal).ToList());
+            items.OrderBy(i => i.Date).ThenBy(i => i.Symbol, StringComparer.Ordinal).ToList(), cashInterest);
     }
 
     /// <summary>The current annual dividend per share: the latest regular amount × payments a year (from the record or

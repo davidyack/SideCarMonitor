@@ -214,16 +214,26 @@ public static partial class PortfolioConcerns
     public static bool IsBond(ConcernHolding h) => !IsCashLike(h) && (h.Kind == HoldingKinds.Fixed || h.Sector == SectorMap.Bonds);
     public static bool IsEquity(ConcernHolding h) => !IsCashLike(h) && !IsBond(h) && h.Sector != SectorMap.Commodities;
 
-    /// <summary>A cash holding that already earns a market rate: a money-market fund (5-letter ticker ending in XX, or the
-    /// name says money market / treasury / government), or a stated rate within a point of <paramref name="cashYield"/>.</summary>
+    /// <summary>A cash holding's yield (<see cref="CashRates.Classify"/>): stated, a money-market fund, an assumed bank
+    /// sweep, or unknown.</summary>
+    public static CashRateInfo CashRate(ConcernHolding h) => CashRates.Classify(h.Symbol, h.Name, h.Rate);
+
+    /// <summary>A cash holding that already earns a market rate: a money-market fund, or a stated rate within a point of
+    /// <paramref name="cashYield"/>. Not a drag either: a holding whose rate is unknown (see <see cref="IsCashDrag"/>).</summary>
     public static bool EarnsMarketRate(ConcernHolding h, decimal cashYield)
     {
         if (h.Kind != HoldingKinds.Cash) return true;
-        var s = StockMath.NormalizeSymbol(h.Symbol);
-        if (s.Length == 5 && s.EndsWith("XX", StringComparison.Ordinal) && s.All(char.IsAsciiLetter)) return true;
-        var n = (h.Name ?? "").ToLowerInvariant();
-        if (n.Contains("money market") || n.Contains("treasury") || n.Contains("government") || n.Contains("mmf")) return true;
-        return h.Rate is { } r && r >= cashYield - 1m;
+        var info = CashRate(h);
+        return info.Source == CashRateSource.MarketFund || (info.Source == CashRateSource.Stated && info.Rate >= cashYield - 1m);
+    }
+
+    /// <summary>Cash the cash-drag rule counts: a stated rate more than a point under <paramref name="cashYield"/>, or a
+    /// bank sweep with no rate (assumed <see cref="CashRates.AssumedSweepRate"/>). A rate-unknown holding is never counted.</summary>
+    public static bool IsCashDrag(ConcernHolding h, decimal cashYield)
+    {
+        if (h.Kind != HoldingKinds.Cash) return false;
+        var info = CashRate(h);
+        return info.Source == CashRateSource.AssumedSweep || (info.Source == CashRateSource.Stated && info.Rate < cashYield - 1m);
     }
 
     /// <summary>Approximate duration in years: CDs / bonds by time to maturity, bond funds from the table, by theme, or
@@ -526,23 +536,29 @@ public static partial class PortfolioConcerns
     {
         var y = c.Input.CashYield;
         var rateNote = c.Input.CashYieldMeasured ? $"~{y.ToString("0.0", Us)}% (T-bill funds now)" : $"~{y.ToString("0.0", Us)}% (assumed; check today's rate)";
-        var sweeps = c.Positions.Where(p => p.H.Kind == HoldingKinds.Cash && !EarnsMarketRate(p.H, y)).ToList();
+        // Only cash whose low yield is known (a stated rate) or near-certain (a bank sweep, assumed ~0.5%); a holding
+        // whose rate is unknown (a savings account, say) is never counted: the data card asks for its rate instead.
+        var sweeps = c.Positions.Where(p => IsCashDrag(p.H, y)).ToList();
         var sweepPct = sweeps.Sum(p => p.WTotal);
         var sweep = sweeps.Sum(p => p.Value);
         if (sweeps.Count > 0 && sweepPct >= 2m && sweep >= 5_000m)
         {
-            var earn = sweeps.Sum(p => p.Value * (p.H.Rate ?? 0.5m) / 100m);
-            var gain = sweep * y / 100m - earn;
+            // The gap per holding: what it would earn at the money-market rate less what it earns at its own rate.
+            var gain = sweeps.Sum(p => p.Value * Math.Max(0m, y - (CashRate(p.H).Rate ?? CashRates.AssumedSweepRate)) / 100m);
+            var assumed = sweeps.Any(p => CashRate(p.H).Source == CashRateSource.AssumedSweep);
+            var allStated = !assumed;
+            var lowest = sweeps.Max(p => CashRate(p.H).Rate ?? CashRates.AssumedSweepRate) < 1m;
             // Dollars only here (never next to a share of the account).
             yield return new Concern("cash-drag", gain >= 1_000m ? "medium" : "low", "cash",
-                $"{M(sweep)} of cash is earning next to nothing",
-                $"{List(sweeps.Select(p => $"{M(p.Value)} in {p.H.Name ?? p.H.Symbol} ({p.Account.Name})"))} sits in a bank sweep (about {(sweeps[0].H.Rate ?? 0.5m).ToString("0.0#", Us)}%) while money-market funds and T-bills pay {rateNote}. That's roughly {M(gain)} a year left on the table.",
+                lowest ? $"{M(sweep)} of cash is earning next to nothing" : $"{M(sweep)} of cash is earning well under money-market rates",
+                $"{List(sweeps.Select(p => $"{M(p.Value)} in {p.H.Name ?? p.H.Symbol} ({p.Account.Name}): {CashRate(p.H).Label}"))}, while money-market funds and T-bills pay {rateNote}. That's roughly {M(gain)} a year left on the table." +
+                (assumed ? $" \"Assumed\" means it looks like a bank sweep with no rate set, so ~{CashRates.Pct(CashRates.AssumedSweepRate)} is assumed: set the real rate on the holding if it pays more." : ""),
                 (c.BucketActive
-                    ? $"Keep the cash — it's part of your plan's {c.BucketYears}-year cash bucket — but hold it in a Treasury money-market fund or SGOV / BIL (same liquidity, ~{y.ToString("0.0", Us)}%) instead of the sweep; the part you won't touch for a year or more goes in T-bill / CD rungs inside the bucket. This is the easiest win on the page."
+                    ? $"Keep the cash — it's part of your plan's {c.BucketYears}-year cash bucket — but hold it in a Treasury money-market fund or SGOV / BIL (same liquidity, ~{y.ToString("0.0", Us)}%) instead of where it sits now; the part you won't touch for a year or more goes in T-bill / CD rungs inside the bucket. This is the easiest win on the page."
                     : $"Move all but a month or two of spending into a Treasury money-market fund or SGOV / BIL (same liquidity, ~{y.ToString("0.0", Us)}%); anything you won't need for a year or more goes in a T-bill or CD ladder. This is the easiest win on the page."),
                 sweeps.Select(p => new ConcernRef(Sym(p.H), p.Account.Id)).ToList(), sweeps.Select(p => p.Account.Name).Distinct().ToList(),
-                c.Input.CashYieldMeasured ? "high" : "medium", Math.Round(gain),
-                [O("a", $"Move the sweep cash to SGOV / a Treasury MMF", $"~{M(gain)} a year more"), O("b", "Move half now", "Keep more at hand"), O("c", "Leave it", "I need it liquid in the sweep")], "a",
+                c.Input.CashYieldMeasured && allStated ? "high" : "medium", Math.Round(gain),
+                [O("a", "Move this cash to SGOV / a Treasury MMF", $"~{M(gain)} a year more"), O("b", "Move half now", "Keep more at hand"), O("c", "Leave it", "I need it where it is")], "a",
                 (double)Math.Min(100m, gain / 50m));
         }
         // Cash against the target: the plan's bucket (years of the essential-spending gap) or the 5% reserve.
@@ -1002,6 +1018,14 @@ public static partial class PortfolioConcerns
                 "Add the average cost (your broker's positions export has it) so the tax findings are complete.",
                 noCost.Select(x => new ConcernRef(StockMath.NormalizeSymbol(x.h.Symbol), x.a.Id)).ToList(), noCost.Select(x => x.a.Name).Distinct().ToList(), "high", noCost.Count,
                 [O("a", "Add cost basis", ""), O("b", "Later", "")], "a", 5);
+        // Cash with no rate and a name that isn't clearly a sweep (a savings account, say): the cash findings can't judge it.
+        var noRate = all.Where(x => x.h.Kind == HoldingKinds.Cash && (x.h.Value ?? x.h.Shares) >= 1_000m && CashRate(x.h).Source == CashRateSource.Unknown).ToList();
+        if (noRate.Count > 0)
+            yield return new Concern("data-cash-rate", "low", "data", $"Set the interest rate on {noRate.Count} cash holding{(noRate.Count == 1 ? "" : "s")}",
+                $"{List(noRate.Take(6).Select(x => $"{x.h.Name ?? x.h.Symbol} ({x.a.Name})"))}{(noRate.Count > 6 ? " and more" : "")}: no rate is set and the name doesn't say it's a sweep, so the cash findings and income leave {(noRate.Count == 1 ? "it" : "them")} out rather than guess.",
+                "Open each one and set its interest rate (the APY on your statement). A savings account paying near money-market rates is fine; one paying a fraction of a percent is worth moving.",
+                noRate.Select(x => new ConcernRef(StockMath.NormalizeSymbol(x.h.Symbol), x.a.Id)).ToList(), noRate.Select(x => x.a.Name).Distinct().ToList(), "high", noRate.Count,
+                [O("a", "Set the rates", ""), O("b", "Later", "")], "a", 5);
         var unpriced = all.Where(x => x.h.Kind == HoldingKinds.Stock && x.h.Value is null && x.h.Shares > 0).ToList();
         if (unpriced.Count > 0)
             yield return new Concern("data-unpriced", "low", "data", $"{unpriced.Count} holding{(unpriced.Count == 1 ? "" : "s")} without a price",

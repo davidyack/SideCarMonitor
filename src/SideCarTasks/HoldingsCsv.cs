@@ -47,6 +47,8 @@ public static class HoldingsCsv
     private static readonly string[] AssetTypeNames = ["assettype", "securitytype", "investmenttype", "producttype", "assetclass", "securityclass"];
     private static readonly string[] MaturityNames = ["maturitydate", "maturity"];
     private static readonly string[] RateNames = ["couponrate", "coupon", "interestrate", "rate"];
+    /// <summary>A cash row's yield (Morgan Stanley lists savings with an APY; Schwab money funds a yield): cash rows only.</summary>
+    private static readonly string[] YieldNames = ["apy", "annualpercentageyield", "interestrateapy", "apyrate", "currentyield", "7dayyield", "sevendayyield", "yield", "dividendyield"];
     private static readonly string[] AcquiredNames = ["dateacquired", "acquired", "acquireddate", "opendate", "purchasedate", "tradedate", "acquisitiondate", "dateopened"];
     private static readonly string[] TermNames = ["term", "holdingperiod", "shortlongterm", "longshort", "termtype"];
 
@@ -118,6 +120,8 @@ public static class HoldingsCsv
                 maturity = DateCell(Cell(r, cols.Maturity)) ?? terms.Maturity;
                 rate = (cols.Rate >= 0 ? Number(Cell(r, cols.Rate)) : null) ?? terms.Rate;
             }
+            else if (kind == HoldingKinds.Cash)
+                rate = CashRates.CleanRate((cols.Yield >= 0 ? Number(Cell(r, cols.Yield)) : null) ?? (cols.Rate >= 0 ? Number(Cell(r, cols.Rate)) : null)) ?? CashRates.ParseRate(desc);
             result.Add(new ImportedHolding(symbol, desc, shares, per, total, kind == HoldingKinds.Cash, account, kind, price, value, maturity, rate,
                 cols.Acquired >= 0 ? DateCell(Cell(r, cols.Acquired)) : null));
         }
@@ -167,6 +171,8 @@ public static class HoldingsCsv
                     maturity = (Str(e, "maturity") is { } m ? DateCell(m) : null) ?? terms.Maturity;
                     rate = Num(e, "rate") ?? Num(e, "coupon") ?? terms.Rate;
                 }
+                else if (kind == HoldingKinds.Cash)
+                    rate = CashRates.CleanRate(Num(e, "apy") ?? Num(e, "rate") ?? Num(e, "interestRate") ?? Num(e, "yield")) ?? CashRates.ParseRate(desc);
                 var acquired = Str(e, "acquired") ?? Str(e, "dateAcquired") ?? Str(e, "openDate");
                 list.Add(new ImportedHolding(sym, desc, shares, per ?? Num(e, "averageCostPerShare") ?? Num(e, "costPerShare"), total ?? Num(e, "totalCostBasis"),
                     kind == HoldingKinds.Cash, null, kind, price, value, maturity, rate, acquired is { } a ? DateCell(a) : null));
@@ -346,7 +352,7 @@ public static class HoldingsCsv
     private static string? NullIfEmpty(string s) => s.Length == 0 || s == "--" ? null : s;
 
     private sealed record Columns(int Symbol, int Shares, int TotalCost, int PerShare, int Description, int Account,
-        int Price = -1, int Value = -1, int AssetType = -1, int Maturity = -1, int Rate = -1, int Acquired = -1, int Term = -1)
+        int Price = -1, int Value = -1, int AssetType = -1, int Maturity = -1, int Rate = -1, int Acquired = -1, int Term = -1, int Yield = -1)
     {
         public static Columns From(List<string> row)
         {
@@ -357,7 +363,7 @@ public static class HoldingsCsv
                 return -1;
             }
             return new Columns(Find(SymbolNames), Find(SharesNames), Find(TotalCostNames), Find(PerShareNames), Find(DescriptionNames), Find(AccountNames),
-                Find(PriceNames), Find(ValueNames), Find(AssetTypeNames), Find(MaturityNames), Find(RateNames), Find(AcquiredNames), Find(TermNames));
+                Find(PriceNames), Find(ValueNames), Find(AssetTypeNames), Find(MaturityNames), Find(RateNames), Find(AcquiredNames), Find(TermNames), Find(YieldNames));
         }
     }
 
