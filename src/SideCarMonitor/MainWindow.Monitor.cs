@@ -80,8 +80,48 @@ public sealed partial class MainWindow
         _stockTools!.Insights = () => _stocksInsights;
         StocksView.WorkStreamRequested = () => ShowWorkStream();
         StocksView.AskRequested = text => Assistant.OpenWithText(text);
-        if (_gateway is not null) { _gateway.PositionFiles = _positionFiles; _gateway.Monitor = _positionMonitor; _gateway.Insights = _stocksInsights; _gateway.Drilldowns = _drilldowns; }
+        // The weekly stock pitch and options ideas (Workstream decisions; records only, never trades).
+        _weeklyPitch = new WeeklyPitch(stocks, _stocksInsights, _settings.Stocks)
+        {
+            Agent = () => _agent, Retirement = () => _retirement, WorkStream = () => _workStream,
+            AddActivity = (what, detail) => DispatcherQueue.TryEnqueue(() =>
+                AddFeedEvent(MotionEvent.House("sidecar", "Weekly pitch", what, "", DateTime.Now, detail, alert: true))),
+        };
+        _optionsIdeas = new OptionsIdeas(stocks, _stocksInsights, _settings.Stocks)
+        {
+            Agent = () => _agent, Retirement = () => _retirement, WorkStream = () => _workStream, Pitches = () => _weeklyPitch,
+            AddActivity = (what, detail) => DispatcherQueue.TryEnqueue(() =>
+                AddFeedEvent(MotionEvent.House("sidecar", "Options ideas", what, "", DateTime.Now, detail, alert: true))),
+        };
+        void Redraw() => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (StocksView.Visibility == Microsoft.UI.Xaml.Visibility.Visible) StocksView.Refresh();
+        });
+        _weeklyPitch.Changed += Redraw;
+        _optionsIdeas.Changed += Redraw;
+        if (_workStream is { } ws)
+        {
+            ws.Acted += _weeklyPitch.OnActed;
+            ws.Acted += _optionsIdeas.OnActed;
+        }
+        if (_agent is not null)
+        {
+            _weeklyPitch.Start();
+            _optionsIdeas.Start();
+        }
+        StocksView.Pitches = _weeklyPitch;
+        StocksView.OptionIdeas = _optionsIdeas;
+        _stockTools!.Pitches = () => _weeklyPitch;
+        _stockTools!.OptionIdeas = () => _optionsIdeas;
+        if (_gateway is not null)
+        {
+            _gateway.PositionFiles = _positionFiles; _gateway.Monitor = _positionMonitor; _gateway.Insights = _stocksInsights; _gateway.Drilldowns = _drilldowns;
+            _gateway.Pitches = _weeklyPitch; _gateway.OptionIdeas = _optionsIdeas;
+        }
     }
+
+    private WeeklyPitch? _weeklyPitch;
+    private OptionsIdeas? _optionsIdeas;
 
     /// <summary>The agent's stocks_* / sec_* / position_file_* tools (called on the UI thread; the work runs off it).</summary>
     private Task<object?> StockToolAsync(AgentHost.ToolCall call)

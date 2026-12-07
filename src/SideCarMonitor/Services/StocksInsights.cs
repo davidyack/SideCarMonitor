@@ -439,6 +439,45 @@ public sealed class StocksInsights
 
     public Fund? FundFor(string symbol) { lock (_lock) return _state.Fundamentals.GetValueOrDefault(StockMath.NormalizeSymbol(symbol)); }
 
+    /// <summary>Fundamentals for any symbol (a pitch candidate, an options underlying): the cached ones when under 3 days
+    /// old, else fetched (read-only Tradier calls) and kept with the rest.</summary>
+    public async Task<Fund> FundamentalsForAsync(string symbol)
+    {
+        symbol = StockMath.NormalizeSymbol(symbol);
+        if (FundFor(symbol) is { } f && DateTime.Now - f.Fetched < TimeSpan.FromDays(3)) return f;
+        var fresh = await FetchFundamentalsAsync(symbol);
+        lock (_lock) _state.Fundamentals[symbol] = fresh;
+        return fresh;
+    }
+
+    /// <summary>A dividend yield in percent from a fund record (Tradier sends a fraction or a percent).</summary>
+    public static double? YieldPct(Fund? f) => f?.DividendYield is { } dy ? (double)(dy <= 1 ? dy * 100m : dy) : null;
+
+    /// <summary>The risk model's input for one account: its own holdings at their values, with the closes, groups and
+    /// proxies the whole-portfolio model uses (holdings it doesn't know count as zero volatility). For "what would this
+    /// buy do to the account's risk" (the weekly pitch).</summary>
+    public RiskInput? AccountRiskInput(string portfolioId)
+    {
+        var model = RiskModel;
+        var snap = _stocks.Snapshot();
+        if (snap.Portfolios.FirstOrDefault(v => v.Portfolio.Id == portfolioId) is not { } view) return null;
+        var known = model?.Assets.ToDictionary(a => a.Symbol, StringComparer.OrdinalIgnoreCase) ?? [];
+        var assets = new List<RiskAsset>();
+        foreach (var h in view.Figures.Holdings)
+        {
+            if (h.Value is not > 0) continue;
+            var sym = StockMath.NormalizeSymbol(h.Symbol);
+            var held = view.Portfolio.Holdings.FirstOrDefault(x => StockMath.NormalizeSymbol(x.Symbol) == sym);
+            if (known.TryGetValue(sym, out var a)) assets.Add(a with { Value = h.Value.Value });
+            else assets.Add(new RiskAsset(sym, held?.KindOrStock == HoldingKinds.Fixed ? HoldingKinds.Fixed : HoldingKinds.Cash, "Cash", h.Value.Value, []));
+        }
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        return new RiskInput(assets, Closes(_stocks.DailyBars("SPY"), today), today);
+    }
+
+    /// <summary>Whether the market is open on a day (Tradier calendar when cached, else weekdays).</summary>
+    public bool IsMarketDay(DateOnly d) => IsTradingDay(d);
+
     // ---- The story ----
 
     public int TurnsToday { get { lock (_lock) return _state.Turns.GetValueOrDefault(Day(DateTime.Now)); } }

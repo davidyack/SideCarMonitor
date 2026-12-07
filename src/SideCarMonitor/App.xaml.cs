@@ -280,6 +280,27 @@ public partial class App : Application
             return;
         }
 
+        // "--pitch-test <out.json> [SYMBOL]" / "--options-test <out.json> [SYMBOL]": the weekly pitch's and options ideas'
+        // quant against the real portfolios, read-only (no agent turn, nothing saved, accounts as "account N", no $ totals).
+        foreach (var flag in new[] { "--pitch-test", "--options-test" })
+            if (cl.Contains(flag, StringComparer.OrdinalIgnoreCase))
+            {
+                var rest = cl.SkipWhile(x => !x.Equals(flag, StringComparison.OrdinalIgnoreCase)).Skip(1).ToList();
+                _ = Task.Run(async () =>
+                {
+                    var outPath = rest.Count > 0 ? rest[0] : Path.Combine(Path.GetTempPath(), flag.TrimStart('-') + ".json");
+                    var sym = rest.Count > 1 ? rest[1].ToUpperInvariant() : null;
+                    try
+                    {
+                        var report = flag == "--pitch-test" ? await Services.PitchCheck.PitchAsync(sym) : await Services.PitchCheck.OptionsAsync(sym);
+                        File.WriteAllText(outPath, report.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                    }
+                    catch (Exception ex) { File.WriteAllText(outPath, new System.Text.Json.Nodes.JsonObject { ["error"] = ex.GetType().Name, ["at"] = ex.StackTrace?.Split('\n').FirstOrDefault()?.Trim() }.ToJsonString()); }
+                    Environment.Exit(0);
+                });
+                return;
+            }
+
         // "--scenarios-test <out.json> [SYMBOL]": the Stocks drill-downs (risk, scenarios, ladder, year-end tax) against the
         // real portfolios, read-only (nothing saved, no agent turn). Percentages, prices, years and counts only.
         if (cl.Contains("--scenarios-test", StringComparer.OrdinalIgnoreCase))

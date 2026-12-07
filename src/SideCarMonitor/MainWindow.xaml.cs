@@ -2208,6 +2208,7 @@ public sealed partial class MainWindow : Window
             _gateway.PositionFiles = _positionFiles;
             _gateway.Monitor = _positionMonitor;
             _gateway.Insights = _stocksInsights;
+            _gateway.Pitches = _weeklyPitch; _gateway.OptionIdeas = _optionsIdeas; // MainWindow.Monitor.cs
             _gateway.Retirement = _retirement; _gateway.RetirementAdvisor = _retirementAdvisor; // MainWindow.Retirement.cs
             _gateway.Mail = _mail;
             _gateway.Cameras = Cameras;

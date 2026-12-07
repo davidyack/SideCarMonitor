@@ -72,7 +72,7 @@ and the agent uses judgement.
 - Not built yet: short interest and analyst rating feeds beyond what web_search / Context.dev find; briefs mentioning the monitor.
 
 
-## Weekly stock pitch (queued; build after Scenarios / risk engine land)
+## Weekly stock pitch (built; see CLAUDE.md "Weekly stock pitch and options ideas")
 User: "Once a week pitch a stock with details via Workstream that would improve each non-401(k) account."
 - One pitch per account per week (skip accounts tagged 401(k) in the retirement profile; until accounts are tagged, ask/skip
   rather than guess). Background read-only turn (own small budget or the monitor's), spread across the week.
@@ -89,7 +89,7 @@ User: "Once a week pitch a stock with details via Workstream that would improve 
   and show a pitch scorecard on Insights; learn from passes.
 - No total account or portfolio $ in cards; per-holding amounts OK.
 
-## Weekly options ideas (queued; build with the weekly pitch)
+## Weekly options ideas (built; see CLAUDE.md "Weekly stock pitch and options ideas")
 User: "Tag accounts as option enabled and each week prepare pitches on 3 options deals."
 - Per-account flags (Stocks account settings, all 3 apps; stored with the portfolio): `optionsEnabled` and an approval level
   (1 covered calls / cash-secured puts, 2 + long calls/puts, 3 + spreads, 4 naked - default 1 if unset). IRAs/Roths: no naked,
@@ -108,3 +108,19 @@ User: "Tag accounts as option enabled and each week prepare pitches on 3 options
   strikes", "Pass" - records only, never trades; the user places orders themselves. Track outcomes (expired/assigned/P&L at
   expiry from later quotes) on an options scorecard.
 - No total account / portfolio $ in cards; per-position amounts and collateral OK.
+
+## What was built (weekly pitch and options ideas)
+- Account settings in Stocks (portfolio "…" > Account settings on kiosk, desk, phone): `optionsEnabled` + `optionsLevel` (1-4,
+  default 1) stored on the portfolio in portfolios.json (absent in older files = off / 1); owner and tax type shown read-only from
+  the retirement profile, with "Set in Retirement" when the account isn't tagged.
+- Weekly pitch: `Services/WeeklyPitch.cs` + `src/SideCarTasks/PitchRules.cs` (unit tested). Two `pitch-` turns per pitch
+  (propose, then write) within `stocks.pitchTurnsPerWeek`; candidates are rule-checked by the kiosk; PositionScenarios and the
+  account's risk before / after for the suggested size; one Workstream decision per account per week; decisions recorded from
+  SideCar's own card actions (`CoWorkStream.Acted`); a card resolved directly in CoWorkStream shows as "handled in Workstream"
+  (its option isn't visible). "Watchlist / monitor" turns Monitor on only when the name is already held in that account; otherwise
+  the name goes on the pitch watchlist (used for cash-secured put ideas). Scorecard vs SPY in pitches.json.
+- Options ideas: `Services/OptionsIdeas.cs` + `src/SideCarTasks/OptionsIdeas.cs` (`OptionsIdeaRules`) and Black-Scholes /
+  implied vol / IV rank in `OptionsMath.cs` (unit tested). Chains with Tradier greeks (computed from the mid when missing), daily
+  ATM IV snapshots for IV rank, one `opt-` turn for the week's rationale, three Workstream decisions, outcomes at expiry.
+- Not built: rolling suggestions on open option positions (SideCar doesn't see orders or fills), per-lot covered-call tax
+  checks (a covered call on a short-term lot can change its holding period: noted in the plan text only).

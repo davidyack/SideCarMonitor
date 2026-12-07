@@ -231,6 +231,27 @@ public sealed class Tradier
         return list;
     }
 
+    /// <summary>One expiration's chain with quotes and greeks (Tradier's ORATS greeks when the account has them: delta,
+    /// gamma, theta per day, vega per vol point, mid IV). Market data only, same allowed path as <see cref="OptionChainAsync"/>.</summary>
+    public async Task<IReadOnlyList<OptionQuote>> OptionQuotesAsync(string symbol, DateOnly expiration, CancellationToken ct = default)
+    {
+        var sym = CheckSymbol(symbol);
+        var json = await GetAsync("markets/options/chains", $"symbol={Uri.EscapeDataString(sym)}&expiration={expiration:yyyy-MM-dd}&greeks=true", ct);
+        var list = new List<OptionQuote>();
+        foreach (var o in Items(json?["options"]?["option"]))
+        {
+            if (Num(o?["strike"]) is not { } strike) continue;
+            var type = Str(o?["option_type"]);
+            if (type is not ("call" or "put")) continue;
+            var g = o?["greeks"] as JsonObject;
+            double? G(string k) => Num(g?[k]) is { } v ? (double)v : null;
+            var iv = G("mid_iv") is > 0 and var mid ? mid : G("smv_vol");
+            list.Add(new OptionQuote(Str(o?["symbol"]), type, strike, expiration, Num(o?["bid"]), Num(o?["ask"]), Num(o?["last"]),
+                Long(o?["volume"]) ?? 0, Long(o?["open_interest"]) ?? 0, iv is > 0 ? iv : null, G("delta"), G("gamma"), G("theta"), G("vega")));
+        }
+        return list;
+    }
+
     /// <summary>The fundamentals kinds the monitor reads (Tradier's beta fundamentals API).</summary>
     public static readonly string[] FundamentalKinds = ["company", "calendars", "dividends", "ratios", "statistics", "corporate_actions"];
 

@@ -246,8 +246,8 @@ public sealed partial class StocksPage
                 Btn("Go to Accounts", () => SetTab(StocksTab.Accounts), "\uE8A7", accent: true))));
             return;
         }
-        if (ConcernsPanel() is { } concerns) _insights.Children.Add(concerns);
-        if (RiskPanel() is { } risk) _insights.Children.Add(risk);
+        // Order: Today's story, the headline strip and the dashboard, the weekly pitch and options ideas, then the
+        // concerns / recommended actions and the risk panel at the bottom.
         _insights.Children.Add(StoryPanel());
         _insights.Children.Add(SummaryStrip());
         var cards = new List<UIElement?> { MarketPanel(), AttributionPanel(), PerformancePanel(), ExposurePanel(), IncomePanel(), CalendarPanel(), MonitorPanel() };
@@ -255,6 +255,10 @@ public sealed partial class StocksPage
         var dash = new Dashboard();
         dash.Set(cards.OfType<UIElement>());
         _insights.Children.Add(dash);
+        if (PitchesPanel() is { } pitches) _insights.Children.Add(pitches);
+        if (OptionsIdeasPanel() is { } ideas) _insights.Children.Add(ideas);
+        if (ConcernsPanel() is { } concerns) _insights.Children.Add(concerns);
+        if (RiskPanel() is { } risk) _insights.Children.Add(risk);
         var foot = new List<string?> { Str(Ins, "source") ?? "Tradier market data via the kiosk" };
         if (AsOf(_data) is { } a) foot.Add("prices " + a);
         if (When(Ins, "builtAt") is { } b) foot.Add("computed " + b.ToString("h:mm tt", Us));

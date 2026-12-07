@@ -321,9 +321,16 @@ var stockTools = new[]
     HostTool("stocks_risk",
         [Description("Portfolio risk position by position (percentages only): volatility vs the target band, beta, equity-equivalent exposure (weight × beta) vs the nominal stock %, 1-year VaR/CVaR, effective number of bets, each holding's weight vs share of risk, volatility, beta and max drawdown, and money vs risk by asset class and cluster. Use it with the stock/bond % when judging allocation.")]
         async () => await AskHostAsync("stocks_risk", null, 30)),
+    HostTool("stocks_pitches",
+        [Description("The weekly stock pitches (one per eligible account a week, sent to Workstream as decisions): this week's pitches with thesis, fit, cases, size and funding, recent history with the user's decision (buy / starter / watch / pass), and the scorecard (each name's return since the pitch vs SPY). Accounts that need tagging or are skipped (401(k)). No account totals.")]
+        async () => await AskHostAsync("stocks_pitches", null, 20)),
+    HostTool("stocks_options_ideas",
+        [Description("The weekly options ideas for option-enabled accounts (covered calls, cash-secured puts, collars, spreads): this week's ideas with strikes, expiry, premium, max profit/loss, breakevens, probability of profit and assignment, yield, IV rank, greeks, flags and the plan, the user's decisions, and the scorecard (outcomes at expiry). Per-position amounts and collateral only; never account totals.")]
+        async () => await AskHostAsync("stocks_options_ideas", null, 20)),
 };
 string[] stockToolNames = ["stocks_positions", "stocks_quote", "stocks_history", "stocks_options_summary", "stocks_fundamentals",
-                           "sec_filings", "sec_filing_text", "position_file_get", "position_file_update", "stocks_scenarios", "stocks_risk"];
+                           "sec_filings", "sec_filing_text", "position_file_get", "position_file_update", "stocks_scenarios", "stocks_risk",
+                           "stocks_pitches", "stocks_options_ideas"];
 
 // ---- Retirement planner (kiosk-answered, read-only; never gives totals of wealth) -----
 var retirementTools = new[]
@@ -716,7 +723,8 @@ var template = new CreateSessionOptions
             stocks_quote, stocks_history, stocks_options_summary, stocks_fundamentals, sec_filings and sec_filing_text are
             read-only market data and SEC filings. stocks_scenarios(symbol) answers "what if I double / cut / exit X?" with
             each action's weight, tax, income, outcome range and risk; stocks_risk() gives risk position by position (weight
-            vs share of risk, beta-adjusted exposure, volatility vs target): judge allocation with both the stock % and risk. Never state the account's total value or a portfolio's total value (not
+            vs share of risk, beta-adjusted exposure, volatility vs target): judge allocation with both the stock % and risk. stocks_pitches() and stocks_options_ideas()
+            give the weekly stock pitches and options ideas with the user's decisions and scorecards. Never state the account's total value or a portfolio's total value (not
             even worked out from shares × price); gains / losses and today's change in $ or %, weights, shares and per-share
             prices are fine. You can't trade or touch accounts, and never offer to. Monitored holdings have a
             position file (position_file_get); when the user tells you why they hold something or corrects the view ("I hold
@@ -956,7 +964,7 @@ static string? ConversationId(string? s) =>
 /// AgentHost.BackgroundPrefixes (the kiosk also sends "background": true, so this is a second line of defence).
 /// </summary>
 static bool IsBackgroundId(string id) =>
-    new[] { "review-", "brief-", "idea-", "li-", "xr-", "mail-", "prep-", "share-", "lp-", "sched-", "mon-", "ins-", "ret-", "scn-" }
+    new[] { "review-", "brief-", "idea-", "li-", "xr-", "mail-", "prep-", "share-", "lp-", "sched-", "mon-", "ins-", "ret-", "scn-", "pitch-", "opt-" }
         .Any(p => id.StartsWith(p, StringComparison.Ordinal));
 
 /// <summary>
@@ -967,7 +975,7 @@ static bool IsBackgroundId(string id) =>
 static TimeSpan TurnLimit(string id, int? limitSeconds, bool onLocal)
 {
     if (limitSeconds is { } s) return TimeSpan.FromSeconds(Math.Clamp(s, 30, 20 * 60));
-    if (new[] { "mon-", "ins-", "sched-", "ret-", "scn-" }.Any(p => id.StartsWith(p, StringComparison.Ordinal))) return TimeSpan.FromMinutes(8);
+    if (new[] { "mon-", "ins-", "sched-", "ret-", "scn-", "pitch-", "opt-" }.Any(p => id.StartsWith(p, StringComparison.Ordinal))) return TimeSpan.FromMinutes(8);
     return onLocal ? TimeSpan.FromMinutes(6) : TimeSpan.FromMinutes(3);
 }
 

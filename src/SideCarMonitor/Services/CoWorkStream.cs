@@ -148,6 +148,9 @@ public sealed class CoWorkStream : IDisposable
     public event Action? Changed;
     /// <summary>A card arrived that wasn't there before (not raised for the cards found at start).</summary>
     public event Action<Card>? Arrived;
+    /// <summary>A verb was applied through SideCar (kiosk, phone, desk or chat): (the card as last read or null, id,
+    /// action, option, actor). Lets the weekly pitch and options ideas record which option was chosen.</summary>
+    public event Action<Card?, string, string, string?, string>? Acted;
 
     public CoWorkStream(CoWorkStreamSettings cfg)
     {
@@ -374,7 +377,10 @@ public sealed class CoWorkStream : IDisposable
         // Drop it from the list straight away and keep it hidden from any read that was already on its way (it may
         // still list the card); the next read that starts after now confirms.
         lock (_acted) _acted[id] = DateTime.UtcNow;
+        var card = Cards.FirstOrDefault(c => c.Id == id);
         Cards = Cards.Where(c => c.Id != id).ToList();
+        try { Acted?.Invoke(card, id, action, option, actor); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
         SaveCache();
         Changed?.Invoke();
         _ = RefreshAsync();
