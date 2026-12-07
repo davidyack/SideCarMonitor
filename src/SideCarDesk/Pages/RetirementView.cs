@@ -430,6 +430,7 @@ public sealed partial class RetirementView
 
     private void Draw()
     {
+        _typedNumbers.Clear();
         DrawStatus();
         _navHost.Child = Fluent.Segmented(Sections, _section, Go);
         _body.Children.Clear();
@@ -1441,6 +1442,9 @@ public sealed partial class RetirementView
     // Recreated on every editor draw: WinUI refuses to re-add an element that's still attached elsewhere (it
     // reports that as 0x800F1000 "No installed components were detected").
     private TextBlock _dirtyText = Muted("", 13);
+    /// <summary>Each number box on the editor reads its own typed text (see Num); run before saving.</summary>
+    private readonly List<Action> _typedNumbers = [];
+    private void CommitTypedNumbers() { foreach (var a in _typedNumbers.ToList()) a(); }
 
     private async Task EnsureProfileAsync()
     {
@@ -1518,8 +1522,25 @@ public sealed partial class RetirementView
         var nb = new NumberBox
         {
             Header = header, Minimum = min, Maximum = max, Value = double.IsNaN(value) ? double.NaN : double.IsFinite(value) ? Math.Clamp(value, min, max) : min, SmallChange = step, LargeChange = step * 10, Width = FieldWidth,
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, ValidationMode = NumberBoxValidationMode.InvalidInputOverwritten,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, ValidationMode = NumberBoxValidationMode.Disabled,
         };
+        // NumberBox parses typed text with Windows.Globalization, which fails on some setups ("No installed components");
+        // with InvalidInputOverwritten that silently put the old value back. Read the text ourselves on leaving the box
+        // and again just before saving (CommitTypedNumbers), so "6,000" or "$6000" always sticks.
+        void Apply()
+        {
+            try
+            {
+                var t = (nb.Text ?? "").Replace("$", "").Replace(",", "").Replace("%", "").Trim();
+                if (t.Length == 0 || !double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) || !double.IsFinite(v)) return;
+                var r = Math.Round(Math.Clamp(v, min, max), decimals);
+                set(r);
+                if (!(nb.Value is var cur && double.IsFinite(cur) && Math.Abs(cur - r) < 1e-9)) { MarkDirty(); nb.Value = r; }
+            }
+            catch (Exception ex) { Fail("That change", ex); }
+        }
+        nb.LostFocus += (_, _) => Apply();
+        _typedNumbers.Add(Apply);
         // Grouped digits are nice to have; Windows.Globalization's formatter throws "No installed components were
         // detected" on some Windows setups, so the box works without it (the value is still rounded on change).
         try
@@ -2076,6 +2097,7 @@ public sealed partial class RetirementView
     private void DrawEditor()
     {
         var e = _edit!;
+        _typedNumbers.Clear();
         var bar = new Grid { ColumnSpacing = 10 };
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bar.ColumnDefinitions.Add(new ColumnDefinition());
@@ -2165,6 +2187,7 @@ public sealed partial class RetirementView
     private async Task SaveProfileAsync(bool backToOverview)
     {
         if (_edit is null) return;
+        CommitTypedNumbers();
         if (_edit.Primary.BirthDate is null)
         {
             _desk.Say("Enter your birth month and year before saving.", error: true);
