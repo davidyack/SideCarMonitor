@@ -151,6 +151,8 @@ public sealed class CoWorkStreamSettings
     /// <summary>Quiet hours (24-hour clock): no voice or chime.</summary>
     public int QuietFrom { get; set; } = 22;
     public int QuietUntil { get; set; } = 7;
+    /// <summary>SideCar publishes its own cards: incidents from System alerts, decisions for to-do review questions.</summary>
+    public bool Publish { get; set; } = true;
 }
 
 /// <summary>

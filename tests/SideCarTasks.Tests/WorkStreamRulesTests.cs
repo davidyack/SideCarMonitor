@@ -212,4 +212,92 @@ public class WorkStreamRulesTests
         var (_, args, _) = R.BuildPublish("signal", J($$"""{"title":"{{long_}}","body":"b"}"""));
         Assert.Equal(200, ((string?)args!["title"])!.Length);
     }
+
+    // ---- SideCar's own cards ----
+
+    [Theory]
+    [InlineData("Refused a Workstream action", true)]
+    [InlineData("CoWorkStream not started", true)]
+    [InlineData("Workstream publish failed", true)]
+    [InlineData("Monthly budget note", true)]
+    [InlineData("", true)]
+    [InlineData("Agent stopped unexpectedly", false)]
+    [InlineData("Paused SideCar's home control", false)]
+    [InlineData("LinkedIn read failed", false)]
+    public void Noisy_and_loop_prone_alerts_are_skipped(string headline, bool skip) =>
+        Assert.Equal(skip, R.SkipIncident(headline));
+
+    [Theory]
+    [InlineData("Agent stopped unexpectedly", "error")]
+    [InlineData("Local model stopped unexpectedly", "error")]
+    [InlineData("Scheduled job failed", "error")]
+    [InlineData("Sandbox crashed", "error")]
+    [InlineData("LinkedIn needs you", "warning")]
+    [InlineData("Paused SideCar's home control", "warning")]
+    public void Incident_severity_follows_the_headline(string headline, string severity) =>
+        Assert.Equal(severity, R.IncidentSeverity(headline));
+
+    [Fact]
+    public void Same_headline_publishes_once_per_window()
+    {
+        var ledger = new R.PublishLedger();
+        var t0 = new DateTime(2026, 12, 6, 10, 0, 0, DateTimeKind.Utc);
+        var key = R.IncidentKey(" Agent stopped unexpectedly ");
+        Assert.Equal(R.IncidentKey("agent stopped unexpectedly"), key);
+        Assert.True(ledger.TryClaim(key, t0, R.IncidentWindow));
+        Assert.False(ledger.TryClaim(key, t0.AddHours(5.9), R.IncidentWindow));
+        Assert.True(ledger.TryClaim(key, t0.AddHours(6.1), R.IncidentWindow));
+        Assert.True(ledger.TryClaim(R.IncidentKey("Other"), t0, R.IncidentWindow));
+    }
+
+    [Fact]
+    public void A_question_publishes_once_ever_and_a_failed_publish_can_retry()
+    {
+        var ledger = new R.PublishLedger();
+        var t0 = new DateTime(2026, 12, 6, 10, 0, 0, DateTimeKind.Utc);
+        var key = R.QuestionKey("T12", "e1a2b3c4");
+        Assert.True(ledger.TryClaim(key, t0, null));
+        Assert.False(ledger.TryClaim(key, t0.AddDays(20), null));
+        Assert.True(ledger.TryClaim(R.QuestionKey("T12", "e9999999"), t0, null)); // a new question on the same task
+        ledger.Release(key);
+        Assert.True(ledger.TryClaim(key, t0.AddMinutes(1), null));
+    }
+
+    [Fact]
+    public void Ledger_prunes_old_entries()
+    {
+        var ledger = new R.PublishLedger();
+        var t0 = new DateTime(2026, 12, 6, 10, 0, 0, DateTimeKind.Utc);
+        ledger.TryClaim("old", t0, null);
+        ledger.TryClaim("new", t0.AddDays(25), null);
+        ledger.Prune(t0.AddDays(31));
+        Assert.False(ledger.Sent.ContainsKey("old"));
+        Assert.True(ledger.Sent.ContainsKey("new"));
+    }
+
+    [Fact]
+    public void Review_option_ids_round_trip_and_are_valid_card_ids()
+    {
+        var id = R.ReviewOptionId("T12", "e1a2b3c4", R.AnswerOption);
+        Assert.True(R.IsValidId(id));
+        Assert.True(R.TryParseReviewOption(id, out var task, out var q, out var opt));
+        Assert.Equal(("T12", "e1a2b3c4", "answer"), (task, q, opt));
+        Assert.False(R.TryParseReviewOption("approve", out _, out _, out _));
+        Assert.False(R.TryParseReviewOption("todo::e1:answer", out _, out _, out _));
+        Assert.False(R.TryParseReviewOption(null, out _, out _, out _));
+    }
+
+    [Fact]
+    public void Questions_publish_while_open_and_recent_and_settle_when_answered()
+    {
+        var now = new DateTimeOffset(2026, 12, 6, 10, 0, 0, TimeSpan.Zero);
+        Assert.True(R.ShouldPublishQuestion("e1", "e1", true, now.AddHours(-1), now));
+        Assert.False(R.ShouldPublishQuestion("e1", "e1", true, now.AddDays(-8), now)); // too old (first start)
+        Assert.False(R.ShouldPublishQuestion("e1", "e1", false, now, now));           // task done
+        Assert.False(R.ShouldPublishQuestion(null, "e1", true, now, now));            // already answered
+        Assert.False(R.QuestionSettled("e1", "e1", true));
+        Assert.True(R.QuestionSettled(null, "e1", true));
+        Assert.True(R.QuestionSettled("e2", "e1", true));
+        Assert.True(R.QuestionSettled("e1", "e1", false));
+    }
 }

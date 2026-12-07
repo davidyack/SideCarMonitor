@@ -146,6 +146,88 @@ public static partial class WorkStreamRules
         return (new ActRequest(id!, action, option, note), null);
     }
 
+    // ---- SideCar's own cards (coWorkStream.publish) ----
+
+    /// <summary>How long the same System alert headline is published once.</summary>
+    public static readonly TimeSpan IncidentWindow = TimeSpan.FromHours(6);
+    /// <summary>Review questions older than this aren't turned into cards (e.g. the first start after turning it on).</summary>
+    public static readonly TimeSpan QuestionMaxAge = TimeSpan.FromDays(7);
+    /// <summary>Ledger entries are kept this long (a question's card is published once, ever, within it).</summary>
+    public static readonly TimeSpan LedgerKeep = TimeSpan.FromDays(30);
+
+    public const string AnswerOption = "answer";
+    public const string LaterOption = "later";
+
+    /// <summary>
+    /// Whether a System alert stays out of Workstream: CoWorkStream's own problems (publishing would fail or loop, and
+    /// the tile already says it), the agent's refused Workstream calls, and budget/usage notes.
+    /// </summary>
+    public static bool SkipIncident(string headline)
+    {
+        var h = headline.Trim();
+        if (h.Length == 0) return true;
+        return h.Contains("workstream", StringComparison.OrdinalIgnoreCase)
+               || h.Contains("budget", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>error for failures, crashes and "stopped unexpectedly"; warning otherwise.</summary>
+    public static string IncidentSeverity(string headline) =>
+        headline.Contains("fail", StringComparison.OrdinalIgnoreCase)
+        || headline.Contains("crash", StringComparison.OrdinalIgnoreCase)
+        || headline.Contains("stopped unexpectedly", StringComparison.OrdinalIgnoreCase)
+            ? "error" : "warning";
+
+    public static string IncidentKey(string headline) => "incident:" + headline.Trim().ToLowerInvariant();
+    public static string QuestionKey(string taskId, string questionId) => $"question:{taskId}:{questionId}";
+
+    /// <summary>
+    /// A review decision card's option id carries the task and question it's about ("todo:T12:e1a2b3c4:answer"), so the
+    /// card can be found again (to resolve it once the user answers in To-do) without CoWorkStream returning its id.
+    /// </summary>
+    public static string ReviewOptionId(string taskId, string questionId, string option) => $"todo:{taskId}:{questionId}:{option}";
+
+    public static bool TryParseReviewOption(string? optionId, out string taskId, out string questionId, out string option)
+    {
+        taskId = questionId = option = "";
+        var parts = (optionId ?? "").Split(':');
+        if (parts.Length != 4 || parts[0] != "todo" || parts.Skip(1).Any(p => p.Length == 0)) return false;
+        (taskId, questionId, option) = (parts[1], parts[2], parts[3]);
+        return true;
+    }
+
+    /// <summary>Whether a review question should get a card now: still open, recent, and not published before.</summary>
+    public static bool ShouldPublishQuestion(string? pendingQuestionId, string questionId, bool taskOpen, DateTimeOffset askedAt, DateTimeOffset now) =>
+        taskOpen && pendingQuestionId == questionId && now - askedAt <= QuestionMaxAge;
+
+    /// <summary>A review card is settled once its question is no longer the task's open one (answered, dropped, task done or gone).</summary>
+    public static bool QuestionSettled(string? pendingQuestionId, string questionId, bool taskOpen) =>
+        !taskOpen || pendingQuestionId != questionId;
+
+    /// <summary>
+    /// What SideCar already published (key → when, UTC), so the same alert or question isn't sent twice; saved by the
+    /// kiosk in %LOCALAPPDATA%\SideCarMonitor\coworkstream-published.json. Not thread-safe: the caller locks.
+    /// </summary>
+    public sealed class PublishLedger
+    {
+        public Dictionary<string, DateTime> Sent { get; set; } = new(StringComparer.Ordinal);
+
+        /// <summary>Claims the key when it wasn't sent within <paramref name="window"/> (null = ever, within LedgerKeep).</summary>
+        public bool TryClaim(string key, DateTime nowUtc, TimeSpan? window)
+        {
+            if (Sent.TryGetValue(key, out var at) && (window is null || nowUtc - at < window)) return false;
+            Sent[key] = nowUtc;
+            return true;
+        }
+
+        /// <summary>Gives a claim back (the publish definitely failed), so the next try can send it.</summary>
+        public void Release(string key) => Sent.Remove(key);
+
+        public void Prune(DateTime nowUtc)
+        {
+            foreach (var k in Sent.Where(kv => nowUtc - kv.Value > LedgerKeep).Select(kv => kv.Key).ToList()) Sent.Remove(k);
+        }
+    }
+
     /// <summary>
     /// Builds a record_* tool's arguments from workstream_publish's fields: only the fields the tool knows, required ones
     /// present, levels checked, text cut to sane lengths. Returns (tool, args) or the error to hand back. The caller adds

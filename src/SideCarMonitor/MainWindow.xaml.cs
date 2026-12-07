@@ -2329,6 +2329,7 @@ public sealed partial class MainWindow : Window
         if (_gateway is not null) _ = _gateway.DisposeAsync().AsTask();
         if (_agent is not null) _ = _agent.DisposeAsync().AsTask();
         _agent?.Local?.Dispose();
+        _workStreamPublisher?.Dispose();
         _workStream?.Dispose();
         foreach (var t in _tiles) t.Dispose();
     }

@@ -60,12 +60,12 @@ This code was written in a Linux container with no .NET SDK, **so expect some co
 
 ## Milestone 2: chat through MCP (agent tools)
 
-**Done (built, unit tested, not yet run against a live CoWorkStream):** the agent tools and guards. Agent: `workstream_list(filter?)`, `workstream_card(id)`, `workstream_act(id, action, option?, note?)`, `workstream_publish(kind, fields)` host tools in `src/SideCarAgent/Program.cs` and a system prompt paragraph next to Context.dev. Kiosk: `Services/CoWorkStreamTools.cs` (dispatched in `MainWindow.xaml.cs`), rules in `src/SideCarTasks/WorkStreamRules.cs` with `tests/SideCarTasks.Tests/WorkStreamRulesTests.cs` (guards, id/action/option checks, publish fields). Still to do: **SideCar's own cards** (below) and the live test with chat and voice.
+**Done (built, unit tested, not yet run against a live CoWorkStream):** the agent tools and guards. Agent: `workstream_list(filter?)`, `workstream_card(id)`, `workstream_act(id, action, option?, note?)`, `workstream_publish(kind, fields)` host tools in `src/SideCarAgent/Program.cs` and a system prompt paragraph next to Context.dev. Kiosk: `Services/CoWorkStreamTools.cs` (dispatched in `MainWindow.xaml.cs`), rules in `src/SideCarTasks/WorkStreamRules.cs` with `tests/SideCarTasks.Tests/WorkStreamRulesTests.cs` (guards, id/action/option checks, publish fields). SideCar's own cards are done too (`Services/WorkStreamPublisher.cs`, behind `coWorkStream.publish`; see CLAUDE.md). Still to do: the live test with chat and voice.
 
 - [x] Agent side tools + prompt
 - [x] Kiosk dispatch + `CoWorkStreamTools` (reads/acts via REST, publishes via `/mcp` with attribution)
 - [x] Guards, id/action validation, `coworkstream-actions.log`, System events for failures and refusals
-- [ ] SideCar's own cards (`record_incident` from alert System events, `record_decision` from to-do review questions, `coWorkStream.publish`)
+- [x] SideCar's own cards (`record_incident` from alert System events, `record_decision` from to-do review questions resolved when answered in To-do, `coWorkStream.publish`)
 - [ ] Live test with kiosk chat and voice
 
 Follow the Context.dev pattern exactly: the agent never reaches the network itself, and the kiosk answers the tools over the stdin/stdout pipe.
