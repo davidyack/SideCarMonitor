@@ -351,6 +351,9 @@ public sealed class RetirementProfile
     public EstateProfile Estate { get; set; } = new();
     /// <summary>Modified AGI of the last two tax years as filed (Medicare IRMAA for this year and next looks back at them).</summary>
     public List<MagiYear> PriorMagi { get; set; } = [];
+    /// <summary>The success rate "Get on track" aims for (0.80 default; the apps offer 70 / 80 / 90% or any level from 50 to
+    /// 95%). With flexible (guardrail) spending, 75-85% is a common professional target (see <see cref="OnTrack"/>).</summary>
+    public double TargetSuccess { get; set; } = OnTrack.DefaultTarget;
 
     [JsonIgnore] public bool Married => Filing == "married" && Spouse is not null;
 
@@ -417,6 +420,7 @@ public sealed class RetirementProfile
         Assumptions.SsDiscountRate = Math.Clamp(Assumptions.SsDiscountRate, -0.01, 0.06);
         Assumptions.SsInvestReturn = Math.Clamp(Assumptions.SsInvestReturn, 0, 0.10);
         Assumptions.Model = Assumptions.Model is "historical" ? "historical" : "parametric";
+        TargetSuccess = TargetSuccess <= 0 ? OnTrack.DefaultTarget : Math.Clamp(TargetSuccess > 1 ? TargetSuccess / 100 : TargetSuccess, 0.5, 0.95);
         if (Version < 2)
         {
             // Before joint ownership existed, a married couple's brokerage and bank accounts were filed under the primary.

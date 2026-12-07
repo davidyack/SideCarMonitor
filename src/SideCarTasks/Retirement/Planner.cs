@@ -122,6 +122,12 @@ public static class Planner
         res.ThisYear = ThisYearFor(res, h, baseRun.Rows!, today);
         res.Assumptions = AssumptionsOutFrom(p, h);
         res.Accuracy = Accuracy.Compute(p, planProfile, accounts, today, h, head.Success, options.Quick ? 0 : Math.Min(cmp, 600), options.Seed, historicalHeadline);
+        if (!options.Quick)
+        {
+            var swTrack = Stopwatch.StartNew();
+            res.OnTrack = OnTrack.Solve(res, p, planProfile, accounts, today, h, Math.Min(cmp, OnTrack.SolverPaths), options.Seed, historicalHeadline);
+            res.OnTrackSeconds = Math.Round(swTrack.Elapsed.TotalSeconds, 2);
+        }
         res.Seconds = Math.Round(sw.Elapsed.TotalSeconds, 2);
         return res;
     }

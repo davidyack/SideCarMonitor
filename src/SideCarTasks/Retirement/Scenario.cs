@@ -33,8 +33,24 @@ public sealed class ScenarioChanges
     public int? OneTimeYear { get; set; }
     public int? LifeExpectancy { get; set; }
     public double? StockPctAtRetirement { get; set; }
+    /// <summary>Save this much more a year until retirement (today's dollars): 401(k) room first for whoever still works,
+    /// the rest to taxable (<see cref="SavingsSplit"/>).</summary>
+    public double? ExtraSavings { get; set; }
+    /// <summary>Part-time pay a year after retiring (today's dollars), for <see cref="PartTimeYears"/> years.</summary>
+    public double? PartTimeIncome { get; set; }
+    public int? PartTimeYears { get; set; }
+    /// <summary>Sell the largest property this year (the loan on it is paid off from the sale) and buy a smaller home for
+    /// <see cref="DownsizePct"/> of the price (0.5 default; 0 = sell and rent).</summary>
+    public int? SellHomeYear { get; set; }
+    public double? DownsizePct { get; set; }
+    /// <summary>Buy an inflation-adjusted income annuity with this premium (today's dollars) at retirement (illustrative
+    /// payout, <see cref="AnnuityPayout"/>).</summary>
+    public double? AnnuityAmount { get; set; }
 
-    public bool IsEmpty => GetType().GetProperties().Where(p => p.CanWrite).All(p => p.GetValue(this) is null);
+    /// <summary>Fields that only change one run (not the profile): a what-if with them can't become the plan.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public bool HasOneOffs => ConvertThisYear is not null || OneTimeExpense is not null;
+
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsEmpty => GetType().GetProperties().Where(p => p.CanWrite).All(p => p.GetValue(this) is null);
 
     /// <summary>A short line saying what changed.</summary>
     public string Describe()
@@ -59,6 +75,10 @@ public sealed class ScenarioChanges
         if (OneTimeExpense is { } o) parts.Add($"one-time {M(o)}" + (OneTimeYear is { } oy ? $" in {oy}" : ""));
         if (LifeExpectancy is { } le) parts.Add($"plan to {le}");
         if (StockPctAtRetirement is { } sp) parts.Add($"{sp:0}% stocks at retirement");
+        if (ExtraSavings is { } es && es > 0) parts.Add($"save {M(es)} more a year until retirement");
+        if (PartTimeIncome is { } pt && pt > 0) parts.Add($"earn {M(pt)} a year part-time for {Math.Clamp(PartTimeYears ?? 5, 1, 15)} years after retiring");
+        if (SellHomeYear is { } sy) parts.Add($"sell the home in {sy}" + ((DownsizePct ?? 0.5) > 0 ? $" and buy one for {(DownsizePct ?? 0.5) * 100:0}% of the price" : " and rent"));
+        if (AnnuityAmount is { } aa && aa > 0) parts.Add($"buy a {M(aa)} income annuity at retirement");
         return parts.Count == 0 ? "No changes" : string.Join(", ", parts);
     }
 
@@ -99,8 +119,79 @@ public sealed class ScenarioChanges
         if (OneTimeExpense is { } o && o > 0) ov.ExtraExpense[OneTimeYear ?? thisYear] = o;
         if (LifeExpectancy is { } le) { x.Primary.LifeExpectancy = le; if (x.Spouse is not null) x.Spouse.LifeExpectancy = le; }
         if (StockPctAtRetirement is { } sp) { x.Assumptions.StockPctAtRetirement = Math.Clamp(sp, 0, 100); if (x.Assumptions.StockPctAt85 <= 0) x.Assumptions.StockPctAt85 = Math.Max(20, sp - 15); }
+        var infl = x.Assumptions.Inflation ?? Tables.Market.InflationMean;
+        if (ExtraSavings is { } es && es > 0)
+            foreach (var (who, account, amount) in SavingsSplit(x, es, thisYear))
+            {
+                var person = who == 1 && x.Spouse is not null ? x.Spouse : x.Primary;
+                if (account == "401k") person.Deferral401k += amount; else person.TaxableSavings += amount;
+            }
+        if (PartTimeIncome is { } pt && pt > 0)
+        {
+            var years = Math.Clamp(PartTimeYears ?? 5, 1, 15);
+            var age = thisYear - (x.Primary.BirthDate?.Year ?? thisYear - 55);
+            var start = Math.Max(age, (int)Math.Ceiling(x.Primary.RetireAge));
+            // Streams are nominal from their start; payroll tax is taken off the pay (the earnings test isn't modeled).
+            x.Income.Add(new IncomeStream
+            {
+                Id = "in_parttime", Name = "Part-time work", Kind = "other", Owner = 0, Annual = Math.Round(pt * (1 - 0.0765) * Math.Pow(1 + infl, start - age)),
+                StartAge = start, EndAge = start + years - 1, Cola = infl, Taxable = true, Guaranteed = false,
+            });
+        }
+        if (SellHomeYear is { } sy && x.OutsideAssets.Where(a => a.Type == "realEstate" && a.Value > 0).OrderByDescending(a => a.Value).FirstOrDefault() is { } home)
+        {
+            home.SaleYear = Math.Max(thisYear, sy);
+            var pct = Math.Clamp(DownsizePct ?? 0.5, 0, 1);
+            if (pct > 0)
+            {
+                // The next home costs a share of this one's price then (grown at the home's own rate, in today's dollars).
+                var amount = home.Value * pct * Math.Pow((1 + home.Growth) / (1 + infl), home.SaleYear - thisYear);
+                x.Goals.Add(new Goal { Id = "g_downsize", Name = "Next home (downsizing)", Kind = "home", Amount = Money.Round(amount, -2), Year = home.SaleYear, Essential = true });
+            }
+        }
+        if (AnnuityAmount is { } aa && aa > 0)
+        {
+            var age = thisYear - (x.Primary.BirthDate?.Year ?? thisYear - 55);
+            var start = Math.Max(age, (int)Math.Ceiling(x.Primary.RetireAge));
+            x.Income.Add(new IncomeStream
+            {
+                Id = "in_annuity", Name = "Income annuity (inflation-adjusted)", Kind = "annuity", Owner = 0,
+                Annual = Math.Round(aa * AnnuityPayout(start, x.Married) * Math.Pow(1 + infl, start - age)), StartAge = start, EndAge = 0, Cola = infl,
+                SurvivorPct = x.Married ? 1 : 0, Taxable = false, Guaranteed = true,
+            });
+            x.Goals.Add(new Goal { Id = "g_annuity", Name = "Income annuity purchase", Kind = "other", Amount = Money.Round(aa, -2), Year = thisYear + start - age, Essential = true });
+        }
         x.Normalize();
         return x;
+    }
+
+    /// <summary>An illustrative first-year payout rate of an inflation-adjusted (CPI) single-premium income annuity bought at
+    /// <paramref name="age"/>: about 5% at 65 for one life, a little more each year older, less for two lives. Real quotes
+    /// vary by insurer and rates; the apps say so.</summary>
+    public static double AnnuityPayout(int age, bool joint) => Math.Clamp(0.05 + 0.002 * (age - 65) - (joint ? 0.007 : 0), 0.03, 0.09);
+
+    /// <summary>Where extra savings go: each person still working with pay fills their 401(k) room first (this year's
+    /// elective limit plus catch-up, minus what they already defer), the rest goes to taxable savings.</summary>
+    public static List<(int Who, string Account, double Amount)> SavingsSplit(RetirementProfile p, double amount, int thisYear)
+    {
+        var list = new List<(int, string, double)>();
+        var fed = Tables.Federal(Math.Min(thisYear, Tables.LatestFederalYear));
+        var left = amount;
+        var people = new[] { p.Primary, p.Married ? p.Spouse : null };
+        var firstWorking = -1;
+        for (var i = 0; i < 2 && left > 0; i++)
+        {
+            if (people[i] is not { } x || x.Wages + x.BusinessIncome <= 0) continue;
+            var age = x.BirthDate is { } bd ? thisYear - bd.Year : 55;
+            if (age >= x.RetireAge) continue;
+            if (firstWorking < 0) firstWorking = i;
+            var limit = fed.Limit("deferral401k") + (age is >= 60 and <= 63 ? fed.Limit("catchUp60to63") : age >= 50 ? fed.Limit("catchUp50") : 0);
+            var room = Math.Max(0, Math.Min(limit - x.Deferral401k, x.Wages + x.BusinessIncome - x.Deferral401k));
+            var add = Math.Min(left, room);
+            if (add > 0) { list.Add((i, "401k", add)); left -= add; }
+        }
+        if (left > 0) list.Add((Math.Max(0, firstWorking), "taxable", left));
+        return list;
     }
 
     /// <summary>Reads a what-if from JSON (camelCase field names; numbers may be strings like "50000").</summary>
@@ -123,6 +214,9 @@ public sealed class ScenarioChanges
         c.Guardrails = B("guardrails"); c.BucketYears = D("bucketYears"); c.OneTimeExpense = D("oneTimeExpense");
         c.OneTimeYear = D("oneTimeYear") is { } y ? (int)y : null; c.LifeExpectancy = D("lifeExpectancy") is { } le ? (int)le : null;
         c.StockPctAtRetirement = D("stockPctAtRetirement");
+        c.ExtraSavings = D("extraSavings"); c.PartTimeIncome = D("partTimeIncome"); c.PartTimeYears = D("partTimeYears") is { } pty ? (int)pty : null;
+        c.SellHomeYear = D("sellHomeYear") is { } shy ? (int)shy : null; c.DownsizePct = D("downsizePct"); c.AnnuityAmount = D("annuityAmount");
+        if (c.DownsizePct is { } dp && dp > 1) c.DownsizePct = dp / 100;
         // Return adjustments given in points (e.g. -1) rather than fractions.
         if (c.ReturnAdjust is { } ra && Math.Abs(ra) >= 0.2) c.ReturnAdjust = ra / 100;
         if (c.Inflation is { } inf && inf >= 0.2) c.Inflation = inf / 100;

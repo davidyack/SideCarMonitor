@@ -33,6 +33,10 @@ public sealed class ImproveItem
     public string Impact { get; set; } = "";
     /// <summary>Points of success (0-1) this input could move the result, when measured; null otherwise.</summary>
     public double? Swing { get; set; }
+    /// <summary>The measured range of success (0-1) when the input is moved (null when not measured): "Get on track"
+    /// quotes it in its "confirm these first" caveat.</summary>
+    public double? Low { get; set; }
+    public double? High { get; set; }
     /// <summary>Its share of the accuracy score.</summary>
     public int Weight { get; set; }
     /// <summary>The profile editor section that holds it: household, work, ss, spending, healthcare, magi, accounts,
@@ -191,6 +195,7 @@ public static class Accuracy
                     var lo = Run(x => { foreach (var s in ssOpen) x.Pia[s.I] *= 0.75; });
                     var hi = Run(x => { foreach (var s in ssOpen) x.Pia[s.I] *= 1.25; });
                     item.Swing = Math.Round(Math.Abs(hi - lo), 3);
+                    item.Low = Math.Round(Math.Min(lo, hi), 3); item.High = Math.Round(Math.Max(lo, hi), 3);
                     item.Impact = $"If the real benefit is 25% lower or higher, success moves between {P(Math.Min(lo, hi))} and {P(Math.Max(lo, hi))}.";
                 }
                 else item.Impact = "Usually the biggest single input after spending.";
@@ -230,6 +235,7 @@ public static class Accuracy
                     var lo = Run(x => { x.Essential *= 1.1; x.Discretionary *= 1.1; });
                     var hi = Run(x => { x.Essential *= 0.9; x.Discretionary *= 0.9; });
                     item.Swing = Math.Round(Math.Abs(hi - lo), 3);
+                    item.Low = Math.Round(Math.Min(lo, hi), 3); item.High = Math.Round(Math.Max(lo, hi), 3);
                     item.Impact = $"Spending is the biggest lever: 10% more or less moves success between {P(Math.Min(lo, hi))} and {P(Math.Max(lo, hi))}.";
                 }
                 else item.Impact = "Spending is the biggest lever in any plan.";
@@ -303,6 +309,7 @@ public static class Accuracy
                 {
                     var worse = Run(x => x.Pre65 *= 1.5);
                     item.Swing = Math.Round(Math.Abs(Base() - worse), 3);
+                    item.Low = Math.Round(Math.Min(worse, Base()), 3); item.High = Math.Round(Math.Max(worse, Base()), 3);
                     item.Impact = $"If it costs 50% more, success is {P(worse)} instead of {P(Base())}.";
                 }
                 else item.Impact = "Healthcare grows faster than inflation, so the starting figure compounds.";

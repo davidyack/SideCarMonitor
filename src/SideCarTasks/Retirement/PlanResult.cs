@@ -54,6 +54,11 @@ public sealed class PlanResult
     /// <summary>How much of the plan rests on real inputs vs assumptions: the score, the "Improve your plan" checklist and
     /// every assumed value (Accuracy.Compute).</summary>
     public AccuracyOut Accuracy { get; set; } = new();
+    /// <summary>"Get on track": the target success rate, what drives the gap, each lever alone and the balanced plan
+    /// (OnTrack.Solve; not computed in quick runs).</summary>
+    public OnTrackOut OnTrack { get; set; } = new();
+    /// <summary>Seconds the on-track solver took (part of <see cref="Seconds"/>).</summary>
+    public double OnTrackSeconds { get; set; }
 }
 
 /// <summary>This calendar year's decisions (the projection's first year is only the rest of the year, but the tax year is
