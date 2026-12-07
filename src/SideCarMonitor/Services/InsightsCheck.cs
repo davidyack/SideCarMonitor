@@ -49,6 +49,15 @@ public static class InsightsCheck
         return report;
     }
 
+    /// <summary>A concern title for the report: portfolio names become "account N" and dollar figures "$…".</summary>
+    private static string Anonymous(string text, StocksService stocks)
+    {
+        var i = 0;
+        foreach (var p in stocks.Portfolios.OrderByDescending(p => p.Name.Length))
+            if (p.Name.Length > 0) text = text.Replace(p.Name, $"account {++i}", StringComparison.OrdinalIgnoreCase);
+        return System.Text.RegularExpressions.Regex.Replace(text, @"-?\$\s?[\d.,]+\s?[KMB]?", "$…");
+    }
+
     public static async Task<JsonObject> RunAsync()
     {
         var report = new JsonObject { ["at"] = DateTime.Now.ToString("o") };
@@ -59,7 +68,9 @@ public static class InsightsCheck
         report["holdings"] = stocks.Portfolios.Sum(p => p.Holdings.Count);
         var started = DateTime.Now;
         try { await stocks.RefreshAsync(force: true); } catch (Exception ex) { report["refreshError"] = ex.GetType().Name; }
-        var insights = new StocksInsights(stocks, settings) { ReadOnly = true };
+        // The retirement plan read-only (no stocks link, so nothing recomputes or saves): target, age, tax types.
+        var retirement = new RetirementService(null);
+        var insights = new StocksInsights(stocks, settings) { ReadOnly = true, Retirement = () => retirement };
         try { await insights.TickAsync(fundamentalsPerTick: 500); } catch (Exception ex) { report["tickError"] = ex.GetType().Name + ": " + ex.Message; }
         report["secondsForData"] = Math.Round((DateTime.Now - started).TotalSeconds, 1);
         var v = insights.Build(force: true);
@@ -97,6 +108,16 @@ public static class InsightsCheck
         report["performance"] = new JsonArray(v.Performance.Rows.Select((r, i) => (JsonNode)$"{(r.Id is null ? r.Name : $"account {i}")}: today {r.Today} mtd {r.Mtd} ytd {r.Ytd} 1y {r.Y1} dd {r.DrawdownPct}")
             .Append(v.Performance.Spy is { } s ? $"SPY: today {s.Today} mtd {s.Mtd} ytd {s.Ytd} 1y {s.Y1} dd {s.DrawdownPct}" : "SPY: none").ToArray());
         report["story"] = v.Story.Status;
+        // Concerns: severity, category and title only (titles hold percentages or per-holding amounts, never totals).
+        if (v.Concerns is { } cs)
+            report["concerns"] = new JsonObject
+            {
+                ["stockPct"] = cs.StockPct, ["bondPct"] = cs.BondPct, ["cashPct"] = cs.CashPct, ["target"] = cs.TargetStockPct, ["targetFromPlan"] = cs.TargetFromPlan,
+                ["cashYield"] = cs.CashYield, ["cashYieldMeasured"] = cs.CashYieldMeasured, ["dismissed"] = cs.Dismissed,
+                ["retirementState"] = retirement.State, ["retirementGlidePoints"] = retirement.Results?.Allocation.Glide.Count ?? -1,
+                ["taxTypes"] = new JsonArray(cs.Accounts.Select(a => (JsonNode)(a.TaxType ?? "unknown")).ToArray()),
+                ["items"] = new JsonArray(cs.Items.Select(c => (JsonNode)$"[{c.Severity}] {c.Category}: {Anonymous(c.Title, stocks)}").ToArray()),
+            };
         var accounts = new JsonArray();
         foreach (var p in stocks.Portfolios)
         {

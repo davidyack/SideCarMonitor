@@ -272,6 +272,23 @@ public class PortfolioConcernsTests
         special.Add(new DividendRecord(Today.AddDays(-5), null, 3m, Special: true));
         var steady = Stock("COST", 3_000, 2_000, "Consumer Defensive") with { Shares = 10, Dividends = special };
         None(PortfolioConcerns.Evaluate(In(Acct("A", "roth", steady, Fund("VTI", 97_000)))), "divcut-");
+        // A fund's distributions and a variable payer's swings aren't cuts.
+        var etf = Fund("EEM", 3_000) with { Shares = 100, Dividends = Quarterly(0.5m, 0.5m, 0.5m, 0.2m) };
+        None(PortfolioConcerns.Evaluate(In(Acct("A", "roth", etf, Fund("VTI", 97_000)))), "divcut-");
+        var variable = Stock("RIO", 3_000, 2_000, "Basic Materials") with { Shares = 100, Dividends = Quarterly(1.8m, 2.3m, 1.5m, 1.2m) };
+        None(PortfolioConcerns.Evaluate(In(Acct("A", "roth", variable, Fund("VTI", 97_000)))), "divcut-");
+    }
+
+    [Fact]
+    public void Bond_funds_moving_together_are_not_a_cluster_concern_but_stocks_are()
+    {
+        var bonds = new Cluster("Bond funds", ["BND", "VGIT"], 40m, 0.9);
+        var eq = new Cluster("Mixed", ["AAPL", "MSFT"], 30m, 0.8);
+        var input = In(Acct("A", "roth", Fund("BND", 20_000), Fund("VGIT", 20_000), Stock("AAPL", 15_000, 10_000, "Technology"), Stock("MSFT", 15_000, 10_000, "Technology"), Fund("VXUS", 30_000)))
+            with { Clusters = [bonds, eq] };
+        var list = PortfolioConcerns.Evaluate(input);
+        None(list, "cluster-BND");
+        Assert.Equal("medium", One(list, "cluster-AAPL").Severity);
     }
 
     [Fact]
@@ -324,6 +341,33 @@ public class PortfolioConcernsTests
         Assert.False(PortfolioConcerns.AlreadySent(c with { Magnitude = 20m }, sent));
         Assert.True(PortfolioConcerns.MateriallyChanged(1000m, 1300m));
         Assert.False(PortfolioConcerns.MateriallyChanged(1000m, 1200m));
+    }
+
+    [Fact]
+    public void Advisor_verdict_and_changes_parse_and_are_masked()
+    {
+        var reply = """
+            {"story":"Quiet day.","verdict":"Overall: solid but too much cash in a $512,300 account — fix that first.",
+             "changes":[{"title":"Trim LMT from 14% to 7% of the IRA","why":"Single-name risk.","tradeoff":"Gives up upside.","ask":"None: IRA.","confidence":"HIGH","changeMyMind":"A big new contract."},
+                        {"title":"","why":"skipped"},
+                        {"title":"Move the sweep to SGOV","confidence":"odd"}]}
+            """;
+        var s = InsightStory.Parse(reply, [512_300m])!;
+        Assert.Contains(MonitorPrivacy.Mask, s.Verdict);
+        Assert.DoesNotContain("512", s.Verdict);
+        Assert.Equal(2, s.Changes!.Count);
+        Assert.Equal("high", s.Changes[0].Confidence);
+        Assert.Equal("A big new contract.", s.Changes[0].ChangeMyMind);
+        Assert.Equal("medium", s.Changes[1].Confidence);
+        Assert.Null(InsightStory.Parse("{\"story\":\"x\"}", [])!.Verdict);
+    }
+
+    [Fact]
+    public void Ask_text_carries_the_finding()
+    {
+        var t = PortfolioConcerns.AskText("LMT is too big", "14% of the IRA.", "Trim to 7%.");
+        Assert.Contains("LMT is too big", t);
+        Assert.Contains("Trim to 7%.", t);
     }
 
     [Fact]

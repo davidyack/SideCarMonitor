@@ -381,6 +381,17 @@ public sealed partial class AssistantOverlay : UserControl
 
     private void NewChat_Click(object sender, RoutedEventArgs e) => StartNewChat();
 
+    /// <summary>Opens the panel on a new chat with <paramref name="text"/> in the box, ready to edit and send (e.g. Ask
+    /// on a Stocks concern). A turn in progress keeps its chat: the text is then only put in the box.</summary>
+    public void OpenWithText(string text)
+    {
+        if (_state == State.Idle) StartNewChat();
+        OpenPanel();
+        Input.Text = text;
+        Input.SelectionStart = Input.Text.Length;
+        Input.Focus(FocusState.Programmatic);
+    }
+
     private void RestoreView()
     {
         try

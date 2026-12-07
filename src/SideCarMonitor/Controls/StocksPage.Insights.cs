@@ -89,6 +89,7 @@ public sealed partial class StocksPage
             return;
         }
         var v = ins.Build();
+        if (v.Concerns is { } concerns) _body.Children.Add(ConcernsPanel(snap, concerns, v.Story));
         _body.Children.Add(StoryPanel(v.Story));
         _body.Children.Add(HeadlinePanel(snap, v));
         _body.Children.Add(MarketPanel(v.Market));
@@ -176,6 +177,170 @@ public sealed partial class StocksPage
         Grid.SetColumn(val, 2);
         g.Children.Add(val);
         return g;
+    }
+
+    // ---- Concerns & recommended actions ----
+
+    private bool _concernsAll;
+    private string? _concernNote;
+    private readonly HashSet<string> _concernSending = [];
+
+    /// <summary>Opens chat with a finding (Ask).</summary>
+    public Action<string>? AskRequested { get; set; }
+
+    private static string SeverityBrush(string severity) => severity switch
+    {
+        "high" => "TileCrimson", "medium" => "TileAmber", "low" => "TileCobalt", _ => "PanelBorder",
+    };
+
+    private static Border Chip(string text, string brush) => new()
+    {
+        Background = Res<Brush>(brush), CornerRadius = new CornerRadius(4), Padding = new Thickness(8, 2, 8, 2), VerticalAlignment = VerticalAlignment.Center,
+        Child = new TextBlock { Text = text, FontSize = Font("FontCaption"), FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) },
+    };
+
+    /// <summary>
+    /// The top of Insights: the advisor's one-line verdict and ranked "What I'd change" (from the story turn), then the
+    /// rule findings by severity (top 3, then Show all), each with its recommendation, the holdings it touches (tap to
+    /// open), Send to Workstream (a decision card; never resent for the same numbers), Dismiss (two taps; hidden 30 days
+    /// unless the numbers move) and Ask (opens chat with the finding). Recommendations only: SideCar never trades.
+    /// </summary>
+    private UIElement ConcernsPanel(StocksService.StocksSnapshot snap, ConcernsView c, StoryView story)
+    {
+        var p = new StackPanel { Spacing = 10 };
+        var head = new StackPanel { Spacing = 2 };
+        head.Children.Add(PanelTitle("Concerns & recommended actions"));
+        var counts = PortfolioConcerns.Severities.Select(s => (s, n: c.Items.Count(i => i.Severity == s))).Where(x => x.n > 0).Select(x => $"{x.n} {x.s}");
+        head.Children.Add(Caption(
+            (c.Items.Count == 0 ? "Nothing needs attention right now." : string.Join(" · ", counts)) +
+            $" · stocks {PctPlain(c.StockPct, "0")} vs ~{c.TargetStockPct:0}% target{(c.TargetFromPlan ? " (your plan)" : " (default: set yours in Retirement)")}" +
+            (c.Dismissed > 0 ? $" · {c.Dismissed} dismissed" : ""), "MutedText"));
+        p.Children.Add(head);
+
+        if (c.Verdict is { Length: > 0 } verdict)
+            p.Children.Add(new TextBlock { Text = verdict, FontSize = Font("FontTitle"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) });
+        if (c.Changes.Count > 0)
+        {
+            p.Children.Add(Label("What I'd change" + (c.ChangesAsOf is { } at ? " · " + at.ToString(at.Date == DateTime.Today ? "h:mm tt" : "ddd MMM d", Us) : "")));
+            var n = 0;
+            foreach (var ch in c.Changes)
+            {
+                n++;
+                var row = new StackPanel { Spacing = 4 };
+                var num = new TextBlock { Text = $"{n}.", FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, Foreground = Res<Brush>("AccentText"), VerticalAlignment = VerticalAlignment.Top };
+                var title = new TextBlock { Text = ch.Title, FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) };
+                var tg = new Grid { ColumnSpacing = 10 };
+                tg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                tg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                tg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                tg.Children.Add(num);
+                Grid.SetColumn(title, 1);
+                tg.Children.Add(title);
+                var chip = Chip(ch.Confidence + " confidence", ch.Confidence == "high" ? "TileCobalt" : "PanelBorder");
+                Grid.SetColumn(chip, 2);
+                tg.Children.Add(chip);
+                row.Children.Add(tg);
+                if (ch.Why.Length > 0) row.Children.Add(Text(ch.Why, "FontCaption", "MutedText"));
+                if (ch.Tradeoff.Length > 0) row.Children.Add(Caption("Trade-off: " + ch.Tradeoff, "MutedText"));
+                if (ch.Ask.Length > 0) row.Children.Add(Caption("Ask your CPA / advisor: " + ch.Ask, "MutedText"));
+                if (ch.ChangeMyMind.Length > 0) row.Children.Add(Caption("What would change my mind: " + ch.ChangeMyMind, "MutedText"));
+                p.Children.Add(row);
+            }
+        }
+        else if (story.Status is not "off")
+            p.Children.Add(Caption(story.Status == "writing" ? "Writing the advisor's view with today's story…" : "The advisor's \"What I'd change\" comes with the next story (or tap Refresh insights below).", "MutedText"));
+
+        if (c.Items.Count > 0)
+        {
+            p.Children.Add(Label("Findings"));
+            var shown = _concernsAll ? c.Items : c.Items.Take(3).ToList();
+            foreach (var item in shown) p.Children.Add(ConcernCard(snap, item, c.CanSend));
+            if (c.Items.Count > 3)
+                p.Children.Add(Btn(_concernsAll ? "" : "", _concernsAll ? "Show top 3" : $"Show all ({c.Items.Count})", "PanelBorder", () => { _concernsAll = !_concernsAll; Render(top: false); }));
+        }
+        if (_concernNote is { } note) { p.Children.Add(Caption(note, "AccentText")); _concernNote = null; }
+        p.Children.Add(Caption($"Recommendations from rules and SideCar's analysis, not personal tax or investment advice; check tax moves with your CPA. Cash yield used: ~{c.CashYield:0.0}%{(c.CashYieldMeasured ? " (T-bills now)" : " (assumed)")}. SideCar never trades: Workstream only records your decision.", "MutedText"));
+        var panel = Panel(p);
+        panel.BorderBrush = Res<Brush>("AccentText");
+        panel.BorderThickness = new Thickness(2);
+        return panel;
+    }
+
+    private UIElement ConcernCard(StocksService.StocksSnapshot snap, ConcernView c, bool canSend)
+    {
+        var s = new StackPanel { Spacing = 6, Padding = new Thickness(12, 10, 12, 10) };
+        var head = new Grid { ColumnSpacing = 10 };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.Children.Add(Chip(c.Severity.ToUpperInvariant(), SeverityBrush(c.Severity)));
+        var title = new TextBlock { Text = c.Title, FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(title, 1);
+        head.Children.Add(title);
+        s.Children.Add(head);
+        s.Children.Add(Text(c.Detail, "FontCaption", "MutedText"));
+        var rec = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = Font("FontCaption"), Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) };
+        rec.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "What I'd do: ", FontWeight = FontWeights.SemiBold });
+        rec.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = c.Recommendation });
+        s.Children.Add(rec);
+        var meta = $"{c.Category} · {c.Confidence} confidence" + (c.Accounts.Count > 0 ? " · " + string.Join(", ", c.Accounts) : "");
+        s.Children.Add(Caption(meta, "MutedText"));
+        var syms = c.Holdings.GroupBy(h => h.Symbol).Select(g => g.First()).Where(h => snap.Portfolios.Any(v => v.Portfolio.Holdings.Any(x => x.Symbol == h.Symbol))).Take(8).ToList();
+        if (syms.Count > 0)
+        {
+            var hp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            foreach (var h in syms) hp.Children.Add(Btn("", h.Symbol, "PanelBorder", () => OpenHoldingIn(snap, h.Symbol, h.PortfolioId)));
+            s.Children.Add(HScroll(hp));
+        }
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        if (c.SentAt is { } sent)
+            actions.Children.Add(Btn("", "In Workstream · " + sent.ToString(sent.Date == DateTime.Today ? "h:mm tt" : "MMM d", Us), "PanelBorder", () => WorkStreamRequested?.Invoke()));
+        else
+        {
+            var sending = _concernSending.Contains(c.Id);
+            var send = Btn("", sending ? "Sending…" : "Send to Workstream", canSend ? "TileCobalt" : "PanelBorder", async () =>
+            {
+                if (Insights is not { } ins || !_concernSending.Add(c.Id)) return;
+                Render(top: false);
+                try
+                {
+                    var r = await ins.SendConcernAsync(c.Id);
+                    _concernNote = r.Error is { } err ? "Workstream: " + err
+                        : r.AlreadySent ? "Already in Workstream."
+                        : r.Uncertain ? "Workstream was slow to answer; check it there (it won't be sent again)." : "Sent to Workstream as a decision.";
+                }
+                finally { _concernSending.Remove(c.Id); Render(top: false); }
+            });
+            send.IsEnabled = canSend && !sending;
+            if (!canSend) ToolTipService.SetToolTip(send, "Workstream is turned off on the kiosk");
+            actions.Children.Add(send);
+        }
+        actions.Children.Add(Confirm("dismiss|" + c.Id, "", "Dismiss 30 days", "PanelBorder", () =>
+        {
+            _concernNote = Insights?.DismissConcern(c.Id) is { } why ? why : "Dismissed for 30 days (it comes back sooner if the numbers change).";
+            Render(top: false);
+        }));
+        if (AskRequested is { } ask) actions.Children.Add(Btn("", "Ask", "PanelBorder", () => ask(PortfolioConcerns.AskText(c.Title, c.Detail, c.Recommendation))));
+        s.Children.Add(HScroll(actions));
+        return new Border
+        {
+            Child = s, BorderBrush = Res<Brush>(SeverityBrush(c.Severity)), BorderThickness = new Thickness(4, 0, 0, 0), Background = Res<Brush>("PanelBorder") is SolidColorBrush pb ? new SolidColorBrush(pb.Color) { Opacity = 0.35 } : null,
+            CornerRadius = new CornerRadius(4),
+        };
+    }
+
+    /// <summary>Opens a holding in the given account (or the account holding most of it).</summary>
+    private void OpenHoldingIn(StocksService.StocksSnapshot snap, string symbol, string? pid)
+    {
+        if (pid is not null && snap.Portfolios.FirstOrDefault(v => v.Portfolio.Id == pid && v.Portfolio.Holdings.Any(x => x.Symbol == symbol)) is { } p)
+        {
+            _tab = Tab.Accounts;
+            _pid = p.Portfolio.Id;
+            _symbol = symbol;
+            _range = "1M";
+            Go(View.Holding);
+            return;
+        }
+        OpenHolding(snap, symbol);
     }
 
     private UIElement StoryPanel(StoryView s)

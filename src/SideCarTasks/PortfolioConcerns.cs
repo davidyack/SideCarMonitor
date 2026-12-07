@@ -474,6 +474,9 @@ public static partial class PortfolioConcerns
         foreach (var cl in c.Input.Clusters.Where(x => x.Weight >= 15m))
         {
             if (cl.Symbols.Count(s => tiltSymbols.Contains(s)) * 2 >= cl.Symbols.Count) continue;
+            // Bond funds moving together is what bonds do: only equity clusters are a concentration worry.
+            var members = c.Positions.Where(p => cl.Symbols.Any(s => Same(s, p.H.Symbol))).ToList();
+            if (members.Count == 0 || members.Count(p => IsEquity(p.H)) * 2 < members.Count) continue;
             if (cl.Symbols.All(s => Families.ContainsKey(StockMath.NormalizeSymbol(s)) || SectorMap.Known(s)?.Sector is SectorMap.BroadUs)) continue;
             var refs = c.Positions.Where(p => cl.Symbols.Any(s => Same(s, p.H.Symbol))).Select(p => new ConcernRef(Sym(p.H), p.Account.Id)).ToList();
             yield return new Concern(Id("cluster", string.Join("_", cl.Symbols.Order())), cl.Weight >= 25m ? "medium" : "low", "correlation",
@@ -770,11 +773,16 @@ public static partial class PortfolioConcerns
         foreach (var x in payers.Concat(c.Positions.Where(p => p.H.Kind == HoldingKinds.Stock && p.H.Dividends.Count > 0).GroupBy(p => Sym(p.H))
                      .Select(g => (Symbol: g.Key, H: g.First().H, Annual: 0m, Refs: g.Select(p => new ConcernRef(g.Key, p.Account.Id)).ToList()))).DistinctBy(x => x.Symbol))
         {
+            // Only companies with a steady payout: funds' distributions and variable payers (miners, asset managers)
+            // swing every quarter, which isn't a cut.
+            if (x.H.Class != ConcentrationClass.Single) continue;
             var reg = PortfolioAnalytics.Regular(x.H.Dividends);
-            if (reg.Count < 3) continue;
+            if (reg.Count < 4) continue;
             var last = reg[^1];
             var prev = reg[^2];
             if (last.ExDate < c.Today.AddDays(-400) || prev.Amount <= 0 || last.Amount >= prev.Amount * 0.9m) continue;
+            var before = reg.Take(reg.Count - 1).TakeLast(3).Select(d => d.Amount).ToList();
+            if (before.Max() > before.Min() * 1.1m) continue; // not a steady pattern before the drop
             // Same cadence (a quarterly payer that moved to monthly isn't a cut).
             if (reg.Count >= 3 && Math.Abs((last.ExDate.DayNumber - prev.ExDate.DayNumber) - (prev.ExDate.DayNumber - reg[^3].ExDate.DayNumber)) > 45) continue;
             var cut = (1m - last.Amount / prev.Amount) * 100m;

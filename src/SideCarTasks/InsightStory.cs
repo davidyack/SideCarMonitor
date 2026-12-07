@@ -7,9 +7,12 @@ namespace SideCarTasks;
 /// <summary>
 /// The Stocks Insights narrative ("Today's story", unit tested): the agent's reply
 /// <c>{"story": "2-4 sentences", "watch": ["...", ...], "sources": [{"title","url"}]}</c> read into plain text with the
-/// account totals masked (<see cref="MonitorPrivacy"/>), and when the scheduled refreshes are due.
+/// account totals masked (<see cref="MonitorPrivacy"/>), and when the scheduled refreshes are due. The same reply also
+/// carries the advisor's view: a one-line <c>"verdict"</c> on the whole portfolio and <c>"changes"</c>, 3-6 ranked,
+/// opinionated recommendations (<see cref="InsightChange"/>), shown under Concerns &amp; recommended actions.
 /// </summary>
-public sealed record InsightStory(string Story, IReadOnlyList<string> Watch, IReadOnlyList<(string Title, string Url)> Sources)
+public sealed record InsightStory(string Story, IReadOnlyList<string> Watch, IReadOnlyList<(string Title, string Url)> Sources,
+    string? Verdict = null, IReadOnlyList<InsightChange>? Changes = null)
 {
     private static readonly Regex MdLink = new(@"\[([^\]\n]{1,200})\]\((https?://[^\s)]{1,2000})\)", RegexOptions.CultureInvariant);
 
@@ -45,7 +48,18 @@ public sealed record InsightStory(string Story, IReadOnlyList<string> Watch, IRe
             if (n is JsonObject so && S(so, "url") is { } url && IsWeb(url))
                 sources.Add((S(so, "title") is { Length: > 0 } t ? ScheduledJobRules.Short(t, 120) : new Uri(url).Host, url));
         if (sources.Count == 0) sources.AddRange(MdLink.Matches(S(o, "story") ?? "").Select(m => (m.Groups[1].Value, m.Groups[2].Value)));
-        return new InsightStory(ScheduledJobRules.Short(story, 1200), watch, sources.DistinctBy(s => s.Item2).Take(6).ToList());
+        var verdict = S(o, "verdict") is { } vt && Clean(vt) is { Length: > 0 } cv ? ScheduledJobRules.Short(cv, 300) : null;
+        var changes = new List<InsightChange>();
+        foreach (var n in o["changes"] as JsonArray ?? [])
+        {
+            if (n is not JsonObject c || S(c, "title") is not { } t0 || Clean(t0) is not { Length: > 0 } title) continue;
+            string F(string key, int max) => S(c, key) is { } v ? ScheduledJobRules.Short(Clean(v), max) : "";
+            var conf = (S(c, "confidence") ?? "").Trim().ToLowerInvariant();
+            changes.Add(new InsightChange(ScheduledJobRules.Short(title, 200), F("why", 700), F("tradeoff", 400), F("ask", 300),
+                conf is "high" or "medium" or "low" ? conf : "medium", F("changeMyMind", 300)));
+            if (changes.Count == 6) break;
+        }
+        return new InsightStory(ScheduledJobRules.Short(story, 1200), watch, sources.DistinctBy(s => s.Item2).Take(6).ToList(), verdict, changes);
     }
 
     /// <summary>Markdown links become their text; stray emphasis marks go.</summary>
@@ -93,3 +107,7 @@ public sealed record InsightStory(string Story, IReadOnlyList<string> Watch, IRe
         return null;
     }
 }
+
+/// <summary>One "What I'd change" recommendation (in priority order): the action, why (with the numbers), the trade-off,
+/// what to ask a CPA / advisor, confidence (high, medium, low) and what would change the view.</summary>
+public sealed record InsightChange(string Title, string Why, string Tradeoff, string Ask, string Confidence, string ChangeMyMind);

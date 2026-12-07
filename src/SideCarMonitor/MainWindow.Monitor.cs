@@ -49,7 +49,10 @@ public sealed partial class MainWindow
         }
         StocksView.PositionFiles = _positionFiles;
         // Insights (the Stocks landing): market strip, attribution, exposure, income, calendar, Today's story.
-        _stocksInsights = new StocksInsights(stocks, _settings.Stocks) { Agent = () => _agent, Monitor = () => _positionMonitor };
+        _stocksInsights = new StocksInsights(stocks, _settings.Stocks)
+        {
+            Agent = () => _agent, Monitor = () => _positionMonitor, Retirement = () => _retirement, WorkStream = () => _workStream,
+        };
         _stocksInsights.Changed += () => DispatcherQueue.TryEnqueue(() =>
         {
             if (StocksView.Visibility == Microsoft.UI.Xaml.Visibility.Visible) StocksView.Refresh();
@@ -57,6 +60,7 @@ public sealed partial class MainWindow
         _stocksInsights.Start();
         StocksView.Insights = _stocksInsights;
         StocksView.WorkStreamRequested = () => ShowWorkStream();
+        StocksView.AskRequested = text => Assistant.OpenWithText(text);
         if (_gateway is not null) { _gateway.PositionFiles = _positionFiles; _gateway.Monitor = _positionMonitor; _gateway.Insights = _stocksInsights; }
     }
 

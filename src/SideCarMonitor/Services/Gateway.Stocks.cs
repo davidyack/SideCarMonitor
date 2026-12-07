@@ -103,6 +103,8 @@ public sealed partial class Gateway
                 story = iv?.Story, market = iv?.Market, attribution = iv?.Attribution, exposure = iv?.Exposure, income = iv?.Income,
                 calendar = iv?.Calendar, monitor = iv?.Monitor, performance = iv?.Performance, source = iv?.Source, builtAt = iv?.BuiltAt,
                 maturitySummary = iv?.Maturities,
+                // Concerns & recommended actions: rule findings (masked, by severity), the advisor's verdict and changes.
+                concerns = iv?.Concerns,
             },
             portfolios = snap.Portfolios.Select(v => new
             {
@@ -372,6 +374,24 @@ public sealed partial class Gateway
         {
             if (Stocks is null || Insights is not { } ins) return Refuse("Stocks is turned off on the kiosk", 404);
             return ins.RequestRefresh() is { } why ? Refuse(why, 409) : Results.Json(new { ok = true });
+        });
+
+        // A concern: dismiss (hidden 30 days unless its numbers change materially; outbox, an already-dismissed one is ok)
+        // or send to Workstream (one record_decision, never resent for the same numbers; live). Neither touches an account.
+        app.MapPost("/api/stocks/insights/concerns/{id}/dismiss", (string id) =>
+        {
+            if (Stocks is null || Insights is not { } ins) return Refuse("Stocks is turned off on the kiosk", 404);
+            id = Unescape(id);
+            return ins.DismissConcern(id) is { } why ? Refuse(why, 404) : Results.Json(new { ok = true });
+        });
+
+        app.MapPost("/api/stocks/insights/concerns/{id}/send", async (string id) =>
+        {
+            if (Stocks is null || Insights is not { } ins) return Refuse("Stocks is turned off on the kiosk", 404);
+            id = Unescape(id);
+            var r = await ins.SendConcernAsync(id);
+            if (r.Error is { } why) return Refuse(why, why.Contains("no longer shown") || why.Contains("isn't a concern") ? 404 : 409);
+            return Results.Json(new { ok = true, alreadySent = r.AlreadySent, uncertain = r.Uncertain, sentAt = r.SentAt });
         });
 
         // Chart points: 1d (5-minute, latest session), 1m and 1y (daily), 5y (weekly). Cached on the kiosk.
