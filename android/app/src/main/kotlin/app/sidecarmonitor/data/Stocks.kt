@@ -195,7 +195,13 @@ data class StConcern(
     val confidence: String = "", val options: List<StConcernOption> = emptyList(), val recommended: String = "", val sentAt: String? = null, val sentBy: String? = null,
     // "See options" / "Scenarios: X": drill-down documents this concern opens (path = GET on the kiosk).
     val drills: List<StDrillLink>? = null,
+    // "Set the interest rate on N cash holdings": the holdings to set a rate on inline.
+    val setRates: List<StRateTarget>? = null,
 )
+
+/** A cash holding with no known interest rate (post {rate} to its holding update). */
+@Serializable
+data class StRateTarget(val symbol: String = "", val portfolioId: String = "", val name: String = "", val account: String = "", val rate: Double? = null)
 
 /** A drill-down a concern or "What I'd change" item opens. */
 @Serializable
@@ -233,7 +239,17 @@ data class StStory(
     val status: String = "none", val text: String? = null, val watch: List<String> = emptyList(), val sources: List<StSource> = emptyList(),
     val asOf: String? = null, val error: String? = null, val canRefresh: Boolean = false, val refreshProblem: String? = null,
     val turnsToday: Int = 0, val dailyTurns: Int = 0, val nextSlot: String? = null,
+    // On a big move day: "Moves to consider" and today's market move alerts.
+    val moves: List<StMove> = emptyList(), val alerts: List<StMarketAlert> = emptyList(),
 )
+
+/** One "Moves to consider" item (action with the name, size as share of a position or % of an account, why, risk). */
+@Serializable
+data class StMove(val action: String = "", val symbol: String? = null, val size: String = "", val why: String = "", val risk: String = "")
+
+/** A big market move alerted today (percentages only). */
+@Serializable
+data class StMarketAlert(val id: String = "", val kind: String = "", val title: String = "", val detail: String = "")
 
 /** One market-strip entry; for the 10-year yield (kind "yield") [value] is the yield in % and [changeBps] its change. */
 @Serializable
@@ -284,7 +300,20 @@ data class StMonitorItem(val at: String = "", val title: String = "", val card: 
 
 @Serializable
 data class StMonitorView(val enabled: Boolean = false, val monitored: Int = 0, val turnsToday: Int = 0, val dailyTurns: Int = 0,
-                         val items: List<StMonitorItem> = emptyList())
+                         val items: List<StMonitorItem> = emptyList(),
+                         val monitoredList: List<StMonitored> = emptyList(), val runs: List<StMonitorRun> = emptyList(),
+                         val lastSweep: String? = null, val empty: String? = null)
+
+/** A monitored holding: its position file's headline fields and the last look ("setup · nothing to publish"). */
+@Serializable
+data class StMonitored(val symbol: String = "", val name: String? = null, val portfolioId: String = "", val accounts: List<String> = emptyList(),
+                       val kind: String = "", val lastReviewed: String? = null, val nextCheck: String? = null, val sensitivity: Double? = null,
+                       val lastLookAt: String? = null, val lastLook: String? = null, val hasFile: Boolean = false)
+
+/** One monitor run: when, kind, symbols, ok / error, card kind (none | signal | decision | prepared | …→activity), masked title. */
+@Serializable
+data class StMonitorRun(val at: String = "", val kind: String = "", val symbols: List<String> = emptyList(), val result: String = "",
+                        val card: String = "none", val title: String = "")
 
 @Serializable
 data class StPerfRow(val id: String? = null, val name: String = "", val today: Double? = null, val mtd: Double? = null, val ytd: Double? = null,

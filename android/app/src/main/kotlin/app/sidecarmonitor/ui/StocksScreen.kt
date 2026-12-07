@@ -380,6 +380,23 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
             if (target != null) { tab = StocksTab.Accounts; StocksTabMemory.last = tab; portfolioId = target; symbol = sym; form = ""; message = null }
         },
         note = concernNote, sending = concernSending.toSet(),
+        setRate = { t, rate ->
+            val k = vm.kiosk
+            if (k == null) concernNote = "Not paired"
+            else scope.launch {
+                val body = kotlinx.serialization.json.buildJsonObject {
+                    put("rate", kotlinx.serialization.json.JsonPrimitive(rate))
+                    put("device", kotlinx.serialization.json.JsonPrimitive("phone"))
+                }
+                val r = k.stocksWrite("/api/stocks/portfolios/${enc(t.portfolioId)}/holdings/${enc(t.symbol)}/update", body, "Set interest rate")
+                val pct = "%.2f".format(rate).trimEnd('0').trimEnd('.')
+                concernNote = when (r) {
+                    is Outbox.Result.Sent -> { reload++; "Saved: ${t.name} pays $pct%." }
+                    is Outbox.Result.Offline -> "Saved on the phone: ${t.name} $pct% goes to the kiosk when it's back in reach"
+                    is Outbox.Result.Refused -> "Couldn't set the rate: ${r.reason}"
+                }
+            }
+        },
         drill = { p -> openDrill(p) },
         drillRun = { a ->
             when (a["kind"]?.str()) {

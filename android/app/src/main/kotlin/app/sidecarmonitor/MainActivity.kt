@@ -64,7 +64,8 @@ class MainActivity : ComponentActivity() {
         app.sidecarmonitor.reminders.WeatherAlerts.schedule(this)
         app.sidecarmonitor.reminders.ScheduledResults.schedule(this)
         app.sidecarmonitor.reminders.WorkStreamAlerts.schedule(this)
-        if (savedInstanceState == null) { handleShare(intent); handleWorkStream(intent) }
+        app.sidecarmonitor.reminders.MarketAlerts.schedule(this)
+        if (savedInstanceState == null) { handleShare(intent); handleWorkStream(intent); handleMarketMove(intent) }
         setContent {
             SideCarTheme {
               // Surface sets the default text/icon color (white) for everything inside.
@@ -100,6 +101,18 @@ class MainActivity : ComponentActivity() {
                         if (state.openTask != null) vm.closeTask()
                         switcherOpen = false
                         screen = Screen.WorkStream
+                    }
+                }
+                // A market move notification was tapped: Stocks opens on the Insights tab.
+                val marketOpen by marketMoveFocus
+                androidx.compose.runtime.LaunchedEffect(marketOpen) {
+                    if (marketOpen) {
+                        if (state.assistantOpen) vm.closeAssistant()
+                        if (state.openTask != null) vm.closeTask()
+                        switcherOpen = false
+                        stocksFocus = app.sidecarmonitor.ui.StocksFocus("", null, tab = "insights")
+                        screen = Screen.Stocks
+                        marketMoveFocus.value = false
                     }
                 }
 
@@ -287,6 +300,16 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("openChat", false)) vm.openAssistant(startListening = false)
         handleShare(intent)
         handleWorkStream(intent)
+        handleMarketMove(intent)
+    }
+
+    /** Set when a market move notification opened the app: show Stocks on Insights (cleared once shown). */
+    private val marketMoveFocus = mutableStateOf(false)
+
+    private fun handleMarketMove(intent: android.content.Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_STOCKS_INSIGHTS, false) != true) return
+        intent.removeExtra(EXTRA_STOCKS_INSIGHTS)
+        marketMoveFocus.value = true
     }
 
     /** Set when a Workstream notification opened the app: the card to show (cleared once the screen has it). */
@@ -312,6 +335,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_SHARE_TEXT = "shareText"
         const val EXTRA_SHARE_IMAGES = "shareImages"
         const val EXTRA_WORKSTREAM_CARD = "workstreamCard"
+        const val EXTRA_STOCKS_INSIGHTS = "stocksInsights"
     }
     override fun onStop() { super.onStop(); vm.stopPolling() }
 }

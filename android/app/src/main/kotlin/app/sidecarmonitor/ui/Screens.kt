@@ -439,12 +439,12 @@ private fun ActivityList(state: UiState, eventSnapshot: suspend (String, Int) ->
         val prefs = remember { context.getSharedPreferences("activity", android.content.Context.MODE_PRIVATE) }
         var showAll by remember { mutableStateOf(prefs.getBoolean("showAll", false)) }
         val filtered = (if (history) all else all.filter { !it.cleared }).filter {
-            when (filter) { "camera" -> it.source == "camera"; "door" -> it.source == "door"; "house" -> it.source in listOf("house", "sidecar"); "weather" -> it.source == "weather"; "system" -> it.source in listOf("system", "sidecar"); else -> true }
+            when (filter) { "camera" -> it.source == "camera"; "door" -> it.source == "door"; "house" -> it.source in listOf("house", "sidecar"); "weather" -> it.source == "weather"; "stocks" -> it.source == "stocks"; "system" -> it.source in listOf("system", "sidecar"); else -> true }
         }
         val routine = filtered.count { !it.worth }
         val items = if (showAll) filtered else filtered.filter { it.worth }
         Row(Modifier.padding(horizontal = 12.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("all" to "All", "camera" to "Cameras", "door" to "Doors", "house" to "House", "weather" to "Weather", "system" to "System").forEach { (k, label) ->
+            listOf("all" to "All", "camera" to "Cameras", "door" to "Doors", "house" to "House", "weather" to "Weather", "stocks" to "Stocks", "system" to "System").forEach { (k, label) ->
                 Text(label, Modifier.background(if (filter == k) SideCarColors.Cobalt else SideCarColors.Panel).clickable { setFilter(k) }
                     .padding(horizontal = 10.dp, vertical = 8.dp), fontSize = 13.sp)
             }

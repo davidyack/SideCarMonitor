@@ -181,6 +181,8 @@ class ConcernActions(
     val drill: (String) -> Unit = {},
     /** Runs a drill-down action from an inline block (the risk card's tolerance choice, Scenarios links). */
     val drillRun: (kotlinx.serialization.json.JsonObject) -> Unit = {},
+    /** Sets a cash holding's interest rate (APY %) from the "Set the interest rate" finding (outbox). */
+    val setRate: (app.sidecarmonitor.data.StRateTarget, Double) -> Unit = { _, _ -> },
 )
 
 /** The chat message an Ask on a concern starts with (same wording as the kiosk's PortfolioConcerns.AskText). */
@@ -259,9 +261,12 @@ private fun ConcernItem(c: StConcern, canSend: Boolean, actions: ConcernActions)
             TickerText("What I'd do: ${c.recommendation}", fontSize = 14.sp, lineHeight = 19.sp)
             Caption(listOfNotNull(c.category, c.confidence.takeIf { it.isNotBlank() }?.let { "$it confidence" }, c.accounts.joinToString(", ").ifBlank { null }).joinToString(" · "))
             val syms = c.holdings.distinctBy { it.symbol }.take(8)
-            if (syms.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val rates = c.setRates.orEmpty()
+            if (syms.isNotEmpty() && rates.isEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 syms.forEach { h -> Chip(h.symbol) { actions.open(h.symbol, h.portfolioId) } }
             }
+            // "Set the interest rate on N cash holdings": a Set rate per holding, right here.
+            rates.forEach { t -> SetRateRow(t, actions) }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 c.drills.orEmpty().forEach { l -> Chip(l.label, color = SideCarColors.Cobalt) { actions.drill(l.path) } }
                 if (c.sentAt != null) Chip((c.sentBy?.let { "Already in Workstream from the $it · " } ?: "In Workstream · ") + (asOf(c.sentAt)?.removePrefix("as of ") ?: ""), enabled = false) {}
@@ -271,6 +276,41 @@ private fun ConcernItem(c: StConcern, canSend: Boolean, actions: ConcernActions)
                 Chip("Ask") { actions.ask(c) }
             }
         }
+    }
+}
+
+/** One cash holding with no known rate: name · account, and Set rate (a dialog for the APY %, saved through the outbox). */
+@Composable
+private fun SetRateRow(t: app.sidecarmonitor.data.StRateTarget, actions: ConcernActions) {
+    var open by remember(t.portfolioId, t.symbol) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("${t.name} · ${t.account}" + (t.rate?.let { " · ${StockFormat.weight(it, 2)}" } ?: " · rate unknown"),
+            Modifier.weight(1f), fontSize = 13.sp, color = SideCarColors.Muted)
+        Chip("Set rate", color = SideCarColors.Cobalt) { open = true }
+    }
+    if (open) {
+        var text by remember { mutableStateOf(t.rate?.let { "%.2f".format(it).trimEnd('0').trimEnd('.') } ?: "") }
+        var error by remember { mutableStateOf<String?>(null) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text("Interest rate for ${t.name}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${t.account} · the APY on your statement, in percent (e.g. 4.1)", fontSize = 13.sp, color = SideCarColors.Muted)
+                    androidx.compose.material3.OutlinedTextField(text, { text = it; error = null }, singleLine = true, label = { Text("APY %") },
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal))
+                    error?.let { Text(it, fontSize = 13.sp, color = SideCarColors.Amber) }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    val rate = text.trim().trimEnd('%').replace(',', '.').toDoubleOrNull()
+                    if (rate == null || rate < 0 || rate > 25) error = "Enter the APY in percent, between 0 and 25."
+                    else { open = false; actions.setRate(t, rate) }
+                }) { Text("Save") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { open = false }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -308,7 +348,7 @@ fun InsightsTab(info: StocksInfo, refreshNote: String?, onRefreshInsights: () ->
     if (ins.exposure != null) cards += { ExposureCard(ins) }
     if (ins.income != null) cards += { IncomeCard(ins) }
     if (ins.calendar != null) cards += { CalendarCard(ins) }
-    if (ins.monitor != null) cards += { MonitorCard(ins, onWorkStream) }
+    if (ins.monitor != null) cards += { MonitorCard(ins, onWorkStream, concernActions?.open) }
     if (ins.performance != null) cards += { PerformanceCard(ins) }
     if (ins.market == null) cards += { LegacyMovers(ins) }
     val pitches = ins.pitches
@@ -690,6 +730,23 @@ private fun OptionIdeaItem(i: app.sidecarmonitor.data.StOptionIdea) {
     }
 }
 
+/** "Moves to consider" on a big day: each action and size (tickers tappable), why and the risk, in its own amber block. */
+@Composable
+private fun MovesBlock(moves: List<app.sidecarmonitor.data.StMove>) {
+    Row(Modifier.fillMaxWidth().background(SideCarColors.PanelBorder.copy(alpha = 0.45f))) {
+        Box(Modifier.width(4.dp).heightIn(min = 48.dp).background(SideCarColors.Amber))
+        Column(Modifier.weight(1f).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Moves to consider today", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = SideCarColors.Amber)
+            moves.forEachIndexed { i, m ->
+                TickerText("${i + 1}. ${m.action}" + (if (m.size.isNotBlank()) " (${m.size})" else ""), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                if (m.why.isNotBlank()) TickerText(m.why, fontSize = 14.sp, lineHeight = 19.sp)
+                if (m.risk.isNotBlank()) TickerText("Risk: ${m.risk}", fontSize = 13.sp, color = SideCarColors.Muted)
+            }
+            Caption("Ideas for you to decide on; SideCar never trades.")
+        }
+    }
+}
+
 @Composable
 private fun StoryCard(info: StocksInfo, refreshNote: String?, onRefresh: () -> Unit) {
     val s = info.insights.story
@@ -701,7 +758,17 @@ private fun StoryCard(info: StocksInfo, refreshNote: String?, onRefresh: () -> U
             s.text.isNullOrBlank() -> Text(if (s.status == "off") "Stories are off on the kiosk." else "No story yet today" + (s.nextSlot?.let { ": the next one is at $it" } ?: "."),
                 fontSize = 14.sp, color = SideCarColors.Muted)
         }
-        if (!s?.text.isNullOrBlank()) TickerText(s!!.text!!, fontSize = 16.sp, lineHeight = 23.sp)
+        s?.alerts?.takeLast(4)?.forEach { a ->
+            TickerText("⚡ ${a.title}" + (if (a.detail.isNotBlank()) " · ${a.detail}" else ""), fontSize = 13.sp, color = SideCarColors.Amber)
+        }
+        if (!s?.text.isNullOrBlank()) storyBlocks(s!!.text).forEach { b ->
+            if (!b.bullet) TickerText(b.text, fontSize = 16.sp, lineHeight = 23.sp)
+            else Row(Modifier.padding(start = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("•", fontSize = 16.sp, color = SideCarColors.Cobalt)
+                TickerText(b.text, Modifier.weight(1f), fontSize = 16.sp, lineHeight = 23.sp)
+            }
+        }
+        if (s != null && s.moves.isNotEmpty()) MovesBlock(s.moves)
         if (s != null && s.watch.isNotEmpty()) {
             Text("What to watch", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
             s.watch.forEach { TickerText("• $it", fontSize = 14.sp) }
@@ -922,7 +989,14 @@ private fun CalendarCard(ins: StInsights) {
     InsightCard("Calendar", "calendar", trailing = if (cal.isEmpty()) null else "${cal.size}") {
         if (summary != null) MaturitySummaryLine(summary, "calendar")
         if (cal.isEmpty()) Caption("Nothing in the next 30 days.")
-        cal.groupBy { it.date }.entries.take(14).forEach { (date, items) ->
+        // The next 7 days show; the rest folds into "See N more" (open / closed remembered for the app session).
+        val cutoff = java.time.LocalDate.now().plusDays(7)
+        fun near(d: String) = runCatching { !java.time.LocalDate.parse(d.take(10)).isAfter(cutoff) }.getOrDefault(true)
+        val soon = cal.filter { near(it.date) }
+        val later = cal.filterNot { near(it.date) }
+        var more by remember { mutableStateOf(CalendarMemory.more) }
+        @Composable
+        fun Days(part: List<app.sidecarmonitor.data.StCalendarItem>) = part.groupBy { it.date }.entries.forEach { (date, items) ->
             Text(StockFormat.date(date) + runCatching { " · " + java.time.LocalDate.parse(date.take(10)).dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.US) }.getOrDefault(""),
                 fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
             items.forEach { c ->
@@ -931,23 +1005,62 @@ private fun CalendarCard(ins: StInsights) {
                     color = if (c.kind == "maturity" && c.text.startsWith("Matured")) SideCarColors.Amber else Color.White)
             }
         }
+        if (cal.isNotEmpty() && soon.isEmpty()) Caption("Nothing in the next 7 days.")
+        Days(soon)
+        if (later.isNotEmpty()) {
+            if (more) Days(later.take(60))
+            Text(if (more) "See less" else "See ${later.size} more", Modifier.heightIn(min = 44.dp).clickable { more = !more; CalendarMemory.more = more }.padding(vertical = 12.dp),
+                fontSize = 14.sp, color = SideCarColors.Cobalt, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
+/** Calendar items after the next 7 days are shown, for the app session. */
+private object CalendarMemory { var more = false }
+
 @Composable
-private fun MonitorCard(ins: StInsights, onWorkStream: (() -> Unit)?) {
+private fun MonitorCard(ins: StInsights, onWorkStream: (() -> Unit)?, onOpen: ((String, String?) -> Unit)?) {
     val m = ins.monitor ?: return
     InsightCard("Position monitor", "monitor", trailing = "${m.monitored} monitored") {
         if (!m.enabled) Caption("The monitor is off on the kiosk.")
-        else Caption("${m.turnsToday} of ${m.dailyTurns} looks used today")
-        if (m.items.isEmpty()) Caption(if (m.monitored == 0) "Turn Monitor on for a holding (its detail page) to have SideCar watch it." else "No findings in the last two weeks.")
-        m.items.forEach { f ->
+        else Caption("${m.turnsToday} of ${m.dailyTurns} looks used today" + (m.lastSweep?.let { " · last sweep $it" } ?: ""))
+        if (m.monitored == 0) Caption("Turn Monitor on for a holding (its detail page) to have SideCar watch it.")
+        // Each monitored holding: symbol (opens it), name / accounts, reviewed, sensitivity, next check, the last look.
+        m.monitoredList.forEach { h ->
+            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip("◉ ${h.symbol}", color = SideCarColors.Cobalt) { onOpen?.invoke(h.symbol, h.portfolioId) }
+                    val label = listOfNotNull(h.name?.takeIf { it.isNotBlank() && !it.equals(h.symbol, ignoreCase = true) }, h.accounts.joinToString(", ").ifBlank { null }).joinToString(" · ")
+                    if (label.isNotBlank()) Text(label, Modifier.weight(1f), fontSize = 13.sp, color = SideCarColors.Muted)
+                }
+                Caption(listOfNotNull(
+                    h.lastReviewed?.let { "Reviewed " + (asOf(it)?.removePrefix("as of ") ?: it) } ?: if (h.hasFile) "Not reviewed yet" else "Setup pending (no position file yet)",
+                    h.sensitivity?.let { "sensitivity " + "%.2f".format(it).trimEnd('0').trimEnd('.') }).joinToString(" · "))
+                h.nextCheck?.takeIf { it.isNotBlank() }?.let { TickerText("Next check: $it", fontSize = 13.sp, color = SideCarColors.Muted) }
+                h.lastLook?.let { Caption("Last look" + (h.lastLookAt?.let { at -> " " + (asOf(at)?.removePrefix("as of ") ?: "") } ?: "") + ": $it") }
+            }
+        }
+        m.empty?.let { Text(it, fontSize = 13.sp, color = SideCarColors.Amber) }
+        if (m.runs.isNotEmpty()) {
+            Text("Recent looks", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
+            m.runs.take(10).forEach { r ->
+                val published = r.card.isNotBlank() && r.card != "none" && !r.card.endsWith("activity")
+                val text = listOfNotNull(asOf(r.at)?.removePrefix("as of "), r.symbols.take(4).joinToString(", ") + (if (r.symbols.size > 4) " +${r.symbols.size - 4}" else ""), r.kind,
+                    if (r.result == "ok") (if (r.card.isBlank() || r.card == "none") "nothing published" else r.card.replace("→activity", " (in Activity)")) else r.result,
+                    r.title.ifBlank { null }).joinToString(" · ")
+                Text(text, Modifier.fillMaxWidth().then(if (published && onWorkStream != null) Modifier.heightIn(min = 44.dp).clickable(onClick = onWorkStream) else Modifier).padding(vertical = 4.dp),
+                    fontSize = 13.sp, color = when { r.result.startsWith("error") -> SideCarColors.Amber; published -> SideCarColors.Cobalt; else -> SideCarColors.Muted })
+            }
+        } else if (m.empty == null && m.monitoredList.isEmpty()) {
+            if (m.items.isEmpty() && m.monitored > 0) Caption("No findings in the last two weeks.")
+            m.items.forEach { f ->
             Column(Modifier.fillMaxWidth().then(if (onWorkStream != null) Modifier.clickable(onClick = onWorkStream) else Modifier).padding(vertical = 4.dp)) {
                 TickerText(f.title, fontSize = 14.sp)
                 Caption(listOfNotNull(asOf(f.at)?.removePrefix("as of "), f.card.takeIf { it.isNotBlank() && it != "none" }, f.symbols.take(4).joinToString(", ").ifBlank { null }).joinToString(" · "))
             }
+            }
         }
-        if (onWorkStream != null && m.items.isNotEmpty()) Chip("Open Workstream", onClick = onWorkStream)
+        if (onWorkStream != null && (m.items.isNotEmpty() || m.runs.any { it.card.isNotBlank() && it.card != "none" })) Chip("Open Workstream", onClick = onWorkStream)
     }
 }
 
