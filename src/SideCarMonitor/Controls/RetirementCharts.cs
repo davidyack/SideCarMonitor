@@ -208,7 +208,8 @@ internal static class RetirementCharts
     }
 
     /// <summary>Simple lines (e.g. cumulative Social Security by claiming age) with a legend.</summary>
-    public static FrameworkElement Lines(int[] xs, IReadOnlyList<Series> series, double width, double height, Func<double, string> axis)
+    public static FrameworkElement Lines(int[] xs, IReadOnlyList<Series> series, double width, double height, Func<double, string> axis,
+        IReadOnlyList<(double X, string Label, string Color)>? markers = null)
     {
         var s = Scale;
         var left = 46 * s; var bottom = 18 * s; var plotH = height - bottom - 6 * s; var plotW = width - left - 8 * s;
@@ -222,6 +223,17 @@ internal static class RetirementCharts
             var pl = new Polyline { Stroke = B(se.Color), StrokeThickness = 2.5 * s };
             for (var i = 0; i < Math.Min(xs.Length, se.Values.Length); i++) pl.Points.Add(Pt(X(i), 4 * s + plotH - At(se.Values, i) / max * plotH));
             canvas.Children.Add(pl);
+        }
+        // Crossover markers (e.g. break-even ages): a dashed vertical line and a label at a decimal x.
+        foreach (var (mx, ml, mc) in markers ?? [])
+        {
+            if (!double.IsFinite(mx) || mx < xs[0] || mx > xs[^1]) continue;
+            var x = left + (mx - xs[0]) * plotW / (xs.Length - 1);
+            canvas.Children.Add(new Line { X1 = x, X2 = x, Y1 = 4 * s, Y2 = 4 * s + plotH, Stroke = B(mc), StrokeThickness = 1.5 * s, StrokeDashArray = new DoubleCollection { 3, 3 } });
+            var t = Label(ml, 10 * s, mc, bold: true);
+            Canvas.SetLeft(t, x + 3 * s);
+            Canvas.SetTop(t, 4 * s + (markers!.ToList().FindIndex(m => m.X == mx) % 3) * 14 * s);
+            canvas.Children.Add(t);
         }
         for (var i = 0; i < xs.Length; i += Math.Max(1, xs.Length / 8))
         {

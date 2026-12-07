@@ -135,11 +135,11 @@ public sealed partial class RetirementView
             }
             case "ss":
             {
-                var c = Stack(Txt("Social Security", "FontTitle", bold: true), Muted("From your my Social Security statement (ssa.gov/myaccount): the monthly benefit at full retirement age. Leave 0 to estimate from earnings."));
-                foreach (var (p, who) in People(d))
-                    c.Children.Add(Stack(Txt(who, bold: true),
-                        Row(Num("Monthly at FRA", p.SsPia, v => p.SsPia = v), Num("Claim at age", p.SsClaimAge, v => p.SsClaimAge = v)),
-                        Toggle("No Social Security", p.NoSocialSecurity, v => p.NoSocialSecurity = v)));
+                var c = Stack(Txt("Social Security", "FontTitle", bold: true),
+                    Muted("Enter what your my Social Security statement shows (ssa.gov/myaccount): the monthly benefit at 62, at full retirement age and/or at 70. Any one is enough; several are cross-checked. Or import the statement. Without them the plan uses a rough estimate from your wages.", "FontBody"));
+                if (_ssImportNote is { } sn) c.Children.Add(Txt(sn, color: B(Mid)));
+                var idx = 0;
+                foreach (var (p, who) in People(d)) c.Children.Add(Card(SsProfileBlock(d, p, idx++, who)));
                 _body.Children.Add(Card(c));
                 break;
             }
@@ -151,6 +151,11 @@ public sealed partial class RetirementView
                     Txt("Healthcare", "FontTitle", bold: true),
                     Row(Num("Before 65, per person a year", d.Healthcare.Pre65PerPerson, v => d.Healthcare.Pre65PerPerson = v), Num("From 65: Medigap + Part D + out-of-pocket, per person", d.Healthcare.MedicareExtrasPerPerson, v => d.Healthcare.MedicareExtrasPerPerson = v)),
                     Row(Num("Healthcare inflation %", (d.Healthcare.Inflation ?? 0.05) * 100, v => d.Healthcare.Inflation = v / 100), Num("Long-term-care policy, $/day", d.Healthcare.LtcPolicyDaily, v => d.Healthcare.LtcPolicyDaily = v)),
+                    Row(Stack(Num("Pre-65 cost that is premium (%)", d.Healthcare.Pre65PremiumShare * 100, v => d.Healthcare.Pre65PremiumShare = Math.Clamp(v / 100, 0, 1)), Muted("Default 70%. An HSA can't pay individual-market premiums; it can pay the rest (care you pay for).")),
+                        Stack(Num("COBRA months after leaving work", d.Healthcare.CobraMonths, v => d.Healthcare.CobraMonths = (int)Math.Clamp(v, 0, 36)), Muted("Default 0. Up to 18 (36 in some cases); an HSA can pay COBRA premiums.")),
+                        Stack(Num("Medicare extras that are Medigap premium (%)", d.Healthcare.MedigapShare * 100, v => d.Healthcare.MedigapShare = Math.Clamp(v / 100, 0, 1)), Muted("Default 55%. An HSA can't pay Medigap; it can pay Part B, Part D, Advantage premiums and care."))),
+                    Choice("Roth conversions run", d.Strategy.ConversionEnd, [("life", "Through life expectancy (default)"), ("rmd", "Stop before RMDs start")], v => { d.Strategy.ConversionEnd = v; Render(); }),
+                    Muted("Stopping before RMDs keeps conversions to the low-income years before required distributions; through life keeps filling the bracket in later years too."),
                     Txt("Medicare IRMAA lookback", "FontTitle", bold: true),
                     Muted("Medicare premiums are set by the modified AGI on your return from two years earlier (Form 1040 lines 11 + 2a). Enter the last two years; leave 0 if you don't know."));
                 var thisYear = DateTime.Now.Year;
@@ -178,11 +183,11 @@ public sealed partial class RetirementView
                 foreach (var pf in portfolios)
                 {
                     var link = d.Accounts.FirstOrDefault(a => a.PortfolioId == pf.Id);
-                    if (link is null) { link = new AccountLink { PortfolioId = pf.Id, TaxType = pf.Guess }; d.Accounts.Add(link); }
+                    if (link is null) { link = new AccountLink { PortfolioId = pf.Id, TaxType = pf.Guess, Owner = AccountOwners.Default(pf.Guess, d.Married) }; d.Accounts.Add(link); }
                     var l = link;
                     c.Children.Add(Stack(Txt($"{pf.Name} ({pf.Holdings} holdings)", bold: true),
-                        Choice("Type", l.TaxType, TaxTypes.All.Select(t => (t, TaxTypes.Label(t))).ToArray(), v => { l.TaxType = v; Render(); }),
-                        Row(d.Married ? Choice("Owner", l.Owner.ToString(CultureInfo.InvariantCulture), [("0", PName(d.Primary, "You")), ("1", PName(d.Spouse!, "Spouse"))], v => { l.Owner = v == "1" ? 1 : 0; Render(); }) : new Border(),
+                        Choice("Type", l.TaxType, TaxTypes.All.Select(t => (t, TaxTypes.Label(t))).ToArray(), v => { l.TaxType = v; l.Owner = AccountOwners.Normalize(l.Owner, v, d.Married); Render(); }),
+                        Row(d.Married ? Owner(d, l.TaxType, l.Owner, v => l.Owner = v) : new Border(),
                             Toggle("Include in the plan", l.Include, v => l.Include = v))));
                 }
                 _body.Children.Add(Card(c));
@@ -196,9 +201,9 @@ public sealed partial class RetirementView
                     var x = a;
                     c.Children.Add(Card(Stack(
                         Row(Field("Name", x.Name, v => x.Name = v), Num("Value", x.Value, v => x.Value = v), Num("Cost basis (taxable)", x.CostBasis ?? 0, v => x.CostBasis = v > 0 ? v : null)),
-                        Choice("Type", x.Type, [(TaxTypes.PreTax, "Pre-tax"), (TaxTypes.Roth, "Roth"), (TaxTypes.Taxable, "Taxable"), (TaxTypes.Hsa, "HSA"), (TaxTypes.Cash, "Cash"), ("realEstate", "Real estate"), ("business", "Business"), ("insurance", "Insurance"), ("other", "Other")], v => { x.Type = v; Render(); }),
+                        Choice("Type", x.Type, [(TaxTypes.PreTax, "Pre-tax"), (TaxTypes.Roth, "Roth"), (TaxTypes.Taxable, "Taxable"), (TaxTypes.Hsa, "HSA"), (TaxTypes.Cash, "Cash"), ("realEstate", "Real estate"), ("business", "Business"), ("insurance", "Insurance"), ("other", "Other")], v => { x.Type = v; x.Owner = AccountOwners.Normalize(x.Owner, v, d.Married); Render(); }),
                         Row(Num("Stocks %", x.StockPct, v => x.StockPct = v), Num("Bonds %", x.BondPct, v => x.BondPct = v), Num("Cash %", x.CashPct, v => x.CashPct = v)),
-                        Row(d.Married ? Choice("Owner", x.Owner.ToString(CultureInfo.InvariantCulture), [("0", PName(d.Primary, "You")), ("1", PName(d.Spouse!, "Spouse"))], v => { x.Owner = v == "1" ? 1 : 0; Render(); }) : new Border(),
+                        Row(d.Married ? Owner(d, x.Type, x.Owner, v => x.Owner = v) : new Border(),
                             Num("Sale year (0 = never)", x.SaleYear, v => x.SaleYear = (int)v), Toggle("Spendable", x.Spendable, v => x.Spendable = v)),
                         Remove("asset-" + x.Id, () => d.OutsideAssets.Remove(x)))));
                 }
@@ -208,6 +213,7 @@ public sealed partial class RetirementView
                 {
                     var x = l;
                     c.Children.Add(Card(Stack(Row(Field("Name", x.Name, v => x.Name = v), Num("Balance", x.Balance, v => x.Balance = v), Num("Rate %", x.Rate * 100, v => x.Rate = v / 100), Num("Monthly payment", x.MonthlyPayment, v => x.MonthlyPayment = v)),
+                        d.Married ? Owner(d, "debt", x.Owner, v => x.Owner = v) : new Border(),
                         Remove("debt-" + x.Id, () => d.Liabilities.Remove(x)))));
                 }
                 c.Children.Add(Btn("Add a debt", "TileCobalt", () => { d.Liabilities.Add(new Liability { Id = "li_" + Guid.NewGuid().ToString("N")[..10], Name = "Mortgage" }); Render(); }, ""));
@@ -275,7 +281,7 @@ public sealed partial class RetirementView
         var d = _draft!;
         var lines = new List<string>
         {
-            $"{(d.Married ? "Married" : "Single")}, {d.State}. " + string.Join("; ", People(d).Select(x => $"{x.Who}: born {(x.P.BirthDate is { } bd ? bd.ToString("MMM yyyy", Us) : "(not entered)")}, retire at {x.P.RetireAge:0.#}, claim Social Security at {x.P.SsClaimAge:0.#}" + (x.P.SsPia > 0 ? $" ({M(x.P.SsPia)}/mo at FRA)" : " (estimated)"))),
+            $"{(d.Married ? "Married" : "Single")}, {d.State}. " + string.Join("; ", People(d).Select(x => $"{x.Who}: born {(x.P.BirthDate is { } bd ? bd.ToString("MMM yyyy", Us) : "(not entered)")}, retire at {x.P.RetireAge:0.#}, claim Social Security at {x.P.SsClaimAge:0.#}" + SsSummary(x.P))),
             $"Spending {M(d.EssentialSpending)} essential + {M(d.DiscretionarySpending)} discretionary a year; healthcare {M(d.Healthcare.Pre65PerPerson)} per person before 65.",
             $"{d.Accounts.Count(a => a.Include)} Stocks portfolios linked; {d.OutsideAssets.Count} other assets; {d.Liabilities.Count} debts.",
         };
@@ -291,6 +297,22 @@ public sealed partial class RetirementView
     {
         yield return (d.Primary, PName(d.Primary, "You"));
         if (d.Married) yield return (d.Spouse!, PName(d.Spouse!, "Spouse"));
+    }
+
+    private static string SsSummary(PersonProfile p)
+    {
+        var r = SsInputs.Resolve(p, DateOnly.FromDateTime(DateTime.Now));
+        return r.Source switch { PiaSources.None => " (no benefit)", PiaSources.Estimate => $" (rough estimate {M(r.Pia)}/mo at FRA)", _ => $" ({M(r.Pia)}/mo at FRA, {PiaSources.Label(r.Source)})" };
+    }
+
+    /// <summary>Owner picker: you / spouse / joint (joint only for taxable, cash and property; explained inline).</summary>
+    private UIElement Owner(RetirementProfile d, string type, int owner, Action<int> set)
+    {
+        var allowsJoint = AccountOwners.AllowsJoint(type);
+        var opts = new List<(string, string)> { ("0", PName(d.Primary, "You")), ("1", PName(d.Spouse!, "Spouse")) };
+        if (allowsJoint) opts.Add(("2", "Joint"));
+        var choice = Choice("Owner", AccountOwners.Normalize(owner, type, d.Married).ToString(CultureInfo.InvariantCulture), opts.ToArray(), v => { set(int.Parse(v, CultureInfo.InvariantCulture)); Render(); });
+        return allowsJoint ? choice : Stack(choice, Muted(AccountOwners.JointNotAllowed));
     }
 
     private static string PName(PersonProfile p, string fallback) => string.IsNullOrWhiteSpace(p.Name) ? fallback : p.Name;

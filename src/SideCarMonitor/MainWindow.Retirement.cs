@@ -37,6 +37,7 @@ public sealed partial class MainWindow
         _retirementTools = new RetirementTools(_retirement);
         _retirement.Changed += () => DispatcherQueue.TryEnqueue(RetirementPanel.Refresh);
         _retirementAdvisor.ReportChanged += () => DispatcherQueue.TryEnqueue(RetirementPanel.Refresh);
+        RetirementPanel.SetImportHelpers(() => _vision, () => WinRT.Interop.WindowNative.GetWindowHandle(this));
         RetirementPanel.Initialize(_retirement, _retirementAdvisor);
         _retirement.Start();
         _retirementAdvisor.Start();

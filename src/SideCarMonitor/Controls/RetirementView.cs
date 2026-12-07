@@ -392,7 +392,7 @@ public sealed partial class RetirementView : UserControl
 
     // ---- Social Security ----
 
-    private void RenderSocialSecurity(PlanResult r)
+    private void RenderSsLegacy(PlanResult r)
     {
         var ss = r.SocialSecurity;
         var s = RetirementCharts.Scale;
