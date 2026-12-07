@@ -600,6 +600,7 @@ private fun AssetsSection(doc: ProfileDoc) {
             } else {
                 PctField("Growth a year", doc, "$b.growth", def = 0.03, digits = 1)
                 NumField("Sale year (0 = never)", doc, "$b.saleYear", integer = true)
+                if (type == "realEstate" && doc.num("$b.saleYear") > 0) NextHome(doc, b)
             }
             Toggle("Counts toward spending money", doc, "$b.spendable", def = type != "realEstate")
             if (type == "realEstate" || type == "business") PropertyLoan(doc, b)
@@ -608,6 +609,45 @@ private fun AssetsSection(doc: ProfileDoc) {
     RetButton("+ Add an asset", SideCarColors.Panel) {
         doc.add("outsideAssets", buildJsonObject { put("id", newId("oa_")); put("name", "Workplace 401(k)"); put("type", "pretax"); put("owner", 0); put("value", 0); put("stockPct", 60); put("bondPct", 35); put("cashPct", 5); put("intlShare", 0.25); put("growth", 0.03); put("spendable", true); put("saleYear", 0) })
     }
+}
+
+/**
+ * "Then buy a home" under a real-estate asset with a sale year (`replaceWith` on the asset, the kiosk's HomePurchase):
+ * the next home's price in today's dollars and an optional new mortgage, with the payment worked out. A blank price means
+ * sell and rent (the kiosk drops a `replaceWith` without a price when it saves).
+ */
+@Composable
+private fun NextHome(doc: ProfileDoc, b: String) {
+    val r = "$b.replaceWith"
+    Text("Then buy a home", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+    var price by remember(r) { mutableStateOf(doc.num("$r.price").takeIf { it > 0 }?.let { fmtNum(it) } ?: "") }
+    OutlinedTextField(price, { t ->
+        price = t
+        val v = t.replace(",", "").replace("$", "").trim().toDoubleOrNull()
+        if (v != null) doc.set("$r.price", maxOf(0.0, v)) else if (t.isBlank()) doc.set("$r.price", 0.0)
+    }, Modifier.fillMaxWidth(), label = { Text("Price (today's \$)") }, singleLine = true, prefix = { Text("$") },
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+    Hint("Leave blank to sell and rent. Optional: a new mortgage on it.")
+    MoneyField("New mortgage (today's \$)", doc, "$r.loanAmount")
+    PctField("Mortgage rate", doc, "$r.loanRate", def = 0.065, digits = 2)
+    NumField("Mortgage years", doc, "$r.loanYears", def = 30.0, integer = true)
+    val p = doc.num("$r.price")
+    val loan = minOf(doc.num("$r.loanAmount"), p)
+    if (p > 0 && loan > 0) {
+        val years = doc.num("$r.loanYears", 30.0).toInt().coerceIn(1, 40)
+        Hint("Payment about ${RetFormat.money(LoanMath.payment(loan, doc.num("$r.loanRate", 0.065), years * 12))} a month (principal + interest, today's dollars), from the year after the move.")
+    }
+    Hint(nextHomeSummary(doc, b))
+}
+
+/** "Sell in 2034, buy for $450,000 (today's $) with a $200,000 mortgage." / "Sell in 2034 and rent." */
+internal fun nextHomeSummary(doc: ProfileDoc, b: String): String {
+    val year = doc.num("$b.saleYear").toInt()
+    if (doc.str("$b.type") != "realEstate" || year <= 0) return ""
+    val p = doc.num("$b.replaceWith.price")
+    if (p <= 0) return "Sell in $year and rent."
+    val loan = minOf(doc.num("$b.replaceWith.loanAmount"), p)
+    return "Sell in $year, buy for ${RetFormat.money(p)} (today's \$)" + if (loan > 0) " with a ${RetFormat.money(loan)} mortgage." else ", paid from the sale."
 }
 
 /** Removes the loan linked to the asset with [assetId] (when the asset itself is removed). */

@@ -681,11 +681,11 @@ public static class OnTrack
                         var sv = Eval(Make(lo));
                         l.Amount = lo;
                         l.Summary = $"Sell {name} by {lo} and buy a home for about half the price";
-                        l.Detail = $"The equity left after the next home goes to savings{loan}. Selling later than {lo} doesn't reach {P(target)}. The new home's value isn't counted toward what's left at the end.";
+                        l.Detail = $"The equity left after buying the next home goes to savings{loan}; the new home stays in your net worth and estate. Selling later than {lo} doesn't reach {P(target)}.";
                         l.Changes = Make(lo);
                         l.Pain = 4;
                         l.CanAdopt = true;
-                        l.AdoptText = $"Set {name}'s sale year to {lo} and add the next home (half the price) as a goal that year.";
+                        l.AdoptText = $"Set {name}'s sale year to {lo} and buy the next home that year for about half the price, paid from the sale (you can add a mortgage on {name}'s card).";
                         Finish(l, sv);
                     }
                     else

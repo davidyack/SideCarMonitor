@@ -181,6 +181,23 @@ named after it or a spare unlinked mortgage / HELOC, not marked `noLoan`) adds t
 <name>?" (`loan`, weight 4, opens Outside assets): "Add the balance so the plan counts your equity, not the full value";
 done once a loan is added or "No loan" is ticked.
 
+**Sell and buy the next home** (`OutsideAsset.replaceWith`, a `HomePurchase`; unit tested in `RetirementHomeReplaceTests`):
+real estate with a sale year may name the home bought that year: `price` in today's dollars, `growth` (null = the sold
+property's), and an optional new mortgage `loanAmount` (today's dollars, ≤ price), `loanRate`, `loanYears` (1-40); the
+payment is `Loans.Payment` (shown in the editors in today's dollars). Absent or a blank / 0 price = sell and rent; it's
+dropped on anything but real estate. In the sale year, after the old loan is paid off, the projection buys it
+(`Household.Purchase`): price and loan are grown by the path's realized inflation (like a goal), the down payment
+(price − loan) comes out of the proceeds first, and whatever they don't cover is drawn like a goal (`YearRow.HomeFromSavings`,
+included in `goals`). From then on it's a property of its own (value = price, basis = price, its growth; in net worth,
+end-of-plan net worth and legacy, and the half step-up at the first death), and the new mortgage is a debt linked to
+it that amortizes monthly from the next year (its payments are part of the year's need, so success, the "Loan payments
+in retirement" diagnosis and the year table see them). The year table adds `homePurchase`, `endProperty` and `endDebt`
+([Total] for the last two). The "Any mortgage on <name>?" checklist item is about today's loans only. No home-sale
+exclusion and no property taxes / insurance are modeled (those belong in spending). The editors on all three apps show,
+under Sale year (only when one is set), "Then buy a home": price (today's $), new mortgage, rate, years, the monthly
+P+I, "Leave blank to sell and rent", and a summary line ("Sell in 2034, buy for $450,000 (today's $) with a $200,000
+mortgage"); amounts follow the same masking as the asset's value (the desk's follow the Stocks eye).
+
 **Accuracy** (`PlanResult.accuracy`, also top-level `accuracy` on `GET /api/retirement`): a 0-100 `score` = the weight
 of the relevant inputs that are entered over all relevant inputs, `level` Basic (< 50) / Good (50-84) / Detailed (85+),
 `items` (open, most valuable first), `skipped`, `doneCount` / `totalCount`, `summary`, `assumptions` [{field, label,
@@ -268,7 +285,8 @@ check in every full plan (not in quick runs). It answers "I'm at 31%, what do I 
   else the best unless the recommended is within a point), the stock share at retirement (now ±10 / ±20 points, 20-90%;
   shown as alternatives with their success, never as a promise, with a pointer to Stocks > Risk), home equity (the
   largest property: the latest sale year from retirement that still reaches the target, buying a home for half the
-  price; the loan is paid off from the sale), guardrails (Guyton-Klinger: success, the worst-10% spending dip and typical
+  price as its `replaceWith` (paid from the sale; the new home stays in net worth and the estate; `downsizePct` 0 =
+  sell and rent); the loan is paid off from the sale), guardrails (Guyton-Klinger: success, the worst-10% spending dip and typical
   spending), and an inflation-adjusted annuity floor sized to the essential gap (illustrative payout
   `ScenarioChanges.AnnuityPayout`: 5% at 65 for one life, +0.2 points a year older, -0.7 for two lives; capped at 40% of
   savings; Try it only). A lever that can't reach the target in its range is marked "not enough on its own" with the
@@ -281,8 +299,9 @@ check in every full plan (not in quick runs). It answers "I'm at 31%, what do I 
   the single levers (bigger decisions).
 - Every lever carries its `changes` (a `ScenarioChanges`): Try it posts them to `/api/retirement/whatif`; Make it my plan
   posts them to `/api/retirement/adopt`, which writes them into the profile (spending, retirement ages, claiming ages,
-  extra savings into 401(k) deferral / taxable savings, a "Part-time work" income stream, a sale year plus a "Next home"
-  goal, guardrails, the glide path) and recomputes. New what-if fields: `extraSavings`, `partTimeIncome`,
+  extra savings into 401(k) deferral / taxable savings, a "Part-time work" income stream, a sale year plus the next
+  home as the property's `replaceWith` (an older plan's `g_downsize` "Next home" goal is left alone, and dropped only when
+  the lever is applied again, so it's never paid twice), guardrails, the glide path) and recomputes. New what-if fields: `extraSavings`, `partTimeIncome`,
   `partTimeYears`, `sellHomeYear`, `downsizePct`, `annuityAmount`.
 
 **Comparisons**: Social Security grid (62-70 × 62-70, ranked by after-tax legacy at the end of the plan; cumulative
@@ -479,7 +498,8 @@ medigapShare}, `income` [{id, name,
 kind, owner, annual, startAge, endAge, cola, survivorPct, taxable, guaranteed}], `accounts` [{portfolioId, taxType
 (roth|pretax|taxable|hsa|cash), owner (0 primary | 1 spouse | 2 joint, joint only for taxable / cash), include}], `outsideAssets` [{id, name, type (roth|pretax|taxable|hsa|cash|
 realEstate|business|insurance|other), owner, value, costBasis, stockPct, bondPct, cashPct, intlShare, growth, spendable,
-saleYear, noLoan}], `liabilities` [{id, name, kind, balance, rate, monthlyPayment, payoffYear (0 = not given), owner
+saleYear, noLoan, replaceWith {price, growth?, loanAmount, loanRate, loanYears} (real estate only; absent = sell and
+rent)}], `liabilities` [{id, name, kind, balance, rate, monthlyPayment, payoffYear (0 = not given), owner
 (default 2 joint), linkedAssetId (the outside asset it's on, or empty)}], `strategy` {withdrawal, rothConversion
 (auto|none|bracket|irmaa|fixed), conversionBracket, conversionAmount, irmaaMaxTier, guardrails, bucketYears,
 saveSurplus, conversionEnd (life|rmd)}, `assumptions` {inflation, returnAdjust, classes {id: [mean, vol]}, heirsTaxRate, stockPctAtRetirement,

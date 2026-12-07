@@ -225,7 +225,9 @@ public class RetirementOnTrackTests
         Assert.Equal(65, part.EndAge);
         Assert.False(part.Guaranteed);
         Assert.Equal(2032, x.OutsideAssets.Single(a => a.Id == "oa_home").SaleYear);
-        Assert.Contains(x.Goals, g => g.Id == "g_downsize" && g.Year == 2032 && g.Essential);
+        // Downsizing buys the next home (a property afterwards), not a "Next home" goal.
+        Assert.DoesNotContain(x.Goals, g => g.Id == "g_downsize");
+        Assert.True(x.OutsideAssets.Single(a => a.Id == "oa_home").ReplaceWith is { Price: > 0, LoanAmount: 0 });
         var ann = x.Income.Single(i => i.Id == "in_annuity");
         Assert.True(ann.Guaranteed);
         Assert.Equal(1, ann.SurvivorPct);

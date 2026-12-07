@@ -294,7 +294,8 @@ public static class Planner
             Ltc = D(r.Ltc), Debt = D(r.Debt), Tax = D(r.TotalTax), FederalTax = D(r.FederalTax), StateTax = D(r.StateTax), PayrollTax = D(r.PayrollTax),
             Magi = Math.Round(r.Magi), TaxableIncome = Math.Round(r.TaxableIncome), Bracket = r.Bracket, IrmaaTier = r.IrmaaTier,
             EndTaxable = D(r.EndTaxable), EndPretax = D(r.EndPretax), EndRoth = D(r.EndRoth), EndHsa = D(r.EndHsa), EndCash = D(r.EndCash),
-            EndTotal = D(r.EndLiquid), Shortfall = D(r.Shortfall), StockPct = Math.Round(r.StockShare * 100, 1),
+            EndTotal = D(r.EndLiquid), EndProperty = D(r.EndIlliquid), EndDebt = D(r.EndDebt), HomePurchase = D(r.HomePurchase),
+            Shortfall = D(r.Shortfall), StockPct = Math.Round(r.StockShare * 100, 1),
         };
     }
 

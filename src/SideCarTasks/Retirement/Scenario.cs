@@ -144,10 +144,14 @@ public sealed class ScenarioChanges
             var pct = Math.Clamp(DownsizePct ?? 0.5, 0, 1);
             if (pct > 0)
             {
-                // The next home costs a share of this one's price then (grown at the home's own rate, in today's dollars).
+                // The next home costs a share of this one's price then (grown at the home's own rate, in today's dollars),
+                // bought in cash from the proceeds; it stays a property afterwards (Household.Purchase). An older plan's
+                // "Next home" goal is dropped so it isn't paid for twice.
                 var amount = home.Value * pct * Math.Pow((1 + home.Growth) / (1 + infl), home.SaleYear - thisYear);
-                x.Goals.Add(new Goal { Id = "g_downsize", Name = "Next home (downsizing)", Kind = "home", Amount = Money.Round(amount, -2), Year = home.SaleYear, Essential = true });
+                x.Goals.RemoveAll(g => g.Id == "g_downsize");
+                home.ReplaceWith = new HomePurchase { Price = Money.Round(amount, -2), Growth = home.ReplaceWith?.Growth };
             }
+            else home.ReplaceWith = null; // sell and rent
         }
         if (AnnuityAmount is { } aa && aa > 0)
         {

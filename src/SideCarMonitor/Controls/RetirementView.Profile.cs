@@ -192,12 +192,14 @@ public sealed partial class RetirementView
                 {
                     var x = a;
                     Action? refreshLoan = null; // the loan's equity line follows the value as it's typed
+                    var nextHome = NextHome(x);
                     c.Children.Add(Card(Stack(
                         Row(Field("Name", x.Name, v => x.Name = v), Num("Value", x.Value, v => { x.Value = v; refreshLoan?.Invoke(); }), Num("Cost basis (taxable)", x.CostBasis ?? 0, v => x.CostBasis = v > 0 ? v : null)),
                         Choice("Type", x.Type, [(TaxTypes.PreTax, "Pre-tax"), (TaxTypes.Roth, "Roth"), (TaxTypes.Taxable, "Taxable"), (TaxTypes.Hsa, "HSA"), (TaxTypes.Cash, "Cash"), ("realEstate", "Real estate"), ("business", "Business"), ("insurance", "Insurance"), ("other", "Other")], v => { x.Type = v; x.Owner = AccountOwners.Normalize(x.Owner, v, d.Married); Render(); }),
                         Row(Num("Stocks %", x.StockPct, v => x.StockPct = v), Num("Bonds %", x.BondPct, v => x.BondPct = v), Num("Cash %", x.CashPct, v => x.CashPct = v)),
                         Row(d.Married ? Owner(d, x.Type, x.Owner, v => x.Owner = v) : new Border(),
-                            Num("Sale year (0 = never)", x.SaleYear, v => x.SaleYear = (int)v), Toggle("Spendable", x.Spendable, v => x.Spendable = v)),
+                            Num("Sale year (0 = never)", x.SaleYear, v => { x.SaleYear = (int)v; nextHome.Refresh(); }), Toggle("Spendable", x.Spendable, v => x.Spendable = v)),
+                        nextHome.View,
                         PropertyLoan(d, x, r => refreshLoan = r),
                         Remove("asset-" + x.Id, () => { Loans.Remove(d, x); d.OutsideAssets.Remove(x); }))));
                 }
@@ -302,6 +304,58 @@ public sealed partial class RetirementView
     /// <summary>"Loan on this property" inside a real-estate / business card: balance, rate, payment and payoff year (any
     /// two with the rate give the third), the equity, Remove; or Add a loan / No loan. It's a Liability linked to the asset,
     /// so it also shows (and edits) in the debts list below.</summary>
+    /// <summary>"Then buy a home for $___" under a real-estate asset's sale year (shown only when a sale year is set): the next
+    /// home and an optional new mortgage, with the payment worked out. A blank price means sell and rent.</summary>
+    private (UIElement View, Action Refresh) NextHome(OutsideAsset x)
+    {
+        var holder = new StackPanel { Spacing = Res<double>("SmallGap") * 2 };
+        var draft = x.ReplaceWith ?? new HomePurchase();
+        var shown = false;
+        void Build()
+        {
+            holder.Children.Clear();
+            shown = x.Type == "realEstate" && x.SaleYear > 0;
+            if (!shown) return;
+            var summary = Muted("", "FontBody");
+            var pay = Muted("");
+            void Changed()
+            {
+                x.ReplaceWith = draft.Price > 0 ? draft : null;
+                summary.Text = NextHomeSummary(x);
+                pay.Text = draft.Price > 0 && draft.LoanAmount > 0
+                    ? $"Payment about {M(draft.MonthlyPayment)} a month (principal + interest, today's dollars), from the year after the move."
+                    : "";
+            }
+            UIElement MoneyBox(string label, double v, Action<double> set)
+            {
+                var box = (TextBox)Num(label, v, set);
+                if (v <= 0) box.Text = "";
+                box.TextChanged += (_, _) => { if (string.IsNullOrWhiteSpace(box.Text)) set(0); };
+                return box;
+            }
+            holder.Children.Add(Txt("Then buy a home", bold: true));
+            holder.Children.Add(MoneyBox("Price (today's $)", draft.Price, v => { draft.Price = Math.Max(0, v); Changed(); }));
+            holder.Children.Add(Muted("Leave blank to sell and rent. Optional: a new mortgage on it."));
+            holder.Children.Add(Row(
+                MoneyBox("New mortgage", draft.LoanAmount, v => { draft.LoanAmount = Math.Max(0, v); Changed(); }),
+                Num("Rate %", draft.LoanRate * 100, v => { draft.LoanRate = Math.Max(0, v) / 100; Changed(); }),
+                Num("Years", draft.LoanYears, v => { draft.LoanYears = Math.Clamp((int)v, 1, 40); Changed(); })));
+            holder.Children.Add(pay);
+            holder.Children.Add(summary);
+            Changed();
+        }
+        Build();
+        return (holder, () => { if ((x.Type == "realEstate" && x.SaleYear > 0) != shown) Build(); });
+    }
+
+    /// <summary>"Sell in 2034, buy for $450,000 (today's $) with a $200,000 mortgage" / "Sell in 2034 and rent".</summary>
+    internal static string NextHomeSummary(OutsideAsset x)
+    {
+        if (x.Type != "realEstate" || x.SaleYear <= 0) return "";
+        if (x.ReplaceWith is not { Price: > 0 } r) return $"Sell in {x.SaleYear} and rent.";
+        return $"Sell in {x.SaleYear}, buy for {M(r.Price)} (today's $)" + (r.LoanAmount > 0 ? $" with a {M(Math.Min(r.LoanAmount, r.Price))} mortgage." : ", paid from the sale.");
+    }
+
     private UIElement PropertyLoan(RetirementProfile d, OutsideAsset x, Action<Action> setRefresh)
     {
         if (!Loans.CanHaveLoan(x.Type)) return new Border();

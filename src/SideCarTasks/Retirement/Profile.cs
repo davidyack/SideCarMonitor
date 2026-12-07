@@ -201,6 +201,26 @@ public sealed class OutsideAsset
     public int SaleYear { get; set; }
     /// <summary>Real estate / business: the user said there's no loan on it (closes the "Any mortgage?" checklist item).</summary>
     public bool NoLoan { get; set; }
+    /// <summary>Real estate sold in <see cref="SaleYear"/>: the next home bought that year (null = sell and rent). It becomes
+    /// a property of its own from then on (counts in net worth and the estate), with its own mortgage when one is given.</summary>
+    public HomePurchase? ReplaceWith { get; set; }
+}
+
+/// <summary>The home bought when a property is sold ("sell the house and buy a less expensive one"). Price and loan are in
+/// today's dollars and grow with inflation to the sale year, like a goal; the payment comes from <see cref="Loans.Payment"/>.</summary>
+public sealed class HomePurchase
+{
+    /// <summary>Price in today's dollars (inflated by each path's realized inflation to the sale year).</summary>
+    public double Price { get; set; }
+    /// <summary>Growth a year (nominal); null = the sold property's growth.</summary>
+    public double? Growth { get; set; }
+    /// <summary>New mortgage in today's dollars (0 = paid in cash from the sale proceeds, then savings).</summary>
+    public double LoanAmount { get; set; }
+    public double LoanRate { get; set; } = 0.065;
+    public int LoanYears { get; set; } = 30;
+
+    /// <summary>Monthly principal + interest on the new mortgage, in today's dollars.</summary>
+    [JsonIgnore] public double MonthlyPayment => Loans.Payment(LoanAmount, LoanRate, LoanYears * 12);
 }
 
 public sealed class Liability
@@ -450,6 +470,18 @@ public sealed class RetirementProfile
             var sum = a.StockPct + a.BondPct + a.CashPct;
             if (sum > 0 && Math.Abs(sum - 100) > 0.5) { a.StockPct *= 100 / sum; a.BondPct *= 100 / sum; a.CashPct *= 100 / sum; }
             a.IntlShare = Math.Clamp(a.IntlShare, 0, 1);
+            // The next home: real estate only; a blank price means sell and rent.
+            if (a.ReplaceWith is { } r)
+            {
+                if (a.Type != "realEstate" || !(r.Price > 0)) a.ReplaceWith = null;
+                else
+                {
+                    r.LoanAmount = Math.Clamp(r.LoanAmount, 0, r.Price);
+                    r.LoanRate = Math.Clamp(r.LoanRate, 0, 0.5);
+                    r.LoanYears = Math.Clamp(r.LoanYears, 1, 40);
+                    if (r.Growth is { } g) r.Growth = Math.Clamp(g, -0.1, 0.2);
+                }
+            }
         }
         foreach (var g in Goals) { if (string.IsNullOrEmpty(g.Id)) g.Id = "g_" + Guid.NewGuid().ToString("N")[..10]; g.Repeat = Math.Clamp(g.Repeat, 1, 60); g.Every = Math.Clamp(g.Every, 1, 30); }
         foreach (var i in Income) { if (string.IsNullOrEmpty(i.Id)) i.Id = "in_" + Guid.NewGuid().ToString("N")[..10]; i.Owner = Math.Clamp(i.Owner, 0, 1); i.SurvivorPct = Math.Clamp(i.SurvivorPct, 0, 1); }
