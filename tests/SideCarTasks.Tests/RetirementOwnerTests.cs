@@ -48,7 +48,7 @@ public class RetirementOwnerTests
         Assert.Equal(AccountOwners.Joint, old.Accounts[0].Owner);
         Assert.Equal(AccountOwners.Primary, old.Accounts[1].Owner);
         Assert.Equal(AccountOwners.Primary, old.Accounts[2].Owner);
-        Assert.Equal(2, old.Version);
+        Assert.Equal(3, old.Version); // migrated through version 2 (joint owners) to 3 (progressive setup)
     }
 
     [Fact]
