@@ -183,9 +183,10 @@ fun TaskDetailScreen(state: UiState, onAction: (String, Map<String, Any?>) -> Un
             d.question?.let { q ->
                 Banner("Assistant asks: $q", SideCarColors.Amber)
                 OutlinedTextField(answer, { answer = it }, Modifier.fillMaxWidth(), placeholder = { Text("Your answer") })
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    dictate?.let { DictateButton(it, stopDictate) { said -> answer = (answer + " " + said).trim() } }
-                    TaskButton("Send answer", SideCarColors.Cobalt) { onAction("note", mapOf("text" to answer)); answer = "" }
+                // Speak and Send share the row (Speak used to fill it and push Send off screen).
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    dictate?.let { Box(Modifier.weight(1f)) { DictateButton(it, stopDictate) { said -> answer = (answer + " " + said).trim() } } }
+                    Box(Modifier.weight(1f)) { TaskButton("Send answer", SideCarColors.Cobalt) { if (answer.isNotBlank()) { onAction("note", mapOf("text" to answer)); answer = "" } } }
                 }
             }
 
@@ -217,9 +218,9 @@ fun TaskDetailScreen(state: UiState, onAction: (String, Map<String, Any?>) -> Un
             // Notes and activity
             Text("Notes and activity", color = SideCarColors.Muted, fontSize = 14.sp)
             OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), placeholder = { Text("Add a note") })
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                dictate?.let { DictateButton(it, stopDictate) { said -> note = (note + " " + said).trim() } }
-                TaskButton("Add note", SideCarColors.Panel) { onAction("note", mapOf("text" to note)); note = "" }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                dictate?.let { Box(Modifier.weight(1f)) { DictateButton(it, stopDictate) { said -> note = (note + " " + said).trim() } } }
+                Box(Modifier.weight(1f)) { TaskButton("Add note", SideCarColors.Cobalt) { if (note.isNotBlank()) { onAction("note", mapOf("text" to note)); note = "" } } }
             }
             for (h in d.history) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
