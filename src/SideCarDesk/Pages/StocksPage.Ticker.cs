@@ -19,6 +19,34 @@ public sealed partial class StocksPage
         return true;
     }
 
+    /// <summary>Workstream's "Open in SideCar": a drill-down (the year-end tax plan, ladder, Scenarios…), Insights (a
+    /// concern), the Retirement tab or a holding. The window shows Stocks right after.</summary>
+    public void OpenTarget(string kind, string value)
+    {
+        _drillBack.Clear();
+        _drillPath = null;
+        _drillDoc = null;
+        switch (kind)
+        {
+            case "holding":
+                if (!OpenSymbol(value, null)) SetTab(StocksTab.Insights);
+                return;
+            case "retirement":
+                OpenPortfolio(null);
+                SetTab(StocksTab.Retirement);
+                return;
+            case "drill":
+                OpenPortfolio(null);
+                SetTab(StocksTab.Insights);
+                OpenDrill(value);
+                return;
+            default:
+                OpenPortfolio(null);
+                SetTab(StocksTab.Insights);
+                return;
+        }
+    }
+
     /// <summary>Opens Scenarios for a held symbol.</summary>
     public void OpenScenarios(string symbol, string portfolioId)
     {
