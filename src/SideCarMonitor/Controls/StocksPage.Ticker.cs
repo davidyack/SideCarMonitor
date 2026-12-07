@@ -16,6 +16,25 @@ public sealed partial class StocksPage
         Go(View.Holding);
     }
 
+    /// <summary>"Open in SideCar" on a Workstream card SideCar published: a drill-down (the year-end tax plan, ladder,
+    /// Scenarios…), Insights (a concern), the Retirement tab, or a holding (in the first account holding it). Call after
+    /// <see cref="Show"/>.</summary>
+    public void OpenTarget(SideCarTasks.SideCarTarget target)
+    {
+        _drillBack.Clear();
+        switch (target.Kind)
+        {
+            case "drill": OpenDrill(target.Value); break;
+            case "retirement": _tab = Tab.Retirement; Go(View.Overview); break;
+            case "holding":
+                var pid = _svc?.Portfolios.FirstOrDefault(p => p.Holdings.Any(h => h.Symbol.Equals(target.Value, StringComparison.OrdinalIgnoreCase)))?.Id;
+                if (pid is not null) OpenSymbol(target.Value, pid);
+                else { _tab = Tab.Insights; Go(View.Overview); }
+                break;
+            default: _tab = Tab.Insights; Go(View.Overview); break;
+        }
+    }
+
     /// <summary><see cref="Text"/> with tickers as links.</summary>
     private static TextBlock TText(string text, string font, string brush, bool bold = false) => Tick(Text(text, font, brush, bold));
 

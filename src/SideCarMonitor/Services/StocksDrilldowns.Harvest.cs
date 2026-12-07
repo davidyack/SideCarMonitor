@@ -56,6 +56,10 @@ public sealed partial class StocksDrilldowns
             HsaEligible = results.Hsa.Eligible, HsaLimit = results.Hsa.Limit, HsaContributing = results.Hsa.Contributing,
             BusinessPlans = results.BusinessPlans.Where(b => b.MaxContribution > 0).Select(b => (b.Name, b.MaxContribution)).ToList(),
             SelfEmployed = profile?.Primary.BusinessIncome > 0 || profile?.Spouse?.BusinessIncome > 0,
+            RothStrategy = results.Roth.ThisYearAmount > 0 ? Advisor.RothName(results.Roth.Recommended) : null,
+            IrmaaHeadroom = ty.IrmaaHeadroom,
+            PretaxAccounts = positions.Where(p => p.TaxType == TaxTypes.PreTax).Select(p => p.Account).Distinct().ToList(),
+            RothAccounts = positions.Where(p => p.TaxType == TaxTypes.Roth).Select(p => p.Account).Distinct().ToList(),
         };
         var rates = Rates();
         return TaxHarvest.Evaluate(new HarvestInput
@@ -125,14 +129,10 @@ public sealed partial class StocksDrilldowns
     {
         var r = Harvest();
         if (r.NeedsTagging) return Fail("Tag your accounts' tax types in Retirement first", 409);
-        var options = r.Plans.Select(p => (p.Id, p.Label, $"Saves ~{M(p.TaxSaved)} this year; carryforward {M(p.Carryforward)}; {p.Trades} trades; tracking risk {p.TrackingRisk}")).ToList();
-        var why = new StringBuilder($"**{r.Headline}.** {r.Why}\n\n");
-        foreach (var c in r.Candidates.Take(10))
-            why.AppendLine($"- {c.Symbol} ({c.Account}): {M(c.Loss)} {c.Term}-term loss → {c.Replacement}; buy back after {c.BuyBackOn:MMM d}" + (c.WashFlags.Count > 0 ? " ⚠ wash-sale check" : ""));
-        if (r.Gains.Count > 0) why.AppendLine().AppendLine($"0% gain room {M(r.GainRoom ?? 0)}: " + string.Join(", ", r.Gains.Select(g => $"{g.Symbol} {M(g.Realize)}")));
-        why.AppendLine().AppendLine($"{r.DaysLeft} days left. Check lots and wash-sale flags before you trade.");
-        return await SendDecisionAsync($"harvest-{DateTime.Today.Year}-{r.Recommended}", $"Year-end tax: {r.Plans.First(p => p.Id == r.Recommended).Label}", options, r.Recommended,
-            why.ToString(), r.DaysLeft <= 14 ? "high" : "medium", HarvestAttribution, TimeSpan.FromDays(7));
+        // The same card as the year-end concern's: the sales with shares, replacements and buy-back dates, the plans as options.
+        var card = YearEndCard.Build(r, DateOnly.FromDateTime(DateTime.Today));
+        return await SendDecisionAsync($"harvest-{DateTime.Today.Year}-{r.Recommended}", card.Summary,
+            card.Options.Select(o => (o.Id, o.Label, o.Description)).ToList(), card.Recommended, card.Body, card.Urgency, HarvestAttribution, TimeSpan.FromDays(7));
     }
 
     private StocksDrilldowns.Answer SetRealized(decimal shortNet, decimal longNet)

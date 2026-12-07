@@ -358,6 +358,7 @@ public static class OnTrack
         sb.AppendLine().AppendLine("**Each lever on its own**");
         foreach (var l in o.Levers) sb.AppendLine($"- {l.Summary}{(l.NotEnough ? " (not enough on its own)" : "")}: {P(l.Success)}");
         sb.AppendLine().AppendLine("Approving records your choice; change the plan in Stocks > Retirement > Get on track (Make it my plan).");
+        sb.AppendLine().Append(CardLinks.Retirement("ontrack"));
         var rec = options.Count > 0 ? options[0].Item1 : "balanced";
         return ($"Retirement: {P(o.Success)} vs your {P(o.Target)} target — choose a way to get on track", options, rec, sb.ToString());
     }

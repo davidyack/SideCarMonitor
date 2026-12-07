@@ -65,6 +65,11 @@ public sealed class CoWorkStream : IDisposable
             _ => Str("body") is { Length: > 0 } b ? b : Str("summary"),
         };
 
+        /// <summary>The body without SideCar's "Open in SideCar: sidecar:…" marker line, and where that marker points
+        /// (null for cards SideCar didn't publish or without one; <see cref="SideCarTasks.CardLinks"/>).</summary>
+        public string DisplayBody => SideCarTasks.CardLinks.Split(Body).Body;
+        public SideCarTasks.SideCarTarget? Target => SideCarTasks.CardLinks.Split(Body).Target;
+
         /// <summary>A decision's options (id, label, description), in the agent's order.</summary>
         public IReadOnlyList<(string Id, string Label, string Description)> Options =>
             Payload["options"] is JsonArray a
@@ -91,7 +96,8 @@ public sealed class CoWorkStream : IDisposable
         public JsonObject ToJson() => new()
         {
             ["id"] = Id, ["category"] = Category, ["categoryLabel"] = CategoryLabel, ["group"] = Group,
-            ["title"] = Title, ["body"] = Body, ["level"] = Level, ["alert"] = Alert,
+            ["title"] = Title, ["body"] = DisplayBody, ["level"] = Level, ["alert"] = Alert,
+            ["sidecarTarget"] = Target is { } t ? new JsonObject { ["kind"] = t.Kind, ["value"] = t.Value, ["label"] = t.Label } : null,
             ["attribution"] = Attribution, ["status"] = Status, ["created"] = Created.ToString("o"),
             ["options"] = new JsonArray(Options.Select(o => (JsonNode)new JsonObject { ["id"] = o.Id, ["label"] = o.Label, ["description"] = o.Description }).ToArray()),
             ["recommended"] = Str("recommended_option"),

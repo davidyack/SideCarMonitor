@@ -181,8 +181,14 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
     LaunchedEffect(focus, info) {
         val f = focus ?: return@LaunchedEffect
         val inf = info ?: return@LaunchedEffect
-        val target = f.portfolioId?.takeIf { p -> inf.portfolios.any { it.id == p } } ?: inf.portfolios.firstOrNull()?.id
-        if (target != null) { tab = StocksTab.Accounts; StocksTabMemory.last = tab; portfolioId = target; symbol = f.symbol; form = ""; message = null }
+        if (f.symbol.isBlank()) {
+            // Workstream's Open in SideCar: a tab and/or a drill-down, no holding.
+            form = ""; symbol = null; portfolioId = null; message = null
+            tab = if (f.tab == "retirement") StocksTab.Retirement else StocksTab.Insights; StocksTabMemory.last = tab
+        } else {
+            val target = f.portfolioId?.takeIf { p -> inf.portfolios.any { it.id == p } } ?: inf.portfolios.firstOrNull()?.id
+            if (target != null) { tab = StocksTab.Accounts; StocksTabMemory.last = tab; portfolioId = target; symbol = f.symbol; form = ""; message = null }
+        }
         drillStack.clear()
         drillPath = f.drill
         onFocused()

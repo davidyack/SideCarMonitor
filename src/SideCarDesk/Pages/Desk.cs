@@ -36,6 +36,10 @@ public sealed class Desk(KioskClient client, AudioPlayer player, DispatcherQueue
     /// <summary>Opens another page by its tile name ("To-do", "Mail", ...), or "" for home, "Chat" for the chat.</summary>
     public void Open(string page) => open(page);
 
+    /// <summary>Workstream's "Open in SideCar" on a card SideCar published: (kind, value) from the card's
+    /// <c>sidecarTarget</c> (drill / concern / stocks / retirement / holding); the window opens Stocks there.</summary>
+    public Action<string, string>? OpenInSideCar { get; set; }
+
     /// <summary>Opens the chat with this text in the box, ready to edit and send (e.g. Ask on a Stocks concern).</summary>
     public Action<string>? AskInChat { get; set; }
 

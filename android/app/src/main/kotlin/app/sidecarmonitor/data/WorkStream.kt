@@ -15,6 +15,11 @@ data class WsSource(val title: String = "", val url: String = "")
 @Serializable
 data class WsVerb(val action: String = "", val label: String = "", val confirm: Boolean = false)
 
+/** "Open in SideCar" for a card SideCar published: kind drill (value = the drill-down path), concern / stocks (Stocks
+ * Insights), retirement (the Retirement tab, value = a section) or holding (value = the symbol); label = the button text. */
+@Serializable
+data class WsTarget(val kind: String = "", val value: String = "", val label: String = "")
+
 @Serializable
 data class WsCard(
     val id: String = "", val category: String = "", val categoryLabel: String = "", val group: String = "watch",
@@ -22,6 +27,7 @@ data class WsCard(
     val attribution: String = "", val status: String = "", val created: String = "",
     val options: List<WsOption> = emptyList(), val recommended: String = "", val sources: List<WsSource> = emptyList(),
     val suggestedRecovery: String = "", val target: String = "", val verbs: List<WsVerb> = emptyList(),
+    val sidecarTarget: WsTarget? = null,
 )
 
 @Serializable

@@ -121,9 +121,15 @@ public sealed partial class StocksDrilldowns
         var options = r.Plans.Select(p => (p.Id, p.Label, $"Avg maturity {Yr(p.After.AvgMaturityYears)}; income ~{M(p.After.IncomePerYear)}/yr; {p.Moves.Count} moves" + (p.EarlySales.Count > 0 ? "; would need early sales to finish" : ""))).ToList();
         var sel = r.Plans.First(p => p.Id == rec);
         var why = new StringBuilder($"**{r.Headline}.** {r.Why}\n\n");
-        foreach (var m in sel.Moves.Take(12)) why.AppendLine($"- {(m.Name ?? m.Source)} ({m.Available:MMM d}) {M(m.Amount)} → {m.RungYear} rung, ~{m.Rate:0.00}%");
+        why.AppendLine($"**Do this as each one frees up** ({sel.Moves.Count} move{(sel.Moves.Count == 1 ? "" : "s")}; buy new-issue CDs or Treasuries at your broker):");
+        var n = 0;
+        foreach (var m in sel.Moves.Take(12))
+            why.AppendLine($"{++n}. On {m.Available.ToString("MMM d, yyyy", Us)}: {(m.Name ?? m.Source)} frees {M(m.Amount)} → buy a {m.TermYears:0.#}-year CD / Treasury maturing in {m.RungYear} (~{m.Rate:0.00}% today).");
+        if (sel.EarlySales.Count > 0) why.AppendLine().AppendLine("Optional, only to finish the shape: " + string.Join("; ", sel.EarlySales.Select(e => $"sell {M(e.Excess)} of {e.Year} CDs early (penalty / market price)")) + ".");
+        why.AppendLine().AppendLine("Each move has a \"Remind me: roll to 20XX\" in the ladder view.");
         why.AppendLine().AppendLine(r.CurveNote + ".");
-        return await SendDecisionAsync($"ladder-{portfolioId ?? "all"}-{rec}", "CD ladder: " + sel.Label, options, rec, why.ToString(), "low", LadderAttribution, TimeSpan.FromDays(7));
+        return await SendDecisionAsync($"ladder-{portfolioId ?? "all"}-{rec}", "CD ladder: " + sel.Label, options, rec, why.ToString(), "low", LadderAttribution, TimeSpan.FromDays(7),
+            CardLinks.Drill("/api/stocks/ladder" + (portfolioId is { Length: > 0 } pid ? $"?portfolio={Uri.EscapeDataString(pid)}" : "")));
     }
 
     /// <summary>"When this matures, roll to 20XX": a one-time scheduled job on the CD's maturity day (only from a tap).</summary>

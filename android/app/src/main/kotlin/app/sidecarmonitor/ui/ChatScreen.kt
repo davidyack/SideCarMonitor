@@ -361,7 +361,8 @@ private fun VoicePanel(state: UiState, onDone: () -> Unit, onExit: () -> Unit) {
     }
 }
 
-/** Light markdown for replies: paragraphs, "- " bullets, numbered lines, **bold**, `code`, and [links](https://...). */
+/** Light markdown for replies: paragraphs, "- " bullets, numbered lines, **bold**, *italic* / _italic_, `code`,
+ * [links](https://...) and "---" dividers. */
 @Composable
 internal fun Markdown(text: String) {
     val tickers = LocalTickers.current
@@ -369,6 +370,10 @@ internal fun Markdown(text: String) {
         for (raw in text.trim().split('\n')) {
             val line = raw.trimEnd()
             if (line.isBlank()) continue
+            if (MD_RULE.matches(line)) {
+                androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 4.dp), color = Color.White.copy(alpha = 0.25f))
+                continue
+            }
             val heading = line.startsWith("#")
             val bullet = Regex("^\\s*[-*•]\\s+").find(line)
             val number = Regex("^\\s*(\\d+)[.)]\\s+").find(line)
@@ -387,14 +392,24 @@ internal fun Markdown(text: String) {
     }
 }
 
+/** A line that is only "---" (or *** / ___): drawn as a divider. */
+internal val MD_RULE = Regex("""^\s*(?:-{3,}|\*{3,}|_{3,})\s*$""")
+
+/** Inline tokens, the same groups as SideCarTasks.LightMarkdown.InlinePattern: 1 bold, 2 code, 3 link label, 4 url,
+ * 5 bare url, 6 *italic*, 7 _italic_ (never inside snake_case words, URLs or around spaces). */
+internal val MD_INLINE = Regex(
+    """\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)]\((https?://[^)\s]+)\)|(https?://[^\s)]+)""" +
+        """|(?<![\w*])\*(?![\s*])([^*\n]+?)(?<![\s*])\*(?![\w*])|(?<![\w_])_(?![\s_])([^_\n]+?)(?<![\s_])_(?![\w_])""")
+
 private fun inline(s: String, tickers: TickerHost? = null): AnnotatedString = buildAnnotatedString {
-    val token = Regex("\\*\\*(.+?)\\*\\*|`([^`]+)`|\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)|(https?://\\S+)")
     var at = 0
-    for (m in token.findAll(s)) {
+    for (m in MD_INLINE.findAll(s)) {
         appendTickers(s.substring(at, m.range.first), tickers)
-        val (bold, code, label, url, bare) = m.destructured
+        val (bold, code, label, url, bare, star, under) = m.destructured
         when {
             bold.isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { appendTickers(bold, tickers) }
+            star.isNotEmpty() || under.isNotEmpty() ->
+                withStyle(SpanStyle(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)) { appendTickers(star.ifEmpty { under }, tickers) }
             code.isNotEmpty() -> withStyle(SpanStyle(background = Color(0xFF2A2F3A))) { append(code) }
             label.isNotEmpty() -> withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = LinkBlue, textDecoration = TextDecoration.Underline)))) { append(label) }
             else -> withLink(LinkAnnotation.Url(bare, TextLinkStyles(SpanStyle(color = LinkBlue, textDecoration = TextDecoration.Underline)))) { append(bare) }

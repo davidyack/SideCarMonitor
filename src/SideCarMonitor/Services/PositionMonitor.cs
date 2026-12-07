@@ -743,6 +743,8 @@ public sealed class PositionMonitor
         var footer = $"\n\n---\n_Position monitor · {reason}" + (work.Symbols.Count is > 0 and <= 6 ? $" · {string.Join(", ", work.Symbols)}" : "") +
                      (env.NextCheck.Length > 0 ? $" · next check: {Clean(env.NextCheck)}" : "") + "_";
         if (env.Publish == "decision") footer += "\n_Approving only records your decision: SideCar never trades or touches your accounts._";
+        // Open in SideCar: the holding (one symbol) or Stocks Insights.
+        footer = "\n\n" + (work.Symbols.Count == 1 ? CardLinks.Holding(work.Symbols[0]) : CardLinks.Insights()) + footer;
         var title = Clean(env.Title);
         var body = Clean(env.Body);
         string? problem;
@@ -832,6 +834,8 @@ public sealed class PositionMonitor
             - Never trade or suggest that you will; approving a card only records the user's decision.
             - Quiet unless it matters. Don't repeat earlier advice (see each file's recent log) unless something changed; say what changed.
             - Lead with the point; a few short lines; cite sources as [text](url).
+            - A decision must be actionable without opening SideCar: each option says what to do (e.g. "Sell 40 of 120 shares
+              in <account>", a limit or stop price, by when) and the alternatives; never a holding's $ value next to its weight.
 
             Reply with ONLY one JSON object:
             {"publish":"none","nextCheck":"<when and why you'll look next, or empty>"}

@@ -62,8 +62,9 @@ import kotlinx.serialization.json.jsonPrimitive
  * cap · P/E · yield, 52-week range, next earnings, "You hold it") with Open in Stocks, Scenarios and Ask.
  * MainActivity provides [LocalTickers] (the kiosk's /api/stocks/symbols through the read cache, and what a tap does).
  */
-/** Where Open in Stocks / Scenarios lands: the symbol in its portfolio (null = the first), optionally a drill-down. */
-data class StocksFocus(val symbol: String, val portfolioId: String?, val drill: String? = null)
+/** Where Open in Stocks / Scenarios lands: the symbol in its portfolio (null = the first), optionally a drill-down. A blank
+ * [symbol] opens no holding: just [tab] ("insights" / "retirement") and/or the drill-down (Workstream's Open in SideCar). */
+data class StocksFocus(val symbol: String, val portfolioId: String?, val drill: String? = null, val tab: String? = null)
 
 class TickerHost(val known: Set<String>, val open: (String) -> Unit)
 

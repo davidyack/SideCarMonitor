@@ -344,16 +344,31 @@ public sealed partial class StocksDrilldowns
         Analyst? a;
         lock (_lock) a = _state.Analyses.GetValueOrDefault(symbol);
         var rec = action is { } act && ScenarioAnalysis.Actions.Contains(act) ? act : Recommended(a, r.Recommendation);
-        var options = r.Actions.Where(x => x.Id != "custom").Select(x => (x.Id, $"{x.Label} {symbol}",
-            $"{P(x.WeightAccount)} of the account; 95% $ at risk {M(x.Var95)}" + (x.Tax is { } tx && tx != 0 ? $"; est. tax {(tx < 0 ? "saves " + M(-tx) : M(tx))}" : "") +
-            (x.CashDelta != 0 ? $"; cash {(x.CashDelta > 0 ? "+" + M(x.CashDelta) : M(x.CashDelta))}" : ""))).ToList();
+        // Options say what to trade (shares) and the new weight; dollar figures stay in the body, never beside a weight.
+        string Trade(ScenarioAction x) => x.SharesDelta switch
+        {
+            < 0 => $"sell {Sh(-x.SharesDelta)} of {Sh(x.NewShares - x.SharesDelta)} shares",
+            > 0 => $"buy {Sh(x.SharesDelta)} shares",
+            _ => "no trade",
+        };
+        var actions = r.Actions.Where(x => x.Id != "custom").ToList();
+        var options = actions.Select(x => (x.Id, $"{x.Label} {symbol}: {Trade(x)}{(x.Id == rec ? " (recommended)" : "")}",
+            $"New weight {P(x.WeightAccount)} of {c.PortfolioName}, {P(x.WeightOverall)} of everything" + (x.Concentration is { Length: > 0 } cn ? $" ({cn})" : ""))).ToList();
         var why = new StringBuilder();
         why.AppendLine($"**{r.Recommendation.Headline}.** {r.Recommendation.Text}");
+        why.AppendLine().AppendLine($"**Each choice in {c.PortfolioName}** (place the order yourself; SideCar never trades)");
+        foreach (var x in actions)
+            why.AppendLine($"- {(x.Id == rec ? "★ " : "")}{x.Label}: {Trade(x)}" + (x.CashDelta != 0 ? $"; cash {(x.CashDelta > 0 ? "+" + M(x.CashDelta) : M(x.CashDelta))}" : "") +
+                (x.Tax is { } tx && tx != 0 ? $"; est. tax {(tx < 0 ? "saves " + M(-tx) : M(tx))}" + (x.Term.Length > 0 ? $" ({x.Term}-term)" : "") : "") +
+                $"; 95% one-year $ at risk {M(x.Var95)}");
         if (a is { Status: "ready" }) why.AppendLine().AppendLine($"**Analyst:** {a.Recommendation}").AppendLine().AppendLine($"**Why it's moving:** {a.Why}");
         var d = r.Distribution;
         why.AppendLine().AppendLine($"1-year range P10 {Px(d.P10)} · P50 {Px(d.P50)} · P90 {Px(d.P90)}; chance of loss {d.ProbLoss:0}%; {r.DrawdownPct:0}% from the 52-week high.");
         if (a is { Cases.Count: > 0 }) why.AppendLine(string.Join(" · ", a.Cases.Select(cs => $"{cs.Name} {cs.Target?.ToString("$0.00", Us) ?? "?"} ({(cs.Probability ?? 0) * 100:0}%)")));
         return await SendDecisionAsync($"scn-{symbol}-{rec}-{Today()}", $"{symbol}: {PositionScenarios.LabelFor(rec)}? ({c.PortfolioName})", options, rec,
-            why.ToString(), r.Recommendation.Action == "trim" ? "medium" : "low", ScenarioAttribution, TimeSpan.FromDays(1));
+            why.ToString(), r.Recommendation.Action == "trim" ? "medium" : "low", ScenarioAttribution, TimeSpan.FromDays(1),
+            CardLinks.Drill($"/api/stocks/scenarios/{Uri.EscapeDataString(symbol)}" + (portfolioId is { Length: > 0 } pid ? $"?portfolio={Uri.EscapeDataString(pid)}" : "")));
     }
+
+    private static string Sh(decimal v) => v.ToString(Math.Abs(v) >= 10 ? "#,0" : "#,0.##", Us);
 }

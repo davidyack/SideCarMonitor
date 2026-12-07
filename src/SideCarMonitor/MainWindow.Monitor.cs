@@ -67,11 +67,7 @@ public sealed partial class MainWindow
             Agent = () => _agent, Retirement = () => _retirement, WorkStream = () => _workStream, Scheduled = () => _scheduled,
         };
         var drill = _drilldowns;
-        _stocksInsights.HarvestSummary = () =>
-        {
-            var h = drill.Harvest();
-            return (h.Candidates.Count, h.Plans.First(p => p.Id == "all").TaxSaved, h.GainRoom, h.NeedsTagging);
-        };
+        _stocksInsights.Harvest = () => drill.Harvest();
         _drilldowns.Changed += () => DispatcherQueue.TryEnqueue(() =>
         {
             if (StocksView.Visibility == Microsoft.UI.Xaml.Visibility.Visible) StocksView.DrillChanged();

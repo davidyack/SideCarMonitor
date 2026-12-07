@@ -185,6 +185,12 @@ public sealed class WorkStreamPage(Desk desk) : DeskPage(desk)
                 if (Str(o, "description") is { Length: > 0 } d) _detail.Children.Add(Muted(d, 13));
             }
 
+        // A card SideCar published: open its source (the year-end tax plan, a concern, the retirement plan, a holding).
+        if (c?["sidecarTarget"] is JsonObject target && Str(target, "kind") is { Length: > 0 } kind && Desk.OpenInSideCar is { } open)
+        {
+            var value = Str(target, "value") ?? "";
+            _detail.Children.Add(Btn(Str(target, "label") ?? "Open in SideCar", () => open(kind, value), "\uE8A7", accent: true));
+        }
         if (Str(c, "body") is { Length: > 0 } body) _detail.Children.Add(IdeasList.Markdown(body));
         if (Str(c, "suggestedRecovery") is { Length: > 0 } fix)
         {

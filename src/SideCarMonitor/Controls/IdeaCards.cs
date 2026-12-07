@@ -317,7 +317,7 @@ public static class IdeaCards
         finally { listening?.Cancel(); _askOpen = false; rerender(); }
     }
 
-    /// <summary>Light markdown for answers: paragraphs, # headings, - and 1. lists, **bold**, `code`, [links](https://...) and bare links.</summary>
+    /// <summary>Light markdown for answers: paragraphs, # headings, - and 1. lists, **bold**, *italic* / _italic_, `code`, [links](https://...), bare links and --- dividers (inline rules in <see cref="SideCarTasks.LightMarkdown"/>).</summary>
     internal static StackPanel Markdown(string text, double size)
     {
         var panel = new StackPanel { Spacing = 6 };
@@ -325,6 +325,11 @@ public static class IdeaCards
         {
             var line = raw.TrimEnd();
             if (line.Trim().Length == 0) continue;
+            if (SideCarTasks.LightMarkdown.IsRule(line))
+            {
+                panel.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle { Height = 1, Opacity = 0.35, Margin = new Thickness(0, 4, 0, 4), Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Gray) });
+                continue;
+            }
             var t = new TextBlock { FontSize = size, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
             var heading = line.TrimStart().StartsWith('#');
             var bullet = System.Text.RegularExpressions.Regex.Match(line, @"^\s*[-*•]\s+");
@@ -333,10 +338,11 @@ public static class IdeaCards
             else if (bullet.Success) { line = line[bullet.Length..]; t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "•  " }); t.Margin = new Thickness(12, 0, 0, 0); }
             else if (number.Success) { line = line[number.Length..]; t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = number.Groups[1].Value + ".  " }); t.Margin = new Thickness(12, 0, 0, 0); }
             var at = 0;
-            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(line, @"\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?://[^)\s]+)\)|(https?://[^\s)]+)"))
+            foreach (System.Text.RegularExpressions.Match m in SideCarTasks.LightMarkdown.Inline().Matches(line))
             {
                 if (m.Index > at) TickerText.AddText(t, t.Inlines, line[at..m.Index]);
                 if (m.Groups[1].Success) { var bold = new Microsoft.UI.Xaml.Documents.Span { FontWeight = FontWeights.SemiBold }; TickerText.AddText(t, bold.Inlines, m.Groups[1].Value); t.Inlines.Add(bold); }
+                else if (m.Groups[6].Success || m.Groups[7].Success) { var it = new Microsoft.UI.Xaml.Documents.Span { FontStyle = Windows.UI.Text.FontStyle.Italic }; TickerText.AddText(t, it.Inlines, m.Groups[6].Success ? m.Groups[6].Value : m.Groups[7].Value); t.Inlines.Add(it); }
                 else if (m.Groups[2].Success) t.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = m.Groups[2].Value, FontFamily = new FontFamily("Consolas") });
                 else
                 {

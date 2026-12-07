@@ -34,6 +34,8 @@ public sealed partial class WorkStreamPage : UserControl
     private readonly ScrollViewer _detailScroll;
 
     public event Action? HomeRequested;
+    /// <summary>"Open in SideCar" on a card SideCar published (MainWindow opens Stocks on the target).</summary>
+    public Action<SideCarTasks.SideCarTarget>? OpenInSideCar { get; set; }
 
     public WorkStreamPage()
     {
@@ -192,8 +194,11 @@ public sealed partial class WorkStreamPage : UserControl
             }
         }
 
-        if (c.Body.Length > 0)
-            _detail.Children.Add(TickerText.Block(VoiceService.PlainText(c.Body), Font("FontBody")));
+        // A card SideCar published: open its source (the year-end tax plan, a concern, the retirement plan, a holding).
+        if (c.Target is { } target && OpenInSideCar is { } open)
+            _detail.Children.Add(Btn("", target.Label, "TileCobalt", () => open(target)));
+        if (c.DisplayBody is { Length: > 0 } shown)
+            _detail.Children.Add(IdeaCards.Markdown(shown, Font("FontBody")));
         if (c.Str("suggested_recovery") is { Length: > 0 } fix)
         {
             _detail.Children.Add(new TextBlock { Text = "Suggested recovery", FontSize = Font("FontCaption"), FontWeight = FontWeights.SemiBold, Foreground = Res<Brush>("MutedText") });
