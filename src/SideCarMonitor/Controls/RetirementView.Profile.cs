@@ -24,10 +24,13 @@ public sealed partial class RetirementView
     private static readonly string[] WizardSteps = ["household", "work", "ss", "spending", "accounts", "assets", "review"];
 
     private bool Wizard => _draft is { SetupDone: false };
+    private string? _wizardError;
+    // Birth month / year as typed, until both are there (the profile stores the 1st of the month).
+    private readonly Dictionary<PersonProfile, (int Month, string Year)> _birthEntry = [];
 
     private void RenderProfile()
     {
-        _draft ??= _svc!.Profile;
+        if (_draft is null) { _draft = _svc!.Profile; _draft.Normalize(); } // a partial file (nulls, NaN) becomes a complete draft
         var d = _draft;
         var top = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         if (Wizard)
@@ -36,10 +39,26 @@ public sealed partial class RetirementView
             _body.Children.Add(Txt($"Set up your plan — step {_wizardStep + 1} of {WizardSteps.Length}", "FontTitle", bold: true));
             _body.Children.Add(Muted("Rough numbers are fine; you can refine everything later. Amounts are today's dollars a year unless noted.", "FontBody"));
             if (step == "review") RenderReview(); else RenderProfileSection(step);
-            if (_wizardStep > 0) top.Children.Add(Btn("Back", "PanelBorder", () => { _wizardStep--; Render(); }, ""));
-            if (step != "review") top.Children.Add(Btn("Next", "TileCobalt", () => { _wizardStep++; Render(); _scroll.ChangeView(null, 0, null, true); }, ""));
+            void GoStep(int i) { _wizardStep = Math.Clamp(i, 0, WizardSteps.Length - 1); _wizardError = null; Render(); _scroll.ChangeView(null, 0, null, true); }
+            if (_wizardStep > 0) top.Children.Add(Btn("Back", "PanelBorder", () => GoStep(_wizardStep - 1), ""));
+            if (step != "review")
+            {
+                top.Children.Add(Btn("Next", "TileCobalt", () =>
+                {
+                    // Only your birth month and year are required; everything else has a default.
+                    if (step == "household" && d.Primary.BirthDate is null)
+                    {
+                        _wizardError = "Enter your birth month and year to continue (everything else has a default and can be filled in later).";
+                        Render();
+                        return;
+                    }
+                    GoStep(_wizardStep + 1);
+                }, ""));
+                if (_wizardStep > 0) top.Children.Add(Btn("Skip to review", "PanelBorder", () => GoStep(WizardSteps.Length - 1), ""));
+            }
             else top.Children.Add(Btn("Save and build my plan", "TileEmerald", () => SaveDraft(setupDone: true), ""));
             _body.Children.Add(top);
+            if (_wizardError is { } we) _body.Children.Add(Txt("⚠ " + we, color: B(Bad)));
         }
         else
         {
@@ -64,6 +83,14 @@ public sealed partial class RetirementView
     private void SaveDraft(bool setupDone)
     {
         if (_draft is null || _svc is null) return;
+        if (_draft.Primary.BirthDate is null)
+        {
+            _draftNote = "Enter your birth month and year before saving.";
+            _wizardError = Wizard ? _draftNote : null;
+            if (Wizard) _wizardStep = 0; else _profileSection = "household";
+            Render();
+            return;
+        }
         _draft.SetupDone = setupDone || _draft.SetupDone;
         try
         {
@@ -72,7 +99,7 @@ public sealed partial class RetirementView
             _draft = null;
             if (setupDone && _section == "profile" && _wizardStep > 0) { _wizardStep = 0; _section = "plan"; }
         }
-        catch (IOException ex) { _draftNote = "Couldn't save: " + ex.Message; }
+        catch (Exception ex) { _draftNote = "Couldn't save: " + ex.Message; }
         Render();
     }
 
@@ -85,8 +112,8 @@ public sealed partial class RetirementView
             {
                 var c = Stack(Txt("Household", "FontTitle", bold: true));
                 c.Children.Add(Choice("Filing", d.Filing, [("married", "Married"), ("single", "Single")], v => { d.Filing = v; if (v == "married") d.Spouse ??= new PersonProfile { Name = "Spouse" }; Render(); }));
-                c.Children.Add(Person(d.Primary, "You"));
-                if (d.Married) c.Children.Add(Person(d.Spouse!, "Spouse"));
+                c.Children.Add(Person(d.Primary, "You", required: true));
+                if (d.Married) c.Children.Add(Person(d.Spouse!, "Spouse (optional now: fill in later if you like)", required: false));
                 c.Children.Add(Field("State", d.State, v => d.State = v.Trim().ToUpperInvariant(), "Colorado (CO) tax is modeled; other states are treated as no income tax."));
                 _body.Children.Add(Card(c));
                 break;
@@ -100,7 +127,8 @@ public sealed partial class RetirementView
                         Row(Num("401(k) deferral", p.Deferral401k, v => p.Deferral401k = v), Num("…of which Roth (%)", p.RothShare * 100, v => p.RothShare = v / 100), Num("Employer match", p.EmployerMatch, v => p.EmployerMatch = v)),
                         Row(Num("IRA contribution", p.IraContribution, v => p.IraContribution = v), Num("HSA contribution", p.HsaContribution, v => p.HsaContribution = v), Num("Business plan (Solo 401k/SEP)", p.BusinessPlanContribution, v => p.BusinessPlanContribution = v)),
                         Row(Num("Taxable savings", p.TaxableSavings, v => p.TaxableSavings = v), Num("Real raise %/yr", p.RaisePct * 100, v => p.RaisePct = v / 100)),
-                        Row(Toggle("IRA is Roth", p.IraIsRoth, v => p.IraIsRoth = v), Toggle("HSA-eligible plan", p.HsaEligible, v => p.HsaEligible = v), Toggle("Employer health coverage", p.EmployerCoverage, v => p.EmployerCoverage = v))));
+                        Row(Toggle("IRA is Roth", p.IraIsRoth, v => p.IraIsRoth = v), Toggle("HSA-eligible plan", p.HsaEligible, v => p.HsaEligible = v), Toggle("Employer health coverage", p.EmployerCoverage, v => p.EmployerCoverage = v)),
+                        Row(Toggle("Specified service business (consulting, health, law, finance...)", p.BusinessSstb, v => p.BusinessSstb = v), Num("W-2 wages the business pays", p.BusinessW2Wages, v => p.BusinessW2Wages = Math.Max(0, v)))));
                 c.Children.Add(Toggle("Save leftover pay to the taxable account (off = assume it's spent)", d.Strategy.SaveSurplus, v => d.Strategy.SaveSurplus = v));
                 _body.Children.Add(Card(c));
                 break;
@@ -122,7 +150,23 @@ public sealed partial class RetirementView
                     Row(Num("Survivor spends (% of couple)", d.SurvivorSpendingPct * 100, v => d.SurvivorSpendingPct = v / 100), Num("Discretionary drop after 75 (%/yr)", d.DiscretionaryDeclineAfter75 * 100, v => d.DiscretionaryDeclineAfter75 = v / 100)),
                     Txt("Healthcare", "FontTitle", bold: true),
                     Row(Num("Before 65, per person a year", d.Healthcare.Pre65PerPerson, v => d.Healthcare.Pre65PerPerson = v), Num("From 65: Medigap + Part D + out-of-pocket, per person", d.Healthcare.MedicareExtrasPerPerson, v => d.Healthcare.MedicareExtrasPerPerson = v)),
-                    Row(Num("Healthcare inflation %", (d.Healthcare.Inflation ?? 0.05) * 100, v => d.Healthcare.Inflation = v / 100), Num("Long-term-care policy, $/day", d.Healthcare.LtcPolicyDaily, v => d.Healthcare.LtcPolicyDaily = v)));
+                    Row(Num("Healthcare inflation %", (d.Healthcare.Inflation ?? 0.05) * 100, v => d.Healthcare.Inflation = v / 100), Num("Long-term-care policy, $/day", d.Healthcare.LtcPolicyDaily, v => d.Healthcare.LtcPolicyDaily = v)),
+                    Txt("Medicare IRMAA lookback", "FontTitle", bold: true),
+                    Muted("Medicare premiums are set by the modified AGI on your return from two years earlier (Form 1040 lines 11 + 2a). Enter the last two years; leave 0 if you don't know."));
+                var thisYear = DateTime.Now.Year;
+                foreach (var year in new[] { thisYear - 1, thisYear - 2 })
+                {
+                    var y = year;
+                    var cur = d.PriorMagi.FirstOrDefault(m => m is not null && m.Year == y);
+                    MagiYear Entry()
+                    {
+                        var m = d.PriorMagi.FirstOrDefault(x => x is not null && x.Year == y);
+                        if (m is null) { m = new MagiYear { Year = y, Filing = d.Married ? "married" : "single" }; d.PriorMagi.Add(m); }
+                        return m;
+                    }
+                    c.Children.Add(Row(Num($"{y} MAGI", cur?.Magi ?? 0, v => Entry().Magi = Math.Max(0, v)),
+                        Choice($"{y} return", cur?.Filing ?? (d.Married ? "married" : "single"), [("married", "Joint"), ("single", "Single")], v => { Entry().Filing = v; Render(); })));
+                }
                 _body.Children.Add(Card(c));
                 break;
             }
@@ -138,7 +182,7 @@ public sealed partial class RetirementView
                     var l = link;
                     c.Children.Add(Stack(Txt($"{pf.Name} ({pf.Holdings} holdings)", bold: true),
                         Choice("Type", l.TaxType, TaxTypes.All.Select(t => (t, TaxTypes.Label(t))).ToArray(), v => { l.TaxType = v; Render(); }),
-                        Row(d.Married ? Choice("Owner", l.Owner.ToString(CultureInfo.InvariantCulture), [("0", PName(d.Primary, "You")), ("1", PName(d.Spouse!, "Spouse"))], v => { l.Owner = int.Parse(v, CultureInfo.InvariantCulture); Render(); }) : new Border(),
+                        Row(d.Married ? Choice("Owner", l.Owner.ToString(CultureInfo.InvariantCulture), [("0", PName(d.Primary, "You")), ("1", PName(d.Spouse!, "Spouse"))], v => { l.Owner = v == "1" ? 1 : 0; Render(); }) : new Border(),
                             Toggle("Include in the plan", l.Include, v => l.Include = v))));
                 }
                 _body.Children.Add(Card(c));
@@ -154,7 +198,7 @@ public sealed partial class RetirementView
                         Row(Field("Name", x.Name, v => x.Name = v), Num("Value", x.Value, v => x.Value = v), Num("Cost basis (taxable)", x.CostBasis ?? 0, v => x.CostBasis = v > 0 ? v : null)),
                         Choice("Type", x.Type, [(TaxTypes.PreTax, "Pre-tax"), (TaxTypes.Roth, "Roth"), (TaxTypes.Taxable, "Taxable"), (TaxTypes.Hsa, "HSA"), (TaxTypes.Cash, "Cash"), ("realEstate", "Real estate"), ("business", "Business"), ("insurance", "Insurance"), ("other", "Other")], v => { x.Type = v; Render(); }),
                         Row(Num("Stocks %", x.StockPct, v => x.StockPct = v), Num("Bonds %", x.BondPct, v => x.BondPct = v), Num("Cash %", x.CashPct, v => x.CashPct = v)),
-                        Row(d.Married ? Choice("Owner", x.Owner.ToString(CultureInfo.InvariantCulture), [("0", PName(d.Primary, "You")), ("1", PName(d.Spouse!, "Spouse"))], v => { x.Owner = int.Parse(v, CultureInfo.InvariantCulture); Render(); }) : new Border(),
+                        Row(d.Married ? Choice("Owner", x.Owner.ToString(CultureInfo.InvariantCulture), [("0", PName(d.Primary, "You")), ("1", PName(d.Spouse!, "Spouse"))], v => { x.Owner = v == "1" ? 1 : 0; Render(); }) : new Border(),
                             Num("Sale year (0 = never)", x.SaleYear, v => x.SaleYear = (int)v), Toggle("Spendable", x.Spendable, v => x.Spendable = v)),
                         Remove("asset-" + x.Id, () => d.OutsideAssets.Remove(x)))));
                 }
@@ -187,7 +231,7 @@ public sealed partial class RetirementView
                     var x = s;
                     c.Children.Add(Card(Stack(Row(Field("Name", x.Name, v => x.Name = v), Num("Per year", x.Annual, v => x.Annual = v), Num("Starts at age", x.StartAge, v => x.StartAge = v)),
                         Row(Num("COLA %", x.Cola * 100, v => x.Cola = v / 100), Num("Survivor %", x.SurvivorPct * 100, v => x.SurvivorPct = v / 100),
-                            d.Married ? Choice("Owner", x.Owner.ToString(CultureInfo.InvariantCulture), [("0", PName(d.Primary, "You")), ("1", PName(d.Spouse!, "Spouse"))], v => { x.Owner = int.Parse(v, CultureInfo.InvariantCulture); Render(); }) : new Border()),
+                            d.Married ? Choice("Owner", x.Owner.ToString(CultureInfo.InvariantCulture), [("0", PName(d.Primary, "You")), ("1", PName(d.Spouse!, "Spouse"))], v => { x.Owner = v == "1" ? 1 : 0; Render(); }) : new Border()),
                         Remove("inc-" + x.Id, () => d.Income.Remove(x)))));
                 }
                 c.Children.Add(Btn("Add income", "TileCobalt", () => { d.Income.Add(new IncomeStream { Id = "in_" + Guid.NewGuid().ToString("N")[..10], Name = "Pension" }); Render(); }, ""));
@@ -231,7 +275,7 @@ public sealed partial class RetirementView
         var d = _draft!;
         var lines = new List<string>
         {
-            $"{(d.Married ? "Married" : "Single")}, {d.State}. " + string.Join("; ", People(d).Select(x => $"{x.Who}: born {x.P.BirthDate:yyyy-MM-dd}, retire at {x.P.RetireAge:0.#}, claim Social Security at {x.P.SsClaimAge:0.#}" + (x.P.SsPia > 0 ? $" ({M(x.P.SsPia)}/mo at FRA)" : " (estimated)"))),
+            $"{(d.Married ? "Married" : "Single")}, {d.State}. " + string.Join("; ", People(d).Select(x => $"{x.Who}: born {(x.P.BirthDate is { } bd ? bd.ToString("MMM yyyy", Us) : "(not entered)")}, retire at {x.P.RetireAge:0.#}, claim Social Security at {x.P.SsClaimAge:0.#}" + (x.P.SsPia > 0 ? $" ({M(x.P.SsPia)}/mo at FRA)" : " (estimated)"))),
             $"Spending {M(d.EssentialSpending)} essential + {M(d.DiscretionarySpending)} discretionary a year; healthcare {M(d.Healthcare.Pre65PerPerson)} per person before 65.",
             $"{d.Accounts.Count(a => a.Include)} Stocks portfolios linked; {d.OutsideAssets.Count} other assets; {d.Liabilities.Count} debts.",
         };
@@ -251,10 +295,55 @@ public sealed partial class RetirementView
 
     private static string PName(PersonProfile p, string fallback) => string.IsNullOrWhiteSpace(p.Name) ? fallback : p.Name;
 
-    private UIElement Person(PersonProfile p, string who) => Stack(
-        Txt(who, bold: true),
-        Row(Field("Name", p.Name, v => p.Name = v), Field("Birth date (yyyy-mm-dd)", p.BirthDate?.ToString("yyyy-MM-dd") ?? "", v => p.BirthDate = DateOnly.TryParse(v, CultureInfo.InvariantCulture, out var dt) ? dt : p.BirthDate),
-            Num("Plan to age", p.LifeExpectancy, v => p.LifeExpectancy = (int)v)));
+    private static readonly string[] MonthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+    /// <summary>Name, birth month (12 big buttons) + 4-digit year (number keypad), retirement age, plan-to age. The
+    /// profile stores the 1st of the month; a message shows right under the field when something's missing.</summary>
+    private UIElement Person(PersonProfile p, string who, bool required)
+    {
+        (int Month, string Year) entry = _birthEntry.TryGetValue(p, out var e) ? e : (p.BirthDate?.Month ?? 0, p.BirthDate?.Year.ToString(CultureInfo.InvariantCulture) ?? "");
+        _birthEntry[p] = entry;
+        var thisYear = DateTime.Now.Year;
+        var message = Txt("", color: B(Bad));
+        message.Visibility = Visibility.Collapsed;
+        void Apply(bool show)
+        {
+            var (m, ys) = _birthEntry[p];
+            var ok = int.TryParse(ys.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var y) && y >= thisYear - 110 && y <= thisYear - 15;
+            string? text = null;
+            if (m >= 1 && ok) { p.BirthDate = new DateOnly(y, m, 1); if (required) _wizardError = null; }
+            else
+            {
+                p.BirthDate = null;
+                var typed = ys.Trim();
+                text = typed.Length == 4 && !ok ? $"Enter a year between {thisYear - 110} and {thisYear - 15}."
+                    : m < 1 && typed.Length == 4 ? "Tap the birth month."
+                    : required && (show || _wizardError is not null) ? "Your birth month and year are needed to continue." : null;
+            }
+            message.Text = text ?? "";
+            message.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
+        }
+        var months = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal };
+        for (var i = 1; i <= 12; i++)
+        {
+            var mi = i;
+            var b = Btn(MonthNames[i - 1], entry.Month == i ? "TileCobalt" : "PanelBorder", () => { _birthEntry[p] = (mi, _birthEntry[p].Year); Apply(false); Render(); });
+            b.Margin = new Thickness(0, 0, 6, 6);
+            months.Children.Add(b);
+        }
+        var year = new TextBox
+        {
+            Text = entry.Year, Header = "Birth year", PlaceholderText = "YYYY", MaxLength = 4, FontSize = F("FontBody"), MinHeight = Res<double>("TouchTarget"),
+            InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.Number) } },
+        };
+        year.TextChanged += (_, _) => { try { _birthEntry[p] = (_birthEntry[p].Month, year.Text ?? ""); if ((year.Text ?? "").Trim().Length is 0 or 4) Apply(false); } catch (Exception ex) { Failed?.Invoke("Birth year", ex); } };
+        year.LostFocus += (_, _) => { try { Apply(true); } catch (Exception ex) { Failed?.Invoke("Birth year", ex); } };
+        Apply(false);
+        return Stack(
+            Txt(who, bold: true),
+            Row(Field("Name", p.Name, v => p.Name = v), year, Num("Retire at age", p.RetireAge, v => p.RetireAge = Math.Clamp(v, 40, 80)), Num("Plan to age", p.LifeExpectancy, v => p.LifeExpectancy = (int)Math.Clamp(v, 70, 105))),
+            Muted("Birth month"), months, message);
+    }
 
     // ---- Field helpers (edit the draft in place; no re-render while typing) ----
 
@@ -273,7 +362,7 @@ public sealed partial class RetirementView
     private static UIElement Field(string label, string value, Action<string> set, string? hint = null)
     {
         var box = new TextBox { Text = value, FontSize = F("FontBody"), MinHeight = Res<double>("TouchTarget"), Header = label };
-        box.TextChanged += (_, _) => set(box.Text);
+        box.TextChanged += (_, _) => { try { set(box.Text ?? ""); } catch (Exception ex) { Failed?.Invoke(label, ex); } };
         return hint is null ? box : Stack(box, Muted(hint));
     }
 
@@ -281,13 +370,17 @@ public sealed partial class RetirementView
     {
         var box = new TextBox
         {
-            Text = value == 0 ? "0" : value.ToString(Math.Abs(value) >= 1000 ? "#,0" : "0.##", CultureInfo.InvariantCulture),
+            Text = !double.IsFinite(value) || value == 0 ? "0" : value.ToString(Math.Abs(value) >= 1000 ? "#,0" : "0.##", CultureInfo.InvariantCulture),
             FontSize = F("FontBody"), MinHeight = Res<double>("TouchTarget"), Header = label,
             InputScope = new InputScope { Names = { new InputScopeName(InputScopeNameValue.Number) } },
         };
         box.TextChanged += (_, _) =>
         {
-            if (double.TryParse(box.Text.Replace("$", "").Replace(",", "").Replace("%", "").Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) set(v);
+            try
+            {
+                if (double.TryParse((box.Text ?? "").Replace("$", "").Replace(",", "").Replace("%", "").Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && double.IsFinite(v)) set(v);
+            }
+            catch (Exception ex) { Failed?.Invoke(label, ex); }
         };
         box.GotFocus += (_, _) => box.SelectAll();
         return box;
@@ -296,7 +389,7 @@ public sealed partial class RetirementView
     private static UIElement Toggle(string label, bool value, Action<bool> set)
     {
         var t = new ToggleSwitch { IsOn = value, Header = label, FontSize = F("FontBody"), MinHeight = Res<double>("TouchTarget") };
-        t.Toggled += (_, _) => set(t.IsOn);
+        t.Toggled += (_, _) => { try { set(t.IsOn); } catch (Exception ex) { Failed?.Invoke(label, ex); } };
         return t;
     }
 

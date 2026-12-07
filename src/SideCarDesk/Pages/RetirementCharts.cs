@@ -70,35 +70,54 @@ internal static class RetCharts
 
         public void Redraw()
         {
-            _c.Children.Clear();
-            _lastW = ActualWidth;
-            if (ActualWidth < 60) return;
-            _draw(_c, ActualWidth, ActualHeight);
+            // Runs from SizeChanged (layout): an exception here can't be caught by the page's Draw and would take the
+            // app down, so a chart that can't draw shows a note instead.
+            try
+            {
+                _c.Children.Clear();
+                _lastW = ActualWidth;
+                if (ActualWidth < 60 || !double.IsFinite(ActualWidth) || !double.IsFinite(ActualHeight) || ActualHeight <= 0) return;
+                _draw(_c, ActualWidth, ActualHeight);
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    _c.Children.Clear();
+                    _c.Children.Add(new TextBlock { Text = "Chart unavailable: " + ex.Message, FontSize = 12, Foreground = Ink2 });
+                }
+                catch { /* nothing more to do */ }
+            }
         }
     }
+
+    /// <summary>A finite coordinate (NaN / infinity in a shape's points or size breaks WinUI layout).</summary>
+    public static double F(double v, double fallback = 0) => double.IsFinite(v) ? Math.Clamp(v, -100_000, 100_000) : fallback;
+
+    private static Point P(Point p) => new(F(p.X), F(p.Y));
 
     public static TextBlock Label(Canvas c, string text, double x, double y, double size = 11, Brush? brush = null, TextAlignment align = TextAlignment.Left, bool bold = false)
     {
         var t = new TextBlock { Text = text, FontSize = size, Foreground = brush ?? Ink2, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal, IsHitTestVisible = false };
         t.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         var w = t.DesiredSize.Width;
-        Canvas.SetLeft(t, align switch { TextAlignment.Right => x - w, TextAlignment.Center => x - w / 2, _ => x });
-        Canvas.SetTop(t, y);
+        Canvas.SetLeft(t, F(align switch { TextAlignment.Right => x - w, TextAlignment.Center => x - w / 2, _ => x }));
+        Canvas.SetTop(t, F(y));
         c.Children.Add(t);
         return t;
     }
 
     public static Rectangle Rect(Canvas c, double x, double y, double w, double h, Brush fill, double radius = 0)
     {
-        var r = new Rectangle { Width = Math.Max(0, w), Height = Math.Max(0, h), Fill = fill, RadiusX = radius, RadiusY = radius, IsHitTestVisible = false };
-        Canvas.SetLeft(r, x); Canvas.SetTop(r, y);
+        var r = new Rectangle { Width = Math.Max(0, F(w)), Height = Math.Max(0, F(h)), Fill = fill, RadiusX = Math.Max(0, F(radius)), RadiusY = Math.Max(0, F(radius)), IsHitTestVisible = false };
+        Canvas.SetLeft(r, F(x)); Canvas.SetTop(r, F(y));
         c.Children.Add(r);
         return r;
     }
 
     public static Line LineTo(Canvas c, double x1, double y1, double x2, double y2, Brush stroke, double thickness = 1, bool dashed = false)
     {
-        var l = new Line { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2, Stroke = stroke, StrokeThickness = thickness, IsHitTestVisible = false };
+        var l = new Line { X1 = F(x1), Y1 = F(y1), X2 = F(x2), Y2 = F(y2), Stroke = stroke, StrokeThickness = thickness, IsHitTestVisible = false };
         if (dashed) l.StrokeDashArray = [4, 3];
         c.Children.Add(l);
         return l;
@@ -107,7 +126,7 @@ internal static class RetCharts
     public static Polyline Poly(Canvas c, IEnumerable<Point> pts, Brush stroke, double thickness = 2, bool dashed = false)
     {
         var p = new Polyline { Stroke = stroke, StrokeThickness = thickness, StrokeLineJoin = PenLineJoin.Round, IsHitTestVisible = false };
-        foreach (var pt in pts) p.Points.Add(pt);
+        foreach (var pt in pts) if (double.IsFinite(pt.X) && double.IsFinite(pt.Y)) p.Points.Add(P(pt));
         if (dashed) p.StrokeDashArray = [4, 3];
         c.Children.Add(p);
         return p;
@@ -116,8 +135,8 @@ internal static class RetCharts
     public static Polygon Area(Canvas c, IList<Point> upper, IList<Point> lower, Brush fill)
     {
         var p = new Polygon { Fill = fill, IsHitTestVisible = false };
-        foreach (var pt in upper) p.Points.Add(pt);
-        for (var i = lower.Count - 1; i >= 0; i--) p.Points.Add(lower[i]);
+        foreach (var pt in upper) p.Points.Add(P(pt));
+        for (var i = lower.Count - 1; i >= 0; i--) p.Points.Add(P(lower[i]));
         c.Children.Add(p);
         return p;
     }
@@ -125,8 +144,8 @@ internal static class RetCharts
     /// <summary>An invisible column over a year with a tooltip; it lights up under the mouse.</summary>
     public static void HoverColumn(Canvas c, double x, double y, double w, double h, string tip)
     {
-        var r = new Rectangle { Width = Math.Max(1, w), Height = Math.Max(1, h), Fill = Clear };
-        Canvas.SetLeft(r, x); Canvas.SetTop(r, y);
+        var r = new Rectangle { Width = Math.Max(1, F(w, 1)), Height = Math.Max(1, F(h, 1)), Fill = Clear };
+        Canvas.SetLeft(r, F(x)); Canvas.SetTop(r, F(y));
         ToolTipService.SetToolTip(r, new ToolTip { Content = new TextBlock { Text = tip, FontSize = 13, TextWrapping = TextWrapping.Wrap, MaxWidth = 360 } });
         r.PointerEntered += (_, _) => r.Fill = HoverFill;
         r.PointerExited += (_, _) => r.Fill = Clear;
@@ -136,7 +155,7 @@ internal static class RetCharts
     /// <summary>A rounded "nice" axis top and its step (about four gridlines).</summary>
     public static (double Max, double Step) Nice(double max, int ticks = 4)
     {
-        if (max <= 0 || double.IsNaN(max)) return (1, 0.25);
+        if (!double.IsFinite(max) || max <= 0) return (1, 0.25);
         var raw = max / ticks;
         var mag = Math.Pow(10, Math.Floor(Math.Log10(raw)));
         var step = new[] { 1, 2, 2.5, 5, 10 }.Select(m => m * mag).First(s => s >= raw);
@@ -155,7 +174,9 @@ internal static class RetCharts
     /// <summary>Gridlines and left-axis labels; returns the y of a value.</summary>
     public static Func<double, double> YAxis(Canvas c, double left, double top, double right, double bottom, double max, Func<double, string> fmt, double min = 0)
     {
+        if (!double.IsFinite(min)) min = 0;
         var (niceMax, step) = Nice(max - min);
+        if (!(step > 0)) { niceMax = 1; step = 0.25; }
         niceMax += min;
         double Y(double v) => bottom - (v - min) / (niceMax - min) * (bottom - top);
         for (var v = min; v <= niceMax + step / 2; v += step)
@@ -210,6 +231,9 @@ internal static class RetCharts
     /// ticks at 70% and 85%, and the percentage in the middle.</summary>
     public static Microsoft.UI.Xaml.Controls.Grid Gauge(double success, double low, double high, double size = 220)
     {
+        success = double.IsFinite(success) ? Math.Clamp(success, 0, 1) : 0;
+        low = double.IsFinite(low) ? Math.Clamp(low, 0, 1) : success;
+        high = double.IsFinite(high) ? Math.Clamp(high, 0, 1) : success;
         var g = new Microsoft.UI.Xaml.Controls.Grid { Width = size, Height = size };
         var c = new Canvas { Width = size, Height = size };
         var cx = size / 2; var cy = size / 2; var r = size / 2 - 22;
@@ -232,7 +256,7 @@ internal static class RetCharts
 
     private static void Arc(Canvas c, double cx, double cy, double r, double f0, double f1, Brush stroke, double thickness)
     {
-        if (f1 - f0 < 0.002) return;
+        if (!double.IsFinite(f0) || !double.IsFinite(f1) || f1 - f0 < 0.002) return;
         var a0 = (135 + 270 * f0) * Math.PI / 180;
         var a1 = (135 + 270 * f1) * Math.PI / 180;
         var fig = new PathFigure { StartPoint = new Point(cx + r * Math.Cos(a0), cy + r * Math.Sin(a0)), IsClosed = false };
@@ -256,7 +280,7 @@ internal static class RetCharts
     {
         var g = new Microsoft.UI.Xaml.Controls.Grid { Height = height, ColumnSpacing = 2 };
         var col = 0;
-        foreach (var (label, pct, brush, tip) in parts.Where(p => p.Pct > 0.05))
+        foreach (var (label, pct, brush, tip) in parts.Where(p => double.IsFinite(p.Pct) && p.Pct > 0.05))
         {
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(pct, GridUnitType.Star) });
             var b = new Border { Background = brush, CornerRadius = new CornerRadius(3) };
@@ -290,6 +314,7 @@ internal static class RetCharts
                 max = Math.Max(max, stack);
                 foreach (var l in lines) if (i < l.Values.Length) max = Math.Max(max, l.Values[i]);
             }
+            if (!double.IsFinite(max)) max = 1;
             var Y = YAxis(c, left, top, w - right, bottom, max * 1.04, yFmt);
             var slot = (w - left - right) / n;
             var bw = Math.Max(1, slot - 2);
@@ -342,7 +367,7 @@ internal static class RetCharts
             var bottom = h - (ages is null ? 22 : 34);
             var n = years.Count;
             if (n < 2) return;
-            var all = p90.Concat(p50).Concat(extra?.SelectMany(e => e.Values) ?? []).Where(v => !double.IsNaN(v));
+            var all = p90.Concat(p50).Concat(extra?.SelectMany(e => e.Values) ?? []).Where(double.IsFinite);
             var max = all.DefaultIfEmpty(1).Max();
             var Y = YAxis(c, left, top, w - right, bottom, max * 1.04, yFmt);
             var slot = (w - left - right) / (n - 1);
@@ -373,14 +398,14 @@ internal static class RetCharts
             const double left = 64, top = 10;
             var right = 70.0;
             var bottom = h - 22;
-            var xs = lines.SelectMany(l => l.X).ToList();
+            var xs = lines.SelectMany(l => l.X).Where(double.IsFinite).ToList();
             if (xs.Count < 2) return;
             double x0 = xs.Min(), x1 = xs.Max();
             if (x1 <= x0) x1 = x0 + 1;
-            var max = yMax ?? lines.SelectMany(l => l.Y).DefaultIfEmpty(1).Max();
+            var max = yMax ?? lines.SelectMany(l => l.Y).Where(double.IsFinite).DefaultIfEmpty(1).Max();
             var Y = YAxis(c, left, top, w - right, bottom, max, yFmt);
             double X(double v) => left + (v - x0) / (x1 - x0) * (w - left - right);
-            for (var v = Math.Ceiling(x0 / xStep) * xStep; v <= x1; v += xStep) Label(c, xFmt(v), X(v), bottom + 4, 11, null, TextAlignment.Center);
+            for (var v = Math.Ceiling(x0 / xStep) * xStep; xStep > 0 && v <= x1; v += xStep) Label(c, xFmt(v), X(v), bottom + 4, 11, null, TextAlignment.Center);
             foreach (var (label, brush, lx, ly, dashed) in lines)
             {
                 var k = Math.Min(lx.Length, ly.Length);
@@ -390,7 +415,7 @@ internal static class RetCharts
             }
             if (tipAt is not null)
             {
-                var steps = (int)Math.Round(x1 - x0);
+                var steps = (int)Math.Clamp(Math.Round(x1 - x0), 0, 400);
                 var sw = (w - left - right) / Math.Max(1, steps);
                 for (var i = 0; i <= steps; i++) HoverColumn(c, X(x0 + i) - sw / 2, top, sw, bottom - top, tipAt(x0 + i));
             }
@@ -402,7 +427,7 @@ internal static class RetCharts
     /// <summary>A diverging color for a signed value: blue for better, red for worse, grey at zero.</summary>
     public static SolidColorBrush Diverging(double v, double maxAbs)
     {
-        if (maxAbs <= 0) return new SolidColorBrush(Mid);
+        if (!(maxAbs > 0) || !double.IsFinite(maxAbs) || !double.IsFinite(v)) return new SolidColorBrush(Mid);
         var t = Math.Clamp(Math.Abs(v) / maxAbs, 0, 1);
         t = Math.Sqrt(t); // spread the small differences
         var pole = v >= 0 ? Color.FromArgb(255, 0x23, 0x70, 0xCD) : Color.FromArgb(255, 0xC8, 0x3A, 0x3B);

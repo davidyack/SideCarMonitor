@@ -65,6 +65,7 @@ import app.sidecarmonitor.data.RetScenario
 import app.sidecarmonitor.data.RetSsOption
 import app.sidecarmonitor.data.RetStrategy
 import app.sidecarmonitor.data.RetStress
+import app.sidecarmonitor.data.RetThisYear
 import app.sidecarmonitor.data.RetYear
 import app.sidecarmonitor.data.RetirementInfo
 import kotlinx.coroutines.delay
@@ -415,10 +416,14 @@ private fun Overview(plan: RetPlan, info: RetirementInfo, onSection: (String) ->
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { SuccessGauge(h.success, h.successLow, h.successHigh) }
             text()
         }
-        Text("Parametric ${RetFormat.pct(h.parametricSuccess)} · Historical ${RetFormat.pct(h.historicalSuccess)} · range ${RetFormat.pct(h.successLow)}–${RetFormat.pct(h.successHigh)} · headline uses ${h.model}",
+        Text("Parametric ${RetFormat.pct(h.parametricSuccess)} · Historical ${RetFormat.pct(h.historicalSuccess)} · range across models ${RetFormat.pct(h.successLow)}–${RetFormat.pct(h.successHigh)}" +
+            (if (h.samplingError > 0) " · ±" + String.format(java.util.Locale.US, "%.1f", h.samplingError * 100) + " pts sampling" else "") + " · headline uses ${h.model}",
             fontSize = 12.sp, color = SideCarColors.Muted)
+        h.warnings.filter { it.isNotBlank() }.distinct().forEach { Text("⚠ $it", fontSize = 14.sp, color = SideCarColors.Amber) }
         Hint("Success = every year's spending is met to the end of the plan. The outer ring is the range across both models.")
     }
+
+    ThisYearCard(plan.thisYear)
 
     Card("Spending a year", "today's dollars") {
         RetCompareBars(listOf(
@@ -463,6 +468,24 @@ private fun Overview(plan: RetPlan, info: RetirementInfo, onSection: (String) ->
 
     if (plan.problems.isNotEmpty()) Card("Check your inputs") { plan.problems.forEach { Text("⚠ $it", fontSize = 14.sp, color = SideCarColors.Amber) } }
     Disclaimer(plan.disclaimer.ifBlank { info.disclaimer })
+}
+
+/** What has to happen by December 31, on the whole year's income (nothing shows when there's nothing to do). */
+@Composable
+private fun ThisYearCard(t: RetThisYear) {
+    if (t.year <= 0) return
+    val any = t.rothConversion >= 0.5 || t.rmd >= 0.5 || t.qcd >= 0.5 || t.gainHarvestRoom >= 0.5 || t.marginalRate > 0 || t.irmaaHeadroom != null || t.notes.any { it.isNotBlank() }
+    if (!any) return
+    Card("This year (by Dec 31, ${t.year})", if (t.daysLeft > 0) "${t.daysLeft} days left" else null) {
+        if (t.rothConversion >= 0.5) KV("Roth conversion", RetFormat.money(t.rothConversion) + " · adds ${RetFormat.money(t.conversionTax)} tax" + (if (t.conversionRate > 0) " (${RetFormat.pct(t.conversionRate, 1)})" else ""), RetColors.Conversion)
+        if (t.rmd >= 0.5) KV("RMD for the year", RetFormat.money(t.rmd) + (if (t.qcd >= 0.5) " · QCDs ${RetFormat.money(t.qcd)} count" else ""))
+        else if (t.qcd >= 0.5) KV("QCD giving", RetFormat.money(t.qcd))
+        if (t.gainHarvestRoom >= 0.5) KV("0% gains room", RetFormat.money(t.gainHarvestRoom))
+        if (t.marginalRate > 0) KV("Marginal rate (next \$1,000)", RetFormat.pct(t.marginalRate, 1) + (if (t.bracket > 0) " · ${RetFormat.pct(t.bracket)} bracket" else ""))
+        t.irmaaHeadroom?.takeIf { !it.isNaN() && !it.isInfinite() }?.let { KV("IRMAA headroom (${t.year + 2} premiums)", RetFormat.money(it)) }
+        t.notes.filter { it.isNotBlank() }.forEach { Bullet(it) }
+        Hint("These use the whole year's income" + (if (t.taxableIncome >= 0.5) " (taxable income about ${RetFormat.money(t.taxableIncome)}, MAGI ${RetFormat.money(t.magi)})." else "."))
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -540,6 +563,17 @@ private fun WealthSection(plan: RetPlan) {
             fontSize = 14.sp, color = SideCarColors.Muted)
     }
     if (plan.stress.isNotEmpty()) Card("Stress tests") { plan.stress.forEach { StressRow(it) } }
+    val ro = plan.rolling
+    if (ro.periods > 0) Card("Every historical retirement period", if (ro.firstStart > 0) "${ro.firstStart}–${ro.lastStart}" else null) {
+        Text("${ro.survived} of ${ro.periods} last · ${RetFormat.pct(ro.successRate)}", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = RetColors.success(ro.successRate))
+        RetMeter(ro.successRate, RetColors.success(ro.successRate))
+        if (ro.historyYears > 0) Hint("Each period uses ${ro.historyYears} years of actual history (no reshuffling).")
+        ro.worst.forEach { w ->
+            KV("Starting in ${w.startYear}", (if (w.survives) "lasts" else "runs short" + (w.ruinAge?.let { " at $it" } ?: "")) + " · ends with ${total(w.endWealth)}",
+                if (w.survives) SideCarColors.Ok else SideCarColors.Alert)
+        }
+        if (ro.note.isNotBlank()) Hint(ro.note)
+    }
     val g = plan.guardrails
     Card("Spending guardrails") {
         StatRow({ m -> Stat("Fixed spending", RetFormat.pct(g.fixedSuccess), m, "success") },
@@ -626,10 +660,11 @@ private fun TaxSection(plan: RetPlan) {
         val applied = roth.strategies.firstOrNull { it.id == roth.applied }
         Text(applied?.name ?: "No conversions", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
         if (roth.recommended != roth.applied) Text("Recommended: " + (roth.strategies.firstOrNull { it.id == roth.recommended }?.name ?: roth.recommended), fontSize = 14.sp, color = SideCarColors.Amber)
-        StatRow({ m -> Stat("Convert this year", RetFormat.money(roth.thisYearAmount), m) }, { m -> Stat("Tax on it", RetFormat.money(roth.thisYearTax), m) })
+        StatRow({ m -> Stat("Convert this year", RetFormat.money(roth.thisYearAmount), m) },
+            { m -> Stat("Tax on it", RetFormat.money(roth.thisYearTax), m, if (roth.thisYearRate > 0) RetFormat.pct(roth.thisYearRate, 1) + " of it" else null) })
         if (roth.plan.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                listOf("Year" to 0.8f, "Age" to 0.6f, "Convert" to 1.2f, "Bracket" to 0.9f, "Tax" to 1f).forEach { (h, w) ->
+                listOf("Year" to 0.8f, "Age" to 0.6f, "Convert" to 1.2f, "Bracket" to 0.9f, "Tax" to 1f, "Rate" to 0.7f).forEach { (h, w) ->
                     Text(h, Modifier.weight(w), fontSize = 12.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -640,9 +675,10 @@ private fun TaxSection(plan: RetPlan) {
                     Text(RetFormat.money(r.amount), Modifier.weight(1.2f), fontSize = 14.sp, color = RetColors.Conversion)
                     Text(RetFormat.pct(r.bracket) + if (r.irmaaTier > 0) " · T${r.irmaaTier}" else "", Modifier.weight(0.9f), fontSize = 14.sp)
                     Text(RetFormat.money(r.tax), Modifier.weight(1f), fontSize = 14.sp)
+                    Text(if (r.rate > 0) RetFormat.pct(r.rate, 1) else "–", Modifier.weight(0.7f), fontSize = 14.sp)
                 }
             }
-            Hint("Today's dollars. T = IRMAA tier reached.")
+            Hint("Today's dollars. T = IRMAA tier reached. Tax = what the conversion adds (incl. Social Security taxation and phase-outs); rate = tax ÷ amount.")
         }
     }
     if (roth.strategies.isNotEmpty()) Card("Conversion strategies compared", "after-tax legacy vs none") {

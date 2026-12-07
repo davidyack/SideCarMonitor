@@ -118,6 +118,15 @@ internal class ProfileDoc(initial: JsonObject) {
         })
     }
 
+    /** Entries for the last two tax years' MAGI (0 = not entered; the kiosk drops those on save). */
+    fun ensurePriorMagi() {
+        val thisYear = java.time.LocalDate.now().year
+        for (year in listOf(thisYear - 1, thisYear - 2)) {
+            if (list("priorMagi").none { (it["year"] as? JsonPrimitive)?.content?.toDoubleOrNull()?.toInt() == year })
+                add("priorMagi", buildJsonObject { put("year", year); put("magi", 0); put("filing", if (married) "married" else "single") })
+        }
+    }
+
     /** A spouse object exists while married (the engine needs one). */
     fun ensureSpouse() { if (married && get("spouse") !is JsonObject) set("spouse", buildJsonObject { put("name", "Spouse"); put("lifeExpectancy", 95); put("retireAge", 65); put("ssClaimAge", 67) }) }
 }
@@ -144,9 +153,10 @@ private val wizardSteps = listOf(
 internal fun RetirementEditor(
     info: RetProfileInfo, wizard: Boolean, busy: Boolean, message: String?, onBack: () -> Unit, onSave: (JsonObject) -> Unit,
 ) {
-    val doc = remember(info) { ProfileDoc(info.profile).apply { ensureSpouse(); ensureAccounts(info.portfolios) } }
+    val doc = remember(info) { ProfileDoc(info.profile).apply { ensureSpouse(); ensureAccounts(info.portfolios); ensurePriorMagi() } }
     var step by rememberSaveable { mutableStateOf(0) }
     var section by rememberSaveable { mutableStateOf("household") }
+    var nextTried by rememberSaveable { mutableStateOf(false) }
     fun save() { doc.set("setupDone", true); onSave(doc.root) }
 
     Column(Modifier.fillMaxSize()) {
@@ -170,8 +180,8 @@ internal fun RetirementEditor(
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (wizard) {
                 when (step) {
-                    0 -> { Hint("Birth dates drive ages, Medicare, RMDs and Social Security. Everything else can be changed later."); HouseholdSection(doc) }
-                    1 -> { WorkSection(doc); IncomeSection(doc) }
+                    0 -> { Hint("Only your birth month and year are needed to start; everything else has a default and can be changed later."); HouseholdSection(doc, wizard = true, showErrors = nextTried) }
+                    1 -> { WorkSection(doc, wizard = true); IncomeSection(doc) }
                     2 -> SsSection(doc)
                     3 -> SpendingSection(doc)
                     4 -> AccountsSection(doc, info.portfolios)
@@ -181,10 +191,12 @@ internal fun RetirementEditor(
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (step > 0) RetButton("Back", SideCarColors.Panel) { step-- }
                     Spacer(Modifier.weight(1f))
-                    if (step < wizardSteps.size - 1) RetButton("Next", SideCarColors.Cobalt, enabled = step != 0 || birthDatesOk(doc)) { step++ }
-                    else RetButton(if (busy) "Saving…" else "Save and compute", SideCarColors.Emerald, enabled = !busy) { save() }
+                    if (step in 1 until wizardSteps.size - 1) RetButton("Skip to review", SideCarColors.Panel) { step = wizardSteps.size - 1 }
+                    // Next is never disabled silently: it explains what's missing (only your birth month and year are required).
+                    if (step < wizardSteps.size - 1) RetButton("Next", SideCarColors.Cobalt) { if (step != 0 || birthDatesOk(doc)) { nextTried = false; step++ } else nextTried = true }
+                    else RetButton(if (busy) "Saving…" else "Save and compute", SideCarColors.Emerald, enabled = !busy) { if (birthDatesOk(doc)) save() else { step = 0; nextTried = true } }
                 }
-                if (step == 0 && !birthDatesOk(doc)) Text("Add the birth date${if (doc.married) "s" else ""} to go on.", fontSize = 13.sp, color = SideCarColors.Muted)
+                if (step == 0 && nextTried && !birthDatesOk(doc)) Text("Enter your birth month and year to continue.", fontSize = 14.sp, color = SideCarColors.Amber)
             } else when (section) {
                 "household" -> HouseholdSection(doc)
                 "work" -> WorkSection(doc)
@@ -205,28 +217,69 @@ internal fun RetirementEditor(
     }
 }
 
-private fun birthDatesOk(doc: ProfileDoc) = doc.has("primary.birthDate") && (!doc.married || doc.has("spouse.birthDate"))
+/** Only your birth date is required (a missing spouse birth date is assumed 55 and flagged in the plan). */
+private fun birthDatesOk(doc: ProfileDoc) = doc.has("primary.birthDate")
 
 private fun people(doc: ProfileDoc): List<Pair<String, String>> =
     listOfNotNull("primary" to doc.personName(0), if (doc.married) "spouse" to doc.personName(1) else null)
 
 @Composable
-private fun HouseholdSection(doc: ProfileDoc) {
+private fun HouseholdSection(doc: ProfileDoc, wizard: Boolean = false, showErrors: Boolean = false) {
     RetGroup("Household") {
         Choice("Filing", listOf("married" to "Married", "single" to "Single"), doc.str("filing", "married")) { doc.set("filing", it); doc.ensureSpouse() }
         TextField("State (only Colorado tax is modeled)", doc.str("state", "CO")) { doc.set("state", it.uppercase().take(2)) }
     }
-    for ((p, name) in people(doc)) RetGroup(if (p == "primary") "You" else "Spouse") {
+    for ((p, name) in people(doc)) RetGroup(if (p == "primary") "You" else "Spouse (optional now)") {
         TextField("Name", doc.str("$p.name", name)) { doc.set("$p.name", it) }
-        DateField("Birth date", doc.str("$p.birthDate")) { doc.set("$p.birthDate", it) }
+        BirthField(doc, p, required = p == "primary", showError = showErrors)
+        if (wizard) NumField("Retire at age (62.5 = halfway through 62)", doc, "$p.retireAge", def = 65.0)
         NumField("Plan to age", doc, "$p.lifeExpectancy", def = 95.0, integer = true)
     }
 }
 
+private val monthNames = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+/** Birth month (12 chips) + 4-digit year (number pad); stores the 1st of the month. The message shows right here. */
 @Composable
-private fun WorkSection(doc: ProfileDoc) {
+private fun BirthField(doc: ProfileDoc, p: String, required: Boolean, showError: Boolean) {
+    val current = runCatching { java.time.LocalDate.parse(doc.str("$p.birthDate").take(10)) }.getOrNull()
+    var month by remember(p) { mutableStateOf(current?.monthValue ?: 0) }
+    var year by remember(p) { mutableStateOf(current?.year?.toString() ?: "") }
+    val thisYear = java.time.LocalDate.now().year
+    val y = year.toIntOrNull()
+    val yearOk = y != null && y in (thisYear - 110)..(thisYear - 15)
+    fun apply() {
+        val yy = year.toIntOrNull()
+        if (month in 1..12 && yy != null && yy in (thisYear - 110)..(thisYear - 15)) doc.set("$p.birthDate", String.format(java.util.Locale.US, "%04d-%02d-01", yy, month))
+        else doc.set("$p.birthDate", JsonNull)
+    }
+    Text("Birth month", fontSize = 13.sp, color = SideCarColors.Muted)
+    for (row in 0..1) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (c in 0..5) {
+            val m = row * 6 + c + 1
+            Box(Modifier.weight(1f).heightIn(min = 48.dp).background(if (month == m) SideCarColors.Cobalt else SideCarColors.PanelBorder)
+                .clickable { month = m; apply() }, contentAlignment = Alignment.Center) {
+                Text(monthNames[m - 1], fontSize = 14.sp, color = Color.White, maxLines = 1)
+            }
+        }
+    }
+    val message = when {
+        year.length == 4 && !yearOk -> "Enter a year between ${thisYear - 110} and ${thisYear - 15}."
+        year.length == 4 && month == 0 -> "Tap the birth month."
+        required && showError && !(month in 1..12 && yearOk) -> "Your birth month and year are needed to continue."
+        else -> null
+    }
+    OutlinedTextField(year, { t -> year = t.filter { it.isDigit() }.take(4); apply() }, Modifier.fillMaxWidth(), label = { Text("Birth year") },
+        placeholder = { Text("YYYY") }, singleLine = true, isError = message != null,
+        supportingText = message?.let { { Text(it, color = SideCarColors.Amber) } },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+}
+
+@Composable
+private fun WorkSection(doc: ProfileDoc, wizard: Boolean = false) {
+    if (wizard) Hint("Optional: what you earn and save until you retire. Skip it if you're already retired.")
     for ((p, name) in people(doc)) RetGroup("$name · work and savings") {
-        NumField("Retire at age (62.5 = halfway through 62)", doc, "$p.retireAge", def = 65.0)
+        if (!wizard) NumField("Retire at age (62.5 = halfway through 62)", doc, "$p.retireAge", def = 65.0)
         MoneyField("Wages a year (W-2)", doc, "$p.wages")
         MoneyField("Business / self-employment profit a year", doc, "$p.businessIncome")
         PctField("Real raise a year (above inflation)", doc, "$p.raisePct")
@@ -240,6 +293,10 @@ private fun WorkSection(doc: ProfileDoc) {
         MoneyField("Taxable savings a year", doc, "$p.taxableSavings")
         Toggle("HSA-eligible (high-deductible plan) while working", doc, "$p.hsaEligible")
         Toggle("Employer health coverage while working", doc, "$p.employerCoverage")
+        if (!wizard || doc.num("$p.businessIncome") > 0) {
+            Toggle("Specified service business (consulting, health, law, finance...)", doc, "$p.businessSstb")
+            MoneyField("W-2 wages the business pays (QBI wage limit)", doc, "$p.businessW2Wages")
+        }
     }
     RetGroup("While working") { Toggle("Save leftover pay to the taxable account", doc, "strategy.saveSurplus") }
 }
@@ -269,6 +326,25 @@ private fun SpendingSection(doc: ProfileDoc) {
         MoneyField("From 65: Medigap / Advantage + Part D + out-of-pocket per person (Part B and IRMAA are added)", doc, "healthcare.medicareExtrasPerPerson", def = 4500.0)
         PctField("Healthcare inflation (blank = table default 5%)", doc, "healthcare.inflation", nullable = true, digits = 1)
         MoneyField("Long-term-care policy daily benefit (0 = none)", doc, "healthcare.ltcPolicyDaily")
+    }
+    IrmaaSection(doc)
+}
+
+/** The last two years' MAGI as filed (Medicare IRMAA looks back two years), kept in priorMagi as {year, magi, filing}. */
+@Composable
+private fun IrmaaSection(doc: ProfileDoc) {
+    RetGroup("Medicare IRMAA lookback") {
+        Hint("Medicare premiums are set by the modified AGI on your return from two years earlier (Form 1040 lines 11 + 2a). Leave 0 if you don't know.")
+        val thisYear = java.time.LocalDate.now().year
+        for (year in listOf(thisYear - 1, thisYear - 2)) {
+            val list = doc.list("priorMagi")
+            val i = list.indexOfFirst { (it["year"] as? JsonPrimitive)?.content?.toDoubleOrNull()?.toInt() == year }
+            if (i < 0) continue // added by ensurePriorMagi when the editor opens
+            androidx.compose.runtime.key("magi$year") {
+                MoneyField("$year MAGI", doc, "priorMagi.$i.magi")
+                Choice("$year return", listOf("married" to "Married filing jointly", "single" to "Single"), doc.str("priorMagi.$i.filing", if (doc.married) "married" else "single")) { doc.set("priorMagi.$i.filing", it) }
+            }
+        }
     }
 }
 
@@ -447,7 +523,7 @@ private fun EstateSection(doc: ProfileDoc) {
 private fun ReviewSection(doc: ProfileDoc, portfolios: List<RetPortfolio>) {
     RetGroup("Review") {
         for ((p, name) in people(doc)) {
-            Line("$name", "born ${doc.str("$p.birthDate").ifBlank { "?" }} · retire at ${RetFormat.age(doc.num("$p.retireAge", 65.0))} · claim SS at ${RetFormat.age(doc.num("$p.ssClaimAge", 67.0))}")
+            Line("$name", "born ${doc.str("$p.birthDate").take(7).ifBlank { "not entered" }} · retire at ${RetFormat.age(doc.num("$p.retireAge", 65.0))} · claim SS at ${RetFormat.age(doc.num("$p.ssClaimAge", 67.0))}")
         }
         Line("Spending", "${RetFormat.money(doc.num("essentialSpending", 60000.0))} essential + ${RetFormat.money(doc.num("discretionarySpending", 30000.0))} discretionary")
         val linked = doc.list("accounts").count { (it["include"] as? JsonPrimitive)?.booleanOrNull != false }
