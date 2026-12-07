@@ -123,11 +123,9 @@ public sealed class CoWorkStream : IDisposable
 
     /// <summary>
     /// A CoWorkStream card id as the loopback API accepts it: letters, digits and . _ : -, at least one letter or digit,
-    /// so "." and ".." (which would walk up the URL path) are refused.
+    /// so "." and ".." (which would walk up the URL path) are refused. The rule lives in SideCarTasks (unit tested).
     /// </summary>
-    private static readonly System.Text.RegularExpressions.Regex IdPattern =
-        new("^(?=[^A-Za-z0-9]*[A-Za-z0-9])[A-Za-z0-9._:\\-]{1,256}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-    public static bool IsValidId(string? id) => id is not null && IdPattern.IsMatch(id);
+    public static bool IsValidId(string? id) => SideCarTasks.WorkStreamRules.IsValidId(id);
 
     private CancellationTokenSource Deadline(TimeSpan timeout)
     {

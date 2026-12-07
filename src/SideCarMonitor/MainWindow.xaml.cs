@@ -1620,6 +1620,7 @@ public sealed partial class MainWindow : Window
                 ? Task.FromResult<object?>(new { error = "The decision model isn't set up (assistant.decisionDeployment)." })
                 : Task.Run<object?>(() => _decide.HandleAsync(call.Args as System.Text.Json.Nodes.JsonObject)),
             "context_tools" or "context_call" => ContextDevAsync(call),
+            _ when CoWorkStreamTools.Handles(call.Name) => CoWorkStreamTools.RunAsync(_workStream, call, _agent?.TurnText(call.Turn)),
             _ when StockTools.Handles(call.Name) => StockToolAsync(call),
             _ when RetirementTools.Handles(call.Name) => RetirementToolAsync(call), // MainWindow.Retirement.cs
             "schedule_task" or "list_scheduled" or "cancel_scheduled" =>
