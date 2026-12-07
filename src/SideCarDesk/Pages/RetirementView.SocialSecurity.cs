@@ -193,7 +193,7 @@ public sealed partial class RetirementView
             var head = new[] { "Claim at" }.Concat(x.DeathAges.Select(a => $"Dies at {a}")).Append("Life-table weighted").ToArray();
             items.Add(Table(head, x.Longevity.Select(l => new TRow(new[] { (l.Best ? "★ " : "") + l.Label }.Concat(l.ValueAtDeath.Select(K)).Append(K(l.Expected)).ToArray(), l.Best))));
             items.Add(Muted($"Lifetime benefits in today's dollars, discounted at {P(d.Assumptions.DiscountRate, "0.0")} real. {d.Assumptions.Mortality}", 12));
-            if (x.BreakevenRealYield is { } y) items.Add(Muted($"Delaying stops paying only if real (TIPS) yields rise above {P(y, "0.0")}.", 13));
+            if (x.BreakevenRealYield is { } y && y > d.Assumptions.DiscountRate) items.Add(Muted($"Delaying stops paying only if real (TIPS) yields rise above {P(y, "0.0")}.", 13));
             if (x.ClaimAndInvest is { } ci)
                 items.Add(Muted($"Claim early and invest the checks at {P(ci.Return, "0.0")} real: delaying to 70 still catches up by {(ci.CatchUpAge62To70 is { } c7 ? c7.ToString("0.#", Us) : "never")}" +
                     (ci.CatchUpEarlyToRecommended is { } r2 ? $"; to {Fa(x.Recommendation.Age)} by {r2:0.#}." : ".") + " " + ci.Note, 13));

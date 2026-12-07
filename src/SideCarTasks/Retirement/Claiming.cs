@@ -536,7 +536,11 @@ public static class Claiming
             {
                 pd.WaitWinsPast = Breakeven(MonthlyAt(e0), e0, MonthlyAt(rec), rec, pp.AgeNowMonths, _ => 1);
                 pd.ChanceLivePastWaitWins = pd.WaitWinsPast is { } w ? Math.Round(Mortality.Survival(now, w, pp.Male, pp.HealthFactor), 3) : 0;
-                pd.BreakevenRealYield = BreakevenYield(r => ExpectedValue(pp, e0, r, MonthlyAt(e0)), r => ExpectedValue(pp, rec, r, MonthlyAt(rec)));
+                // Couples: weigh the delay with the survivor benefit (the other spouse at their recommended age).
+                double Ev(int m, double r) => p.Married && ps[other] is not null
+                    ? (i == 0 ? CoupleExpected(pp, m, ps[1], recM[1], r) : CoupleExpected(ps[0], recM[0], pp, m, r))
+                    : ExpectedValue(pp, m, r, MonthlyAt(m));
+                pd.BreakevenRealYield = BreakevenYield(r => Ev(e0, r), r => Ev(rec, r));
             }
 
             // Claim early and invest the checks: the age the delayed claim catches up at the expected return.
@@ -733,7 +737,10 @@ public static class Claiming
         if (rec > e0)
         {
             r.ChangeMyMind.Add($"A health change that makes living past {(pd.WaitWinsPast ?? 80):0} unlikely{(married && higher ? " for both of you" : "")} → claim earlier.");
-            if (pd.BreakevenRealYield is { } y) r.ChangeMyMind.Add($"Real (TIPS) yields above {y:P1} would make claiming early and buying TIPS better (now assumed {rate:P1}).");
+            if (pd.BreakevenRealYield is { } y)
+                r.ChangeMyMind.Add(y > rate
+                    ? $"Real (TIPS) yields above {y:P1} would make claiming early and buying TIPS better (now assumed {rate:P1})."
+                    : $"On lifetime benefits alone, claiming earlier is worth a little more at a {rate:P1} real yield; this call rests on plan success and the bridge — if those stop favoring the delay, claim sooner.");
             r.ChangeMyMind.Add("If a market drop before you claim leaves the bridge taking more than half the portfolio, claim sooner rather than sell low.");
         }
         else

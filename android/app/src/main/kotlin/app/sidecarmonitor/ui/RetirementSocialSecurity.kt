@@ -224,7 +224,7 @@ private fun SsLongevityTab(d: RetSsDecision) {
             SsTable(listOf("Claim at") + x.deathAges.map { "Dies at $it" } + "Weighted",
                 x.longevity.map { l -> listOf((if (l.best) "★ " else "") + l.label) + l.valueAtDeath.map { RetFormat.short(it) } + RetFormat.short(l.expected) }) { x.longevity[it].best }
             SsHint("Lifetime benefits in today's dollars, discounted at ${RetFormat.pct(d.assumptions.discountRate, 1)} real. ${d.assumptions.mortality}")
-            x.breakevenRealYield?.let { Text("Delaying stops paying only if real (TIPS) yields rise above ${RetFormat.pct(it, 1)}.", fontSize = 14.sp) }
+            x.breakevenRealYield?.takeIf { it > d.assumptions.discountRate }?.let { Text("Delaying stops paying only if real (TIPS) yields rise above ${RetFormat.pct(it, 1)}.", fontSize = 14.sp) }
             x.claimAndInvest?.let { ci ->
                 Text("Claim early and invest the checks at ${RetFormat.pct(ci.`return`, 1)} real: delaying to 70 still catches up by ${be1(ci.catchUpAge62To70)}" +
                     (ci.catchUpEarlyToRecommended?.let { "; to ${fa(x.recommendation.age)} by ${be1(it)}." } ?: ".") + " " + ci.note, fontSize = 14.sp)
