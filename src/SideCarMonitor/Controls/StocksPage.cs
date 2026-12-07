@@ -52,6 +52,9 @@ public sealed partial class StocksPage : UserControl
     public PositionFileStore? PositionFiles { get; set; }
     /// <summary>The Insights tab's panels and story (null when stocks is off).</summary>
     public StocksInsights? Insights { get; set; }
+    /// <summary>The weekly stock pitch and options ideas (Insights panels "Pitches" and "Options ideas").</summary>
+    public WeeklyPitch? Pitches { get; set; }
+    public OptionsIdeas? OptionIdeas { get; set; }
     /// <summary>Opens the Workstream page (monitor highlights).</summary>
     public Action? WorkStreamRequested { get; set; }
     private Func<Vision?> _vision = () => null;

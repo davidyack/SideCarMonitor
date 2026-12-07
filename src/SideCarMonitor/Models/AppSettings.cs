@@ -194,6 +194,25 @@ public sealed class StocksSettings
     public double ScenariosCacheHours { get; set; } = 4;
     /// <summary>Risk tolerance when there's no retirement plan: conservative (6–8% volatility), moderate (9–11%) or growth (12–15%).</summary>
     public string RiskTolerance { get; set; } = "moderate";
+
+    // ---- Weekly stock pitch (Services/WeeklyPitch.cs) and weekly options ideas (Services/OptionsIdeas.cs) ----
+    /// <summary>One stock pitch per eligible (tagged, non-401(k)) account a week, as a Workstream decision.</summary>
+    public bool PitchesEnabled { get; set; } = true;
+    /// <summary>The pitches' own weekly budget of agent turns (pitch-; two per pitch: propose, then write).</summary>
+    public int PitchTurnsPerWeek { get; set; } = 12;
+    /// <summary>Weekdays the accounts' pitches are spread over.</summary>
+    public string PitchDays { get; set; } = "mon,tue,wed,thu,fri";
+    /// <summary>When a day's pitch runs, Eastern time (after the close).</summary>
+    public string PitchTime { get; set; } = "17:05";
+    /// <summary>Options ideas for option-enabled accounts, as Workstream decisions.</summary>
+    public bool OptionsIdeasEnabled { get; set; } = true;
+    /// <summary>Ideas a week across the option-enabled accounts.</summary>
+    public int OptionsIdeasPerWeek { get; set; } = 3;
+    /// <summary>The options ideas' own weekly budget of agent turns (opt-).</summary>
+    public int OptionsTurnsPerWeek { get; set; } = 3;
+    /// <summary>Day and time (Eastern) the week's options ideas are built.</summary>
+    public string OptionsIdeasDay { get; set; } = "tue";
+    public string OptionsIdeasTime { get; set; } = "17:20";
 }
 
 /// <summary>The master copy of the notes the desk and phone apps sync with (see NoteStore).</summary>

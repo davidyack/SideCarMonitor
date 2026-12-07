@@ -18,11 +18,15 @@ public sealed class StockTools
     [
         "stocks_positions", "stocks_quote", "stocks_history", "stocks_options_summary", "stocks_fundamentals",
         "sec_filings", "sec_filing_text", "position_file_get", "position_file_update", "stocks_scenarios", "stocks_risk",
+        "stocks_pitches", "stocks_options_ideas",
     ];
 
     /// <summary>The drill-downs (stocks_scenarios) and insights (stocks_risk), set once stocks start.</summary>
     public Func<StocksDrilldowns?>? Drilldowns { get; set; }
     public Func<StocksInsights?>? Insights { get; set; }
+    /// <summary>The weekly pitch and options ideas (stocks_pitches / stocks_options_ideas).</summary>
+    public Func<WeeklyPitch?>? Pitches { get; set; }
+    public Func<OptionsIdeas?>? OptionIdeas { get; set; }
 
     private static readonly string OptionsHistoryPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SideCarMonitor", "options-history.json");
@@ -70,6 +74,8 @@ public sealed class StockTools
                 "position_file_update" => FileUpdate(call.Turn, userText, a),
                 "stocks_scenarios" => Drilldowns?.Invoke() is { } d ? await d.ScenariosForAgentAsync(S(a, "symbol") ?? "") : new { error = "Scenarios aren't available on the kiosk." },
                 "stocks_risk" => RiskSummary(),
+                "stocks_pitches" => Pitches?.Invoke() is { } wp ? ForAgent(wp.ToJson(12), "Weekly stock pitches. No account totals: sizes are % of the account, amounts are per position. The user decides; SideCar never trades.") : new { error = "Weekly pitches aren't running on the kiosk." },
+                "stocks_options_ideas" => OptionIdeas?.Invoke() is { } oi ? ForAgent(oi.ToJson(12), "Weekly options ideas. Per-position amounts and collateral only; never account totals. The user places orders; SideCar never trades.") : new { error = "Options ideas aren't running on the kiosk." },
                 _ => new { error = $"Unknown stocks tool '{call.Name}'." },
             };
         }
@@ -83,6 +89,8 @@ public sealed class StockTools
             return new { error = $"That lookup failed ({ex.GetType().Name}); try again later or use another source." };
         }
     }
+
+    private static JsonObject ForAgent(JsonObject o, string note) { o["note"] = note; return o; }
 
     // ---- stocks_risk ----
 

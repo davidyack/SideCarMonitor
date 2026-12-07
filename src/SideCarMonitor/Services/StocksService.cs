@@ -63,7 +63,14 @@ public sealed class StocksService
         public string Name { get; set; } = "";
         public DateTime Created { get; set; }
         public List<Holding> Holdings { get; set; } = [];
-        public Portfolio Copy() => new() { Id = Id, Name = Name, Created = Created, Holdings = Holdings.Select(h => h.Copy()).ToList() };
+        /// <summary>Account settings: options trading enabled here (null / false = off; older files have neither).</summary>
+        public bool? OptionsEnabled { get; set; }
+        /// <summary>Options approval level 1-4 (1 covered calls / cash-secured puts, 2 + long calls / puts, 3 + spreads,
+        /// 4 naked); null = 1.</summary>
+        public int? OptionsLevel { get; set; }
+        [JsonIgnore] public bool Options => OptionsEnabled == true;
+        [JsonIgnore] public int Level => Math.Clamp(OptionsLevel ?? 1, 1, 4);
+        public Portfolio Copy() => new() { Id = Id, Name = Name, Created = Created, Holdings = Holdings.Select(h => h.Copy()).ToList(), OptionsEnabled = OptionsEnabled, OptionsLevel = OptionsLevel };
     }
 
     public sealed record PortfolioView(Portfolio Portfolio, PortfolioFigures Figures, IReadOnlyList<(DateOnly Date, decimal Value)> Series, Allocation Allocation);
@@ -343,6 +350,25 @@ public sealed class StocksService
             Changed?.Invoke();
             MonitorChanged?.Invoke(symbol, on);
         }
+        return null;
+    }
+
+    /// <summary>Account settings: options enabled and the approval level (1-4). Fields left null are kept. Null when
+    /// done, else why not.</summary>
+    public string? SetAccountSettings(string id, bool? optionsEnabled, int? optionsLevel)
+    {
+        if (optionsLevel is { } l && (l < 1 || l > 4)) return "The options level must be 1 to 4";
+        var found = false;
+        lock (_lock)
+        {
+            var p = _portfolios.FirstOrDefault(x => x.Id == id);
+            if (p is null) return "That portfolio doesn't exist";
+            found = true;
+            if (optionsEnabled is { } on) p.OptionsEnabled = on ? true : null;
+            if (optionsLevel is { } lv) p.OptionsLevel = lv;
+            SavePortfolios();
+        }
+        if (found) Changed?.Invoke();
         return null;
     }
 

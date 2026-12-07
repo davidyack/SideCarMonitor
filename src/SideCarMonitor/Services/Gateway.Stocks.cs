@@ -107,6 +107,8 @@ public sealed partial class Gateway
                 concerns = iv?.Concerns,
                 // Risk, position by position: percentages; riskBlocks is the panel as a drill-down document's blocks.
                 risk = iv?.Risk, riskBlocks = Drilldowns?.RiskBlocks(),
+                // The weekly stock pitch and options ideas (panels "Pitches" and "Options ideas"; full lists at /api/stocks/pitches and /options-ideas).
+                pitches = Pitches?.ToJson(8), optionsIdeas = OptionIdeas?.ToJson(8),
             },
             portfolios = snap.Portfolios.Select(v => new
             {
@@ -119,6 +121,7 @@ public sealed partial class Gateway
                     .OrderByDescending(h => Math.Abs(h.DayChangePercent!.Value)).ThenBy(h => h.Symbol, StringComparer.Ordinal).Take(3)
                     .Select(h => MoverJson(h, snap.Quotes)),
                 holdingsCount = v.Portfolio.Holdings.Count, priced = v.Figures.Priced,
+                account = AccountSettingsJson(v.Portfolio, Retirement),
             }),
         };
     }
@@ -140,6 +143,7 @@ public sealed partial class Gateway
             largeFunds = StockMath.Concentrated(v.Figures, classify: StocksService.Classifier(v.Portfolio.Holdings, snap.Quotes)).Where(c => c.Fund).Select(c => new { symbol = c.Symbol, weight = R(c.Weight, 1) }),
             allocation = AllocationJson(v.Allocation),
             insights = Insights?.ForPortfolio(id),
+            account = AccountSettingsJson(v.Portfolio, Retirement),
             holdings = v.Figures.Holdings.Select(h =>
             {
                 var held = bySymbol.GetValueOrDefault(h.Symbol);
