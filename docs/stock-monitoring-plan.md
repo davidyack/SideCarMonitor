@@ -121,6 +121,14 @@ User: "Tag accounts as option enabled and each week prepare pitches on 3 options
   SideCar's own card actions (`CoWorkStream.Acted`); a card resolved directly in CoWorkStream shows as "handled in Workstream"
   (its option isn't visible). "Watchlist / monitor" turns Monitor on only when the name is already held in that account; otherwise
   the name goes on the pitch watchlist (used for cash-secured put ideas). Scorecard vs SPY in pitches.json.
+- Top contenders (user: "I want to be able to click on them to see what the risk is as well as the reward"): every name the
+  agent proposes stays on the pitch (`Contenders`: symbol, name, sector, why, fit, rank, passed / failed checks, price when
+  proposed, winner; old `Rejected` strings are mapped on load; `src/SideCarTasks/PitchContenders.cs`, unit tested). Each opens a
+  risk vs reward drill-down (`GET /api/stocks/pitches/{id}/contender/{symbol}`, built on demand with the winner's quant, cached
+  ~4 h): reward (median / P90 of the position, expected return, dividends), risk (P10, chance of loss, drawdown, 95% $ at risk,
+  volatility, beta), the account before → after, correlation with what it holds, drawdown analogs, events, a summary line and a
+  rule verdict vs the winner. Research runs the `scn-` analyst for a contender (scenarios budget); "Pitch this instead" sends one
+  Workstream decision per pitch and name.
 - Options ideas: `Services/OptionsIdeas.cs` + `src/SideCarTasks/OptionsIdeas.cs` (`OptionsIdeaRules`) and Black-Scholes /
   implied vol / IV rank in `OptionsMath.cs` (unit tested). Chains with Tradier greeks (computed from the mid when missing), daily
   ATM IV snapshots for IV rank, one `opt-` turn for the week's rationale, three Workstream decisions, outcomes at expiry.

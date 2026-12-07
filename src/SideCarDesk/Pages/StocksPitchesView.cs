@@ -211,13 +211,21 @@ public sealed partial class StocksPage
         if (history.Count > 0)
         {
             sp.Children.Add(Caps("Earlier pitches"));
-            var table = Table(0.8, 1.4, -70, 1.2, 1.4);
+            var table = Table(0.8, 1.4, -70, 1.2, 1.4, -130);
             foreach (var h in history)
             {
                 var ret = D(h, "returnPct") is { } rp ? $"{Pct(rp)}" + (D(h, "spyPct") is { } spy ? $" vs SPY {Pct(spy)}" : "") : "--";
+                UIElement? open = null;
+                if (Str(h, "riskPath") is { } riskPath)
+                {
+                    var link = new HyperlinkButton { Content = "Risk vs reward", Padding = new Thickness(0), FontSize = 13 };
+                    link.Click += (_, _) => OpenDrill(riskPath);
+                    ToolTipService.SetToolTip(link, "Its risk vs reward and every name it beat");
+                    open = link;
+                }
                 AddRow(table, Cell(Str(h, "symbol") ?? "", 14, bold: true), Cell(Str(h, "account") ?? "", 13, brush: "MutedText"),
                     Cell(Date(Str(h, "created")), 13), Cell(DecisionBadge(Str(h, "decision")).Text, 13, brush: DecisionBadge(Str(h, "decision")).Brush),
-                    NumCell(ret, UpDown(D(h, "excessPct")), 13));
+                    NumCell(ret, UpDown(D(h, "excessPct")), 13), open);
             }
             sp.Children.Add(table);
         }
@@ -276,7 +284,78 @@ public sealed partial class StocksPage
             summary.Children.Add(T($"Since pitch {Pct(ret)}" + (D(pitch, "spyPct") is { } spy ? $" vs SPY {Pct(spy)}" : "") + (D(pitch, "excessPct") is { } ex ? $" ({Pts(ex)})" : ""), 12, UpDown(D(pitch, "excessPct") ?? ret)));
         if (Str(pitch, "status") == "error" && Str(pitch, "error") is { Length: > 0 } err) summary.Children.Add(T(err, 12, "AlertBrush"));
         var accent = Str(pitch, "status") == "error" ? "AlertBrush" : Str(pitch, "decision") is "buy" or "starter" ? "OkBrush" : "AccentText";
-        return ExpandCard("p:" + id, _pitchOpen, summary, () => PitchDetail(pitch), accent);
+        var card = ExpandCard("p:" + id, _pitchOpen, summary, () => PitchDetail(pitch), accent);
+        if (ContendersList(pitch) is not { } contenders) return card;
+        var outer = new StackPanel { Spacing = 6 };
+        outer.Children.Add(card);
+        contenders.Margin = new Thickness(16, 0, 0, 0);
+        outer.Children.Add(contenders);
+        return outer;
+    }
+
+    /// <summary>"Contenders": every name the agent proposed for the pitch (the pitch, the others that passed by fit, the
+    /// ones that failed a check: why it was proposed or the failed check, the fit score, a reward / risk hint once its
+    /// view was built); click one for its risk vs reward drill-down. Null when the pitch has none (an older kiosk).</summary>
+    private StackPanel? ContendersList(JsonNode pitch)
+    {
+        var list = Arr(pitch, "contenders").OfType<JsonNode>().ToList();
+        if (list.Count == 0) return null;
+        var sp = new StackPanel { Spacing = 4 };
+        var head = new WrapPanel { Gap = 12 };
+        head.Children.Add(Caps($"Contenders ({list.Count})"));
+        if (Str(pitch, "riskPath") is { } riskPath)
+        {
+            var b = Btn("Risk vs reward", () => OpenDrill(riskPath), "\uE9D2", accent: true);
+            ToolTipService.SetToolTip(b, "The pitch's reward (median, upside, dividends) vs its risk (bad year, drawdown, account volatility before → after)");
+            head.Children.Add(b);
+        }
+        sp.Children.Add(head);
+        foreach (var c in list)
+        {
+            var passed = Flag(c, "passed");
+            var winner = Flag(c, "winner");
+            var sent = Str(c, "sentAt") is not null;
+            var g = new Grid { ColumnSpacing = 12 };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            g.ColumnDefinitions.Add(new ColumnDefinition());
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.Children.Add(T($"{Int(c, "rank")}.", 13, "MutedText"));
+            var mid = new StackPanel { Spacing = 1 };
+            mid.Children.Add(T((Str(c, "symbol") ?? "") + (Str(c, "name") is { Length: > 0 } nm ? " · " + nm : ""), 14, winner ? "AccentText" : "TextFillColorPrimaryBrush", bold: winner));
+            var meta = new List<string>();
+            if (Str(c, "sector") is { Length: > 0 } sec) meta.Add(sec);
+            if (D(c, "fitScore") is { } fit) meta.Add($"fit {fit:0}");
+            var line = passed ? Str(c, "why") : Arr(c, "problems").Select(x => x?.ToString()).FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+            if (line is { Length: > 0 }) meta.Add(line);
+            mid.Children.Add(T(string.Join(" · ", meta), 12, passed ? "MutedText" : "WarnBrush"));
+            Grid.SetColumn(mid, 1);
+            g.Children.Add(mid);
+            var right = new StackPanel { Spacing = 2, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            right.Children.Add(Chip(winner ? "The pitch" : sent ? "Sent" : passed ? "Passed" : "Failed checks", winner ? "AccentText" : sent ? "OkBrush" : passed ? "MutedText" : "WarnBrush"));
+            if (Str(c, "hint") is { Length: > 0 } hint)
+            {
+                var ht = T(hint, 12, "MutedText");
+                ht.HorizontalAlignment = HorizontalAlignment.Right;
+                ToolTipService.SetToolTip(ht, "Median / 1-in-10 bad year, one year out");
+                right.Children.Add(ht);
+            }
+            Grid.SetColumn(right, 2);
+            g.Children.Add(right);
+            if (Str(c, "path") is { } path)
+            {
+                var row = new Button
+                {
+                    Content = g, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Background = Res("PanelBackground"), BorderThickness = new Thickness(0), Padding = new Thickness(8, 6, 8, 6),
+                };
+                AutomationProperties.SetName(row, $"{Str(c, "symbol")}: risk vs reward");
+                ToolTipService.SetToolTip(row, "Open its risk vs reward");
+                row.Click += (_, _) => OpenDrill(path);
+                sp.Children.Add(row);
+            }
+            else sp.Children.Add(g);
+        }
+        return sp;
     }
 
     private UIElement PitchDetail(JsonNode pitch)
@@ -332,7 +411,7 @@ public sealed partial class StocksPage
             sp.Children.Add(links);
         }
         var rejected = Arr(pitch, "rejected").Select(r => r?.GetValue<string>()).Where(r => !string.IsNullOrWhiteSpace(r)).ToList();
-        if (rejected.Count > 0) sp.Children.Add(Muted("Considered and rejected: " + string.Join("; ", rejected), 12));
+        if (rejected.Count > 0 && !Arr(pitch, "contenders").Any()) sp.Children.Add(Muted("Considered and rejected: " + string.Join("; ", rejected), 12));
         if (Desk.AskInChat is { } ask && Str(pitch, "symbol") is { Length: > 0 } s)
             sp.Children.Add(Actions(Btn("Ask", () => ask($"About this week's pitch: {s} for my {Str(pitch, "account")} account. Thesis: {Str(pitch, "thesis")} Walk me through it: is it right for me, what could go wrong, and how would I size and enter it?"), "")));
         return sp;

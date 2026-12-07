@@ -46,5 +46,9 @@ public sealed partial class Gateway
         app.MapPost("/api/stocks/risk/tolerance", (HttpRequest req) => Post(req));
         app.MapGet("/api/stocks/basis", (HttpRequest req) => Get(req));
         app.MapPost("/api/stocks/basis/set", (HttpRequest req) => Post(req));
+        // The weekly pitch's contenders: risk vs reward per name, Research (scn- analyst) and "Pitch this instead".
+        app.MapGet("/api/stocks/pitches/{id}/contender/{symbol}", (string id, string symbol, HttpRequest req) => Get(req));
+        app.MapPost("/api/stocks/pitches/{id}/contender/{symbol}/research", (string id, string symbol, HttpRequest req) => Post(req));
+        app.MapPost("/api/stocks/pitches/{id}/contender/{symbol}/send", (string id, string symbol, HttpRequest req) => Post(req));
     }
 }
