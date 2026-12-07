@@ -54,7 +54,38 @@ data class StInsights(val up: List<StMover> = emptyList(), val down: List<StMove
                       // The portfolio-manager view (kiosk Services/StocksInsights.cs); all null from an older kiosk.
                       val story: StStory? = null, val market: StMarketStrip? = null, val attribution: List<StAttribution>? = null,
                       val exposure: StExposure? = null, val income: StIncome? = null, val calendar: List<StCalendarItem>? = null,
-                      val monitor: StMonitorView? = null, val performance: StPerformance? = null, val source: String? = null, val builtAt: String? = null)
+                      val monitor: StMonitorView? = null, val performance: StPerformance? = null, val source: String? = null, val builtAt: String? = null,
+                      // Concerns & recommended actions (kiosk PortfolioConcerns + the advisor's verdict); null from an older kiosk.
+                      val concerns: StConcerns? = null)
+
+// ---- Concerns & recommended actions ----
+
+@Serializable
+data class StConcernRef(val symbol: String = "", val portfolioId: String? = null)
+
+@Serializable
+data class StConcernOption(val id: String = "", val label: String = "", val description: String = "")
+
+/** One rule finding (severity high | medium | low | info); [sentAt] when it's already in Workstream. */
+@Serializable
+data class StConcern(
+    val id: String = "", val severity: String = "info", val category: String = "", val title: String = "", val detail: String = "",
+    val recommendation: String = "", val holdings: List<StConcernRef> = emptyList(), val accounts: List<String> = emptyList(),
+    val confidence: String = "", val options: List<StConcernOption> = emptyList(), val recommended: String = "", val sentAt: String? = null,
+)
+
+/** One "What I'd change" recommendation from the advisor (in priority order). */
+@Serializable
+data class StChange(val title: String = "", val why: String = "", val tradeoff: String = "", val ask: String = "",
+                    val confidence: String = "medium", val changeMyMind: String = "")
+
+@Serializable
+data class StConcerns(
+    val items: List<StConcern> = emptyList(), val dismissed: Int = 0, val verdict: String? = null, val changes: List<StChange> = emptyList(),
+    val changesAsOf: String? = null, val stockPct: Double = 0.0, val bondPct: Double = 0.0, val cashPct: Double = 0.0,
+    val targetStockPct: Double = 60.0, val targetFromPlan: Boolean = false, val age: Int? = null, val cashYield: Double = 0.0,
+    val cashYieldMeasured: Boolean = false, val canSend: Boolean = false,
+)
 
 // ---- Insights (percentages for account totals; $ only for moves, gains and income) ----
 

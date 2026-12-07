@@ -786,6 +786,22 @@ class SideCarClient(private val pairing: Pairing) {
         }.getOrElse { "Can't reach the kiosk" }
     }
 
+    /** Send a Stocks concern to Workstream (a decision card). Live only, never queued (a publish isn't retry-safe):
+     *  null when sent, "Already in Workstream." when it was, else why not. */
+    suspend fun stocksSendConcern(id: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val (code, text) = live("POST", "/api/stocks/insights/concerns/${enc(id)}/send", "{\"device\":\"phone\"}".toRequestBody("application/json".toMediaType()))
+            val o = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+            when {
+                code in 200..299 && o?.get("alreadySent")?.jsonPrimitive?.content == "true" -> "Already in Workstream."
+                code in 200..299 && o?.get("uncertain")?.jsonPrimitive?.content == "true" -> "Workstream was slow to answer; check it there (it won't be sent again)."
+                code in 200..299 -> null
+                code == 404 && !text.contains("error") -> "The kiosk needs an update for this"
+                else -> o?.get("error")?.jsonPrimitive?.content ?: "The kiosk refused ($code)"
+            }
+        }.getOrElse { "Can't reach the kiosk" }
+    }
+
     /** A portfolio change through the outbox (Idempotency-Key; kept and retried when the kiosk is out of reach). */
     suspend fun stocksWrite(path: String, body: JsonObject, label: String): Outbox.Result = Outbox.send(this, path, body.toString(), label)
 

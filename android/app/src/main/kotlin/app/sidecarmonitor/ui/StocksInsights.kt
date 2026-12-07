@@ -52,6 +52,8 @@ import app.sidecarmonitor.data.StHolding
 import app.sidecarmonitor.data.StInsights
 import app.sidecarmonitor.data.StLadderRung
 import app.sidecarmonitor.data.StConcentration
+import app.sidecarmonitor.data.StConcern
+import app.sidecarmonitor.data.StConcerns
 import app.sidecarmonitor.data.StMaturitySummary
 import app.sidecarmonitor.data.StPerfRow
 import app.sidecarmonitor.data.StPoint
@@ -171,11 +173,101 @@ internal fun LargeFundNotes(funds: List<StConcentration>, ofThisAccount: Boolean
     }
 }
 
-/** The whole Insights tab: stacked cards, two columns on tablets. Narrative first. */
+/** What a concern card can do: send to Workstream (live), dismiss (outbox), ask in chat, open a holding; [note] the last outcome. */
+class ConcernActions(
+    val send: (String) -> Unit, val dismiss: (String) -> Unit, val ask: (StConcern) -> Unit,
+    val open: (symbol: String, portfolioId: String?) -> Unit, val note: String? = null, val sending: Set<String> = emptySet(),
+)
+
+/** The chat message an Ask on a concern starts with (same wording as the kiosk's PortfolioConcerns.AskText). */
+fun concernAskText(c: StConcern) =
+    "About my portfolio: \"${c.title}\". ${c.detail} Your recommendation: ${c.recommendation} Walk me through it: is this the right move for me, what are the trade-offs, and exactly how would I do it?"
+
+private fun severityColor(s: String) = when (s) { "high" -> SideCarColors.Crimson; "medium" -> SideCarColors.Amber; "low" -> SideCarColors.Cobalt; else -> SideCarColors.Steel }
+
 @Composable
-fun InsightsTab(info: StocksInfo, refreshNote: String?, onRefreshInsights: () -> Unit, onWorkStream: (() -> Unit)?) {
+private fun SmallChip(text: String, color: Color) =
+    Text(text, Modifier.background(color).padding(horizontal = 7.dp, vertical = 2.dp), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
+
+/** Which concern lists show everything (not just the top 3), for the app session. */
+private object ConcernsMemory { var all = false }
+
+/**
+ * Concerns & recommended actions (top of Insights): the advisor's verdict and ranked "What I'd change", then the rule
+ * findings by severity (top 3, then Show all), each with the recommendation, holdings (tap to open), Send to Workstream
+ * (live only), Dismiss (outbox; hidden 30 days unless the numbers move) and Ask (chat with the finding).
+ */
+@Composable
+private fun ConcernsCard(c: StConcerns, storyStatus: String?, actions: ConcernActions) {
+    var all by remember { mutableStateOf(ConcernsMemory.all) }
+    val counts = listOf("high", "medium", "low", "info").mapNotNull { s -> c.items.count { it.severity == s }.takeIf { it > 0 }?.let { "$it $s" } }
+    Column(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Concerns & recommended actions", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Caption((if (c.items.isEmpty()) "Nothing needs attention right now" else counts.joinToString(" · ")) +
+            " · stocks ${"%.0f".format(c.stockPct)}% vs ~${"%.0f".format(c.targetStockPct)}% target" + (if (c.targetFromPlan) " (your plan)" else " (default: set yours in Retirement)") +
+            (if (c.dismissed > 0) " · ${c.dismissed} dismissed" else ""))
+        c.verdict?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, lineHeight = 23.sp) }
+        if (c.changes.isNotEmpty()) {
+            Text("What I'd change" + (asOf(c.changesAsOf)?.let { " · ${it.removePrefix("as of ")}" } ?: ""), fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
+            c.changes.forEachIndexed { i, ch ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${i + 1}.", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = SideCarColors.Cobalt)
+                        Text(ch.title, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        SmallChip(ch.confidence, if (ch.confidence == "high") SideCarColors.Cobalt else SideCarColors.PanelBorder)
+                    }
+                    if (ch.why.isNotBlank()) Text(ch.why, fontSize = 14.sp, lineHeight = 19.sp)
+                    if (ch.tradeoff.isNotBlank()) Caption("Trade-off: ${ch.tradeoff}")
+                    if (ch.ask.isNotBlank()) Caption("Ask your CPA / advisor: ${ch.ask}")
+                    if (ch.changeMyMind.isNotBlank()) Caption("What would change my mind: ${ch.changeMyMind}")
+                }
+            }
+        } else Caption(if (storyStatus == "writing") "Writing the advisor's view with today's story…" else "The advisor's \"What I'd change\" comes with the next story (or Refresh insights).")
+        if (c.items.isNotEmpty()) {
+            Text("Findings", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
+            (if (all) c.items else c.items.take(3)).forEach { ConcernItem(it, c.canSend, actions) }
+            if (c.items.size > 3) Chip(if (all) "Show top 3" else "Show all (${c.items.size})") { all = !all; ConcernsMemory.all = all }
+        }
+        actions.note?.let { Text(it, fontSize = 13.sp, color = SideCarColors.Amber) }
+        Caption("Recommendations, not personal tax or investment advice; check tax moves with your CPA. Cash yield used ~${"%.1f".format(c.cashYield)}%" +
+            (if (c.cashYieldMeasured) " (T-bills now)" else " (assumed)") + ". SideCar never trades: Workstream only records your decision.")
+    }
+}
+
+@Composable
+private fun ConcernItem(c: StConcern, canSend: Boolean, actions: ConcernActions) {
+    Row(Modifier.fillMaxWidth().background(SideCarColors.PanelBorder.copy(alpha = 0.45f))) {
+        Box(Modifier.width(4.dp).heightIn(min = 48.dp).background(severityColor(c.severity)))
+        Column(Modifier.weight(1f).padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                SmallChip(c.severity.uppercase(), severityColor(c.severity))
+                Text(c.title, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Text(c.detail, fontSize = 13.sp, color = SideCarColors.Muted, lineHeight = 18.sp)
+            Text("What I'd do: ${c.recommendation}", fontSize = 14.sp, lineHeight = 19.sp)
+            Caption(listOfNotNull(c.category, c.confidence.takeIf { it.isNotBlank() }?.let { "$it confidence" }, c.accounts.joinToString(", ").ifBlank { null }).joinToString(" · "))
+            val syms = c.holdings.distinctBy { it.symbol }.take(8)
+            if (syms.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                syms.forEach { h -> Chip(h.symbol) { actions.open(h.symbol, h.portfolioId) } }
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (c.sentAt != null) Chip("In Workstream · ${asOf(c.sentAt)?.removePrefix("as of ") ?: ""}", enabled = false) {}
+                else Chip(if (c.id in actions.sending) "Sending…" else "Send to Workstream", color = SideCarColors.Cobalt,
+                    enabled = canSend && c.id !in actions.sending) { actions.send(c.id) }
+                Chip("Dismiss 30 days") { actions.dismiss(c.id) }
+                Chip("Ask") { actions.ask(c) }
+            }
+        }
+    }
+}
+
+/** The whole Insights tab: stacked cards, two columns on tablets. Concerns first, then the narrative. */
+@Composable
+fun InsightsTab(info: StocksInfo, refreshNote: String?, onRefreshInsights: () -> Unit, onWorkStream: (() -> Unit)?, concernActions: ConcernActions? = null) {
     val ins = info.insights
     val cards = mutableListOf<@Composable () -> Unit>()
+    val concerns = ins.concerns
+    if (concerns != null && concernActions != null) cards += { ConcernsCard(concerns, ins.story?.status, concernActions) }
     cards += { StoryCard(info, refreshNote, onRefreshInsights) }
     cards += { TotalsCard(info) }
     if (ins.market != null) cards += { MarketCard(ins) }
@@ -187,11 +279,12 @@ fun InsightsTab(info: StocksInfo, refreshNote: String?, onRefreshInsights: () ->
     if (ins.performance != null) cards += { PerformanceCard(ins) }
     if (ins.market == null) cards += { LegacyMovers(ins) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (isWide() && cards.size > 2) {
-            cards[0]()
+        val full = if (concerns != null && concernActions != null) 2 else 1 // concerns and the story span the width
+        if (isWide() && cards.size > full + 1) {
+            cards.take(full).forEach { it() }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) { cards.drop(1).filterIndexed { i, _ -> i % 2 == 0 }.forEach { it() } }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) { cards.drop(1).filterIndexed { i, _ -> i % 2 == 1 }.forEach { it() } }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) { cards.drop(full).filterIndexed { i, _ -> i % 2 == 0 }.forEach { it() } }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) { cards.drop(full).filterIndexed { i, _ -> i % 2 == 1 }.forEach { it() } }
             }
         } else cards.forEach { it() }
         val foot = listOfNotNull(ins.source ?: "Tradier market data", asOf(info.asOf), ins.performance?.basis?.takeIf { it.isNotBlank() }).joinToString(" · ")

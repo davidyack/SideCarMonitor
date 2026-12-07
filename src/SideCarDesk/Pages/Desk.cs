@@ -36,6 +36,9 @@ public sealed class Desk(KioskClient client, AudioPlayer player, DispatcherQueue
     /// <summary>Opens another page by its tile name ("To-do", "Mail", ...), or "" for home, "Chat" for the chat.</summary>
     public void Open(string page) => open(page);
 
+    /// <summary>Opens the chat with this text in the box, ready to edit and send (e.g. Ask on a Stocks concern).</summary>
+    public Action<string>? AskInChat { get; set; }
+
     /// <summary>The window, for file pickers.</summary>
     public Microsoft.UI.WindowId WindowId { get; init; }
 

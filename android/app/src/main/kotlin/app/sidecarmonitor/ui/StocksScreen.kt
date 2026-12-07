@@ -111,6 +111,8 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
     // Tabs: Insights (default) | Accounts | Retirement; the last one is remembered for the app session.
     var tab by remember { mutableStateOf(StocksTabMemory.last) }
     var refreshNote by remember { mutableStateOf<String?>(null) }
+    var concernNote by remember { mutableStateOf<String?>(null) }
+    val concernSending = remember { androidx.compose.runtime.mutableStateListOf<String>() }
     var info by remember { mutableStateOf<StocksInfo?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var portfolioId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -314,9 +316,43 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
         }
     }
 
+    // Concerns: Send to Workstream is live only (a publish isn't retry-safe); Dismiss goes through the outbox.
+    val concernActions = ConcernActions(
+        send = { id ->
+            val k = vm.kiosk
+            if (k == null) concernNote = "Not paired"
+            else if (id !in concernSending) scope.launch {
+                concernSending.add(id)
+                concernNote = "Sending to Workstream…"
+                concernNote = k.stocksSendConcern(id) ?: "Sent to Workstream as a decision."
+                concernSending.remove(id)
+                reload++
+            }
+        },
+        dismiss = { id ->
+            val k = vm.kiosk
+            if (k == null) concernNote = "Not paired"
+            else scope.launch {
+                val r = k.stocksWrite("/api/stocks/insights/concerns/${java.net.URLEncoder.encode(id, "UTF-8")}/dismiss",
+                    kotlinx.serialization.json.buildJsonObject { put("device", kotlinx.serialization.json.JsonPrimitive("phone")) }, "Dismiss concern")
+                concernNote = when (r) {
+                    is Outbox.Result.Sent -> { reload++; "Dismissed for 30 days (it comes back sooner if the numbers change)." }
+                    is Outbox.Result.Offline -> "Dismissed · saved on the phone, it goes to the kiosk when it's back in reach"
+                    is Outbox.Result.Refused -> "Couldn't dismiss: ${r.reason}"
+                }
+            }
+        },
+        ask = { c -> vm.openChatWith(concernAskText(c), emptyList()) },
+        open = { sym, pid ->
+            val target = pid?.takeIf { p -> info?.portfolios?.any { it.id == p } == true } ?: info?.portfolios?.firstOrNull()?.id
+            if (target != null) { tab = StocksTab.Accounts; StocksTabMemory.last = tab; portfolioId = target; symbol = sym; form = ""; message = null }
+        },
+        note = concernNote, sending = concernSending.toSet(),
+    )
+
     val landing: @Composable () -> Unit = {
         StocksLanding(info, loadError, stale != null, message, portfolioId, tab, onTab = { tab = it; StocksTabMemory.last = it },
-            refreshNote = refreshNote, onRefreshInsights = { refreshInsights() }, onWorkStream = onWorkStream,
+            refreshNote = refreshNote, onRefreshInsights = { refreshInsights() }, onWorkStream = onWorkStream, concernActions = concernActions,
             onBack = onBack, onRefresh = { reload++ },
             onOpen = { portfolioId = it; symbol = null; form = ""; message = null },
             onAdd = { form = "newPortfolio"; message = null },
@@ -531,6 +567,7 @@ fun StockLine(values: List<Double>, color: Color, modifier: Modifier, baseline: 
 private fun StocksLanding(
     info: StocksInfo?, loadError: String?, savedCopy: Boolean, message: String?, selected: String?,
     tab: StocksTab, onTab: (StocksTab) -> Unit, refreshNote: String?, onRefreshInsights: () -> Unit, onWorkStream: (() -> Unit)?,
+    concernActions: ConcernActions? = null,
     onBack: () -> Unit, onRefresh: () -> Unit, onOpen: (String) -> Unit, onAdd: () -> Unit,
     retirement: @Composable () -> Unit = { RetirementTab() },
 ) {
@@ -551,7 +588,7 @@ private fun StocksLanding(
         Spacer(Modifier.height(8.dp))
         when {
             info == null || !info.available -> {}
-            tab == StocksTab.Insights -> InsightsTab(info, refreshNote, onRefreshInsights, onWorkStream)
+            tab == StocksTab.Insights -> InsightsTab(info, refreshNote, onRefreshInsights, onWorkStream, concernActions)
             tab == StocksTab.Retirement -> retirement()
             else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 info.portfolios.forEach { p -> PortfolioCard(p, p.id == selected) { onOpen(p.id) } }

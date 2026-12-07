@@ -246,6 +246,7 @@ public sealed partial class StocksPage
                 Btn("Go to Accounts", () => SetTab(StocksTab.Accounts), "\uE8A7", accent: true))));
             return;
         }
+        if (ConcernsPanel() is { } concerns) _insights.Children.Add(concerns);
         _insights.Children.Add(StoryPanel());
         _insights.Children.Add(SummaryStrip());
         var cards = new List<UIElement?> { MarketPanel(), AttributionPanel(), PerformancePanel(), ExposurePanel(), IncomePanel(), CalendarPanel(), MonitorPanel() };
@@ -258,6 +259,161 @@ public sealed partial class StocksPage
         if (When(Ins, "builtAt") is { } b) foot.Add("computed " + b.ToString("h:mm tt", Us));
         foot.Add("Account totals stay hidden until you click the eye; everything else is shown.");
         _insights.Children.Add(Muted(string.Join(" · ", foot.Where(s => !string.IsNullOrEmpty(s))), 12));
+    }
+
+    // ---- Concerns & recommended actions ----
+
+    private bool _concernsAll;
+    private readonly HashSet<string> _concernBusy = [];
+
+    private static string SeverityBrush(string? s) => s switch { "high" => "AlertBrush", "medium" => "WarnBrush", "low" => "AccentText", _ => "MutedText" };
+
+    private static Border Chip(string text, string brush) => new()
+    {
+        Background = Res(brush), CornerRadius = new CornerRadius(4), Padding = new Thickness(7, 1, 7, 2), VerticalAlignment = VerticalAlignment.Center,
+        Child = new TextBlock { Text = text, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = White },
+    };
+
+    /// <summary>
+    /// The top of Insights (from <c>insights.concerns</c>): the advisor's verdict and ranked "What I'd change", then the
+    /// rule findings by severity (top 3, then Show all), each with Send to Workstream (live, never resent), Dismiss
+    /// (outbox; hidden 30 days unless the numbers move) and Ask (opens the chat with the finding). Null from an older kiosk.
+    /// </summary>
+    private UIElement? ConcernsPanel()
+    {
+        if (Ins?["concerns"] is not JsonObject c) return null;
+        var items = Arr(c, "items").OfType<JsonNode>().ToList();
+        var sp = new StackPanel { Spacing = 10 };
+        if (Str(c, "verdict") is { Length: > 0 } verdict) sp.Children.Add(Heading(verdict, 18));
+        var changes = Arr(c, "changes").OfType<JsonNode>().ToList();
+        if (changes.Count > 0)
+        {
+            sp.Children.Add(Caps("What I'd change" + (When(c, "changesAsOf") is { } at ? " · " + (at.Date == DateTime.Today ? at.ToString("h:mm tt", Us) : at.ToString("ddd MMM d", Us)) : "")));
+            var n = 0;
+            foreach (var ch in changes)
+            {
+                n++;
+                var row = new StackPanel { Spacing = 3 };
+                var head = new Grid { ColumnSpacing = 10 };
+                head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                head.ColumnDefinitions.Add(new ColumnDefinition());
+                head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                head.Children.Add(Colored($"{n}.", "AccentText", 15));
+                var t = Body(Str(ch, "title") ?? "", 15);
+                t.FontWeight = FontWeights.SemiBold;
+                Grid.SetColumn(t, 1);
+                head.Children.Add(t);
+                var chip = Chip((Str(ch, "confidence") ?? "medium") + " confidence", Str(ch, "confidence") == "high" ? "AccentText" : "MutedText");
+                Grid.SetColumn(chip, 2);
+                head.Children.Add(chip);
+                row.Children.Add(head);
+                if (Str(ch, "why") is { Length: > 0 } why) row.Children.Add(Body(why, 13));
+                if (Str(ch, "tradeoff") is { Length: > 0 } to) row.Children.Add(Muted("Trade-off: " + to, 12));
+                if (Str(ch, "ask") is { Length: > 0 } ask) row.Children.Add(Muted("Ask your CPA / advisor: " + ask, 12));
+                if (Str(ch, "changeMyMind") is { Length: > 0 } cm) row.Children.Add(Muted("What would change my mind: " + cm, 12));
+                sp.Children.Add(row);
+            }
+        }
+        else sp.Children.Add(Muted(Str(Ins?["story"], "status") == "writing" ? "Writing the advisor's view with today's story…" : "The advisor's \"What I'd change\" comes with the next story (or Refresh insights).", 13));
+
+        if (items.Count > 0)
+        {
+            sp.Children.Add(Caps("Findings"));
+            foreach (var it in _concernsAll ? items : items.Take(3)) sp.Children.Add(ConcernCard(it, Flag(c, "canSend")));
+            if (items.Count > 3) sp.Children.Add(Btn(_concernsAll ? "Show top 3" : $"Show all ({items.Count})", () => { _concernsAll = !_concernsAll; Draw(); }));
+        }
+        else sp.Children.Add(Muted("Nothing needs attention right now.", 13));
+        var yieldNote = $"cash yield used ~{Dbl(c, "cashYield").ToString("0.0", Us)}%{(Flag(c, "cashYieldMeasured") ? " (T-bills now)" : " (assumed)")}";
+        sp.Children.Add(Muted($"Recommendations, not personal tax or investment advice; check tax moves with your CPA · {yieldNote} · SideCar never trades: Workstream only records your decision.", 12));
+
+        var counts = new[] { "high", "medium", "low", "info" }.Select(s => (s, k: items.Count(i => Str(i, "severity") == s))).Where(x => x.k > 0).Select(x => $"{x.k} {x.s}");
+        var subtitle = (items.Count == 0 ? "All clear" : string.Join(" · ", counts)) +
+                       $" · stocks {P1(D(c, "stockPct"))} vs ~{Dbl(c, "targetStockPct"):0}% target{(Flag(c, "targetFromPlan") ? " (your plan)" : " (default: set yours in Retirement)")}" +
+                       (Int(c, "dismissed") > 0 ? $" · {Int(c, "dismissed")} dismissed" : "");
+        var card = Panel("Concerns & recommended actions", sp, subtitle);
+        card.BorderBrush = Res("AccentText");
+        card.BorderThickness = new Thickness(2);
+        return card;
+    }
+
+    private UIElement ConcernCard(JsonNode c, bool canSend)
+    {
+        var id = Str(c, "id") ?? "";
+        var sev = Str(c, "severity") ?? "info";
+        var sp = new StackPanel { Spacing = 6, Padding = new Thickness(12, 8, 12, 10) };
+        var head = new Grid { ColumnSpacing = 10 };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition());
+        head.Children.Add(Chip(sev.ToUpperInvariant(), SeverityBrush(sev)));
+        var title = Body(Str(c, "title") ?? "", 15);
+        title.FontWeight = FontWeights.SemiBold;
+        Grid.SetColumn(title, 1);
+        head.Children.Add(title);
+        sp.Children.Add(head);
+        sp.Children.Add(Body(Str(c, "detail") ?? "", 13));
+        var rec = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 13, IsTextSelectionEnabled = true };
+        rec.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "What I'd do: ", FontWeight = FontWeights.SemiBold });
+        rec.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = Str(c, "recommendation") ?? "" });
+        sp.Children.Add(rec);
+        var accounts = Arr(c, "accounts").Select(a => a?.GetValue<string>()).Where(a => !string.IsNullOrEmpty(a)).ToList();
+        sp.Children.Add(Muted($"{Str(c, "category")} · {Str(c, "confidence")} confidence" + (accounts.Count > 0 ? " · " + string.Join(", ", accounts) : ""), 12));
+
+        var actions = new WrapPanel { Gap = 8 };
+        var held = Arr(_data, "portfolios").Select(p => Str(p, "id")).ToHashSet();
+        foreach (var h in Arr(c, "holdings").GroupBy(h => Str(h, "symbol")).Select(g => g.First()).Take(8))
+        {
+            var sym = Str(h, "symbol");
+            if (sym is null) continue;
+            var pid = Str(h, "portfolioId");
+            var b = Btn(sym, async () =>
+            {
+                if (pid is null || !held.Contains(pid)) { Desk.Say($"Open {sym} from its account on the Accounts tab."); return; }
+                OpenPortfolio(pid);
+                _symbol = sym;
+                _portfolio = null;
+                Draw();
+                await ReloadAsync();
+            });
+            ToolTipService.SetToolTip(b, $"Open {sym}");
+            actions.Children.Add(b);
+        }
+        if (When(c, "sentAt") is { } sent)
+            actions.Children.Add(Btn("In Workstream · " + (sent.Date == DateTime.Today ? sent.ToString("h:mm tt", Us) : sent.ToString("MMM d", Us)), () => Desk.Open("Workstream"), ""));
+        else
+        {
+            var send = Btn(_concernBusy.Contains(id) ? "Sending…" : "Send to Workstream", () => SendConcernAsync(id), "", accent: true);
+            send.IsEnabled = canSend && !KioskOffline && !_concernBusy.Contains(id);
+            ToolTipService.SetToolTip(send, !canSend ? "Workstream is turned off on the kiosk" : "A decision card with the proposed action recommended; approving only records your decision");
+            actions.Children.Add(send);
+        }
+        actions.Children.Add(Btn("Dismiss 30 days", async () =>
+        {
+            var r = await Desk.Send($"/api/stocks/insights/concerns/{Uri.EscapeDataString(id)}/dismiss", new JsonObject { ["device"] = "desk" }, "Dismiss", "Dismissed for 30 days (it comes back sooner if the numbers change).");
+            if (r.Accepted) await ReloadAsync();
+        }, ""));
+        if (Desk.AskInChat is { } ask)
+            actions.Children.Add(Btn("Ask", () => ask($"About my portfolio: \"{Str(c, "title")}\". {Str(c, "detail")} Your recommendation: {Str(c, "recommendation")} Walk me through it: is this the right move for me, what are the trade-offs, and exactly how would I do it?"), ""));
+        sp.Children.Add(actions);
+        return new Border { Child = sp, BorderBrush = Res(SeverityBrush(sev)), BorderThickness = new Thickness(4, 0, 0, 0), Background = Res("PanelBackground"), CornerRadius = new CornerRadius(4) };
+    }
+
+    private async Task SendConcernAsync(string id)
+    {
+        if (!_concernBusy.Add(id)) return;
+        Draw();
+        try
+        {
+            var (code, body) = await Client.PostOnceAsync($"/api/stocks/insights/concerns/{Uri.EscapeDataString(id)}/send", new JsonObject { ["device"] = "desk" }, TimeSpan.FromSeconds(120));
+            if (code is >= 200 and < 300)
+                Desk.Say(Flag(body, "alreadySent") ? "Already in Workstream." : Flag(body, "uncertain") ? "Workstream was slow to answer; check it there (it won't be sent again)." : "Sent to Workstream as a decision.");
+            else Desk.Say("Send to Workstream: " + (Str(body, "error") ?? (code == 404 ? "this kiosk needs an update" : $"the kiosk refused it ({code})")), error: true);
+        }
+        catch (Exception ex) when (ex is KioskOfflineException or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            Desk.Say("Send to Workstream: " + (ex is KioskOfflineException ? "the kiosk is out of reach" : ex.Message), error: true);
+        }
+        finally { _concernBusy.Remove(id); }
+        await ReloadAsync();
     }
 
     private UIElement StoryPanel()

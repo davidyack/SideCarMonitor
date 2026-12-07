@@ -363,6 +363,32 @@ public class PortfolioConcernsTests
     }
 
     [Fact]
+    public void Gateway_shape_of_the_shared_records_matches_the_phone_and_desk()
+    {
+        // The gateway serializes with the web defaults (camelCase); the phone's StConcernRef / StConcernOption / StChange
+        // and the desk read these names.
+        var web = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+        var json = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            holdings = new[] { new ConcernRef("LMT", "p1") },
+            options = new[] { new ConcernOption("a", "Trim LMT to 7%", "Sell half") },
+            changes = new[] { new InsightChange("t", "w", "o", "a", "high", "m") },
+        }, web);
+        var o = System.Text.Json.Nodes.JsonNode.Parse(json)!;
+        Assert.Equal("LMT", (string?)o["holdings"]![0]!["symbol"]);
+        Assert.Equal("p1", (string?)o["holdings"]![0]!["portfolioId"]);
+        Assert.Equal("Trim LMT to 7%", (string?)o["options"]![0]!["label"]);
+        Assert.Equal("Sell half", (string?)o["options"]![0]!["description"]);
+        foreach (var k in new[] { "title", "why", "tradeoff", "ask", "confidence", "changeMyMind" }) Assert.NotNull(o["changes"]![0]![k]);
+        // Marks round-trip in the insights cache.
+        var mark = System.Text.Json.JsonSerializer.Deserialize<ConcernMark>(System.Text.Json.JsonSerializer.Serialize(new ConcernMark { DismissedAt = new DateTime(2026, 12, 1), DismissedMagnitude = 14m }, web), web)!;
+        Assert.Equal(14m, mark.DismissedMagnitude);
+        // Stored changes come back (positional record).
+        var ch = System.Text.Json.JsonSerializer.Deserialize<InsightChange>(System.Text.Json.JsonSerializer.Serialize(new InsightChange("t", "w", "o", "a", "low", "m"), web), web)!;
+        Assert.Equal("low", ch.Confidence);
+    }
+
+    [Fact]
     public void Ask_text_carries_the_finding()
     {
         var t = PortfolioConcerns.AskText("LMT is too big", "14% of the IRA.", "Trim to 7%.");
