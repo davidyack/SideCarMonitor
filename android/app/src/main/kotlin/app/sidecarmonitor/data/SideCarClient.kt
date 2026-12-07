@@ -300,7 +300,9 @@ data class ChatEvent(val type: String, val id: String?, val text: String?, val n
  * carries the pairing key. Tries the home address first, then Tailscale.
  */
 class SideCarClient(private val pairing: Pairing) {
-    private val json = Json { ignoreUnknownKeys = true }
+    // coerceInputValues: a null (or unknown enum value) the kiosk sends for a field the app treats as required uses that
+    // field's default instead of throwing and crashing the screen.
+    private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
     private val client: OkHttpClient
     @Volatile private var base: String = pairing.addresses.first()
 

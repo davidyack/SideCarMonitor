@@ -413,7 +413,7 @@ data class StMissing(val symbol: String = "", val name: String? = null, val kind
 @Serializable
 data class StMissingReply(val ok: Boolean = false, val missing: List<StMissing> = emptyList())
 
-private val missingJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+private val missingJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
 /**
  * Before a replace-mode save: the portfolio's holdings this import leaves out (`POST /api/stocks/portfolios/{id}/import/missing`
