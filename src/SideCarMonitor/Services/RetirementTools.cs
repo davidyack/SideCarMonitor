@@ -97,12 +97,27 @@ public sealed class RetirementTools(RetirementService svc)
             ["household"] = new JsonObject { ["married"] = r.Household.Married, ["state"] = r.Household.State, ["people"] = people, ["planYears"] = $"{r.Household.StartYear}-{r.Household.EndYear}" },
             ["headline"] = new JsonObject
             {
-                ["successProbability"] = h.Success, ["band"] = $"{h.SuccessLow:P0}-{h.SuccessHigh:P0}", ["parametric"] = h.ParametricSuccess, ["historicalBootstrap"] = h.HistoricalSuccess,
+                ["successProbability"] = h.Success, ["rangeAcrossReturnModels"] = $"{h.SuccessLow:P0}-{h.SuccessHigh:P0}", ["samplingErrorPlusMinus"] = h.SamplingError,
+                ["parametric"] = h.ParametricSuccess, ["historicalBlockBootstrap"] = h.HistoricalSuccess,
                 ["paths"] = h.Paths, ["verdict"] = h.Verdict, ["canRetireAnswer"] = h.CanRetireAnswer, ["earliestRetireAgeAt85pct"] = h.EarliestRetireAge,
                 ["plannedSpending"] = h.CurrentSpending, ["essentialSpending"] = p.EssentialSpending, ["discretionarySpending"] = p.DiscretionarySpending,
                 ["sustainableSpending80pct"] = h.SustainableSpending80, ["sustainableSpending90pct"] = h.SustainableSpending90,
                 ["guaranteedIncome"] = h.GuaranteedIncome, ["essentialNeedInclHealthcare"] = h.EssentialNeed, ["essentialCoveredByGuaranteedPct"] = h.EssentialCoveredPct,
                 ["lifetimeTax"] = h.LifetimeTax, ["lifetimeIrmaa"] = h.LifetimeIrmaa, ["effectiveTaxRate"] = h.EffectiveTaxRate,
+            },
+            ["dataWarnings"] = new JsonArray(h.Warnings.Select(x => (JsonNode)x).ToArray()),
+            ["thisYearByDec31"] = new JsonObject
+            {
+                ["year"] = r.ThisYear.Year, ["daysLeft"] = r.ThisYear.DaysLeft, ["rothConversion"] = r.ThisYear.RothConversion, ["conversionTax"] = r.ThisYear.ConversionTax,
+                ["conversionTaxRate"] = r.ThisYear.ConversionRate, ["rmdWholeYear"] = r.ThisYear.Rmd, ["qcd"] = r.ThisYear.Qcd, ["zeroPctGainRoom"] = r.ThisYear.GainHarvestRoom,
+                ["taxableIncome"] = r.ThisYear.TaxableIncome, ["magi"] = r.ThisYear.Magi, ["trueMarginalRate"] = r.ThisYear.MarginalRate, ["bracket"] = r.ThisYear.Bracket,
+                ["irmaaHeadroom"] = r.ThisYear.IrmaaHeadroom, ["notes"] = new JsonArray(r.ThisYear.Notes.Select(n => (JsonNode)n).ToArray()),
+            },
+            ["rollingHistoricalPeriods"] = new JsonObject
+            {
+                ["periods"] = r.Rolling.Periods, ["survived"] = r.Rolling.Survived, ["successRate"] = r.Rolling.SuccessRate, ["startYears"] = $"{r.Rolling.FirstStart}-{r.Rolling.LastStart}",
+                ["worst"] = new JsonArray(r.Rolling.Worst.Select(w => (JsonNode)new JsonObject { ["startYear"] = w.StartYear, ["survives"] = w.Survives, ["runsOutAtAge"] = w.RuinAge }).ToArray()),
+                ["note"] = r.Rolling.Note,
             },
             ["accountMix"] = new JsonArray(r.Buckets.Select(b => (JsonNode)new JsonObject { ["type"] = b.Label, ["pctOfInvestable"] = b.Pct }).ToArray()),
             ["allocation"] = JsonSerializer.SerializeToNode(new { r.Allocation.Us, r.Allocation.Intl, r.Allocation.Bonds, r.Allocation.Cash, r.Allocation.Note }, RetirementProfile.Json),
@@ -120,7 +135,7 @@ public sealed class RetirementTools(RetirementService svc)
             },
             ["rothConversions"] = new JsonObject
             {
-                ["recommended"] = r.Roth.Recommended, ["window"] = r.Roth.Window, ["thisYearAmount"] = r.Roth.ThisYearAmount, ["thisYearTax"] = r.Roth.ThisYearTax,
+                ["recommended"] = r.Roth.Recommended, ["window"] = r.Roth.Window, ["thisYearAmount"] = r.Roth.ThisYearAmount, ["thisYearTax"] = r.Roth.ThisYearTax, ["thisYearTaxRate"] = r.Roth.ThisYearRate,
                 ["strategies"] = new JsonArray(r.Roth.Strategies.Select(s => (JsonNode)new JsonObject
                 {
                     ["id"] = s.Id, ["name"] = s.Name, ["totalConverted"] = s.TotalConverted, ["lifetimeTax"] = s.LifetimeTax, ["irmaa"] = s.LifetimeIrmaa,

@@ -152,11 +152,13 @@ public sealed class RetirementAdvisor
 
             Structure (use these headings):
             # Retirement Plan — <Month Year>
-            ## Executive summary — 4-6 sentences: can they retire when planned, probability of success with the band, the
-               single biggest lever, the biggest risk, and what to do this year.
+            ## Executive summary — 4-6 sentences: can they retire when planned, probability of success with the range across
+               return models (not a confidence interval), the single biggest lever, the biggest risk, and what to do this year.
+               If dataWarnings isn't empty, say first which inputs were assumed and that the numbers firm up once they're entered.
             ## Where you stand — success (parametric vs historical), essential spending covered by guaranteed income,
                sustainable spending at 80% / 90% vs planned, lifetime tax and effective rate, account mix by tax type (percent).
-            ## Key risks — from the stress tests (sequence of returns: 1966/1973/2008; inflation; healthcare; long-term care;
+            ## Key risks — from the stress tests and the rolling historical periods (every actual start year; overlapping, so a
+               stress view, not a probability) (sequence of returns: 1966/1973/2008; inflation; healthcare; long-term care;
                longevity; early death of either spouse — survivor brackets and Social Security), each with its success rate.
             ## Recommendations — a numbered, prioritized list. For each: what, why, the dollar or tax impact (line items such as
                a conversion amount, tax saved, after-tax gain over the plan), when, and who to involve (CPA / estate attorney /
@@ -165,6 +167,8 @@ public sealed class RetirementAdvisor
                income, the cash bucket / CD ladder, asset location and allocation vs glide path, tax-loss / 0% gain harvesting,
                giving (QCD / bunching), HSA, Medicare timing, insurance / LTC, estate documents and beneficiaries — only where
                the facts show something worth doing.
+            ## By December 31 — from thisYearByDec31 (whole-year income): the conversion with its tax and true rate, the
+               year's RMD / QCD, 0% gain room, IRMAA headroom. Skip if nothing is due.
             ## Next 12 months — a dated action calendar (table: date, action, who).
             ## Take to your CPA / attorney — bullet list of specific questions.
             ## Assumptions — inflation, healthcare inflation, returns, tax tables year, and what's not modeled.
