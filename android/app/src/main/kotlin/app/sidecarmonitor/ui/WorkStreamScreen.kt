@@ -97,7 +97,9 @@ fun WorkStreamScreen(vm: AppViewModel, focusId: String? = null, onFocused: () ->
         if (busy) return
         scope.launch {
             busy = true
-            val error = vm.kiosk?.workStreamAction(card.id, action, option) ?: "Not paired"
+            // workStreamAction returns null on success, so "not paired" must be checked separately.
+            val k = vm.kiosk
+            val error = if (k == null) "Not paired" else k.workStreamAction(card.id, action, option)
             busy = false
             if (error == null) {
                 message = "$label: ${card.title}"
