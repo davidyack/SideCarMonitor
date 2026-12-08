@@ -549,9 +549,10 @@ private fun DetailRow(label: String, value: String) {
 }
 
 @Composable
-fun SettingsScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onScan: () -> Unit, onUnpair: () -> Unit, onBack: () -> Unit) {
+fun SettingsScreen(state: UiState, vm: app.sidecarmonitor.AppViewModel, onScan: () -> Unit, onUnpair: () -> Unit,
+                   onOpenNote: (app.sidecarmonitor.data.NoteFocus) -> Unit = {}, onBack: () -> Unit) {
     var showScheduled by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    if (showScheduled) { ScheduledScreen(vm) { showScheduled = false }; return }
+    if (showScheduled) { ScheduledScreen(vm, onOpenNote = { showScheduled = false; onOpenNote(it) }) { showScheduled = false }; return }
     Column(Modifier.fillMaxSize()) {
         PageHeader("Settings", onBack)
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

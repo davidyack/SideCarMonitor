@@ -89,7 +89,7 @@ import java.io.File
  * [NoteSync] keeps in step with the kiosk's master copy; edits save as you type and sync a few seconds later.
  */
 @Composable
-fun NotesScreen(onBack: () -> Unit) {
+fun NotesScreen(focus: app.sidecarmonitor.data.NoteFocus? = null, onFocused: () -> Unit = {}, onBack: () -> Unit) {
     val context = LocalContext.current
     val store = remember { NoteStore(context) }
     var version by remember { mutableIntStateOf(0) } // bumped after every change, to redraw the tree
@@ -138,6 +138,32 @@ fun NotesScreen(onBack: () -> Unit) {
         if (openPath == from) openPath = to
     }
     LaunchedEffect(syncMessage) { syncMessage?.let { message = it; NoteSync.clearMessage() } }
+    // Open a given note (a "Brief ready" notification or a brief's Open note): once restored, wait for a sync to bring it
+    // in (up to ~20 s), found by path, else by id; if it still isn't here, its folder opens instead.
+    LaunchedEffect(focus, restored) {
+        val f = focus ?: return@LaunchedEffect
+        if (!restored) return@LaunchedEffect
+        var found: File? = null
+        for (i in 0 until 10) {
+            found = withContext(Dispatchers.IO) { runCatching { findNote(store, f) }.getOrNull() }
+            if (found != null) break
+            if (i == 0) NoteSync.syncSoon(context, 0)
+            kotlinx.coroutines.delay(2_000)
+        }
+        val note = found
+        if (note != null) {
+            var d = note.parentFile
+            while (d != null && d.path.length > store.root.path.length) { if (d.path !in expanded) expanded.add(d.path); d = d.parentFile }
+            openPath = note.path
+            showTree = true
+        } else {
+            val folder = f.path?.substringBeforeLast('/', "")?.takeIf { it.isNotEmpty() }?.let { File(store.root, it) }
+            if (folder != null && folder.isDirectory && folder.path !in expanded) expanded.add(folder.path)
+            openPath = null
+            message = "That note hasn't reached this phone yet; it will show here once Notes syncs."
+        }
+        onFocused()
+    }
     fun attempt(act: () -> Unit) = runCatching(act).onFailure { message = "Notes: ${it.message}" }.isSuccess
 
     val tree: @Composable (Modifier) -> Unit = { m ->
@@ -177,6 +203,17 @@ private fun relativeTo(store: NoteStore, f: File): String? {
     val root = store.root.canonicalPath
     val p = runCatching { f.canonicalPath }.getOrNull() ?: return null
     return if (p.startsWith(root + File.separator)) p.substring(root.length + 1) else null
+}
+
+/** A note asked for by path (relative to the notes folder; never outside it), else by its id. */
+private fun findNote(store: NoteStore, f: app.sidecarmonitor.data.NoteFocus): File? {
+    val rel = f.path?.takeIf { it.isNotBlank() && !it.contains("..") && it.endsWith(".md") }
+    if (rel != null) {
+        val byPath = File(store.root, rel)
+        if (byPath.isFile && (f.id == null || runCatching { store.read(byPath).id }.getOrNull() == f.id)) return byPath
+    }
+    val id = f.id ?: return null
+    return store.allNotes().map { it.file }.firstOrNull { file -> runCatching { store.read(file).id }.getOrNull() == id }
 }
 
 /** The note that was open last time: by its saved path, else found again by its id (moved or renamed elsewhere). */

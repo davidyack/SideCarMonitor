@@ -24,7 +24,8 @@ import java.util.concurrent.TimeUnit
 /**
  * Results of scheduled jobs that should reach the phone (deliver "workstream+phone"): every 15 minutes and when the app
  * opens, read the kiosk's /api/scheduled and post one notification per new result from the last 3 hours (each run has
- * its own lastRunId). The full result is in Workstream on the kiosk.
+ * its own lastRunId). The full result is in Workstream on the kiosk. Research briefs (kind "brief") say "Brief ready: ..."
+ * with the brief's bottom line, and a tap opens Notes on the saved brief.
  */
 object ScheduledResults {
     private const val CHANNEL = "sidecar-results"
@@ -45,16 +46,24 @@ object ScheduledResults {
             })
     }
 
-    internal fun post(context: Context, runId: String, title: String, detail: String) {
+    internal fun post(context: Context, runId: String, title: String, detail: String, notePath: String? = null, noteId: String? = null) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         ensureChannel(context)
-        val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val brief = notePath != null || noteId != null
+        val intent = Intent(context, MainActivity::class.java)
+        if (brief) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            notePath?.let { intent.putExtra(MainActivity.EXTRA_NOTE_PATH, it) }
+            noteId?.let { intent.putExtra(MainActivity.EXTRA_NOTE_ID, it) }
+        }
+        val open = PendingIntent.getActivity(context, if (brief) 60_000 + (runId.hashCode() and 0x7fff) else 0, intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(detail)
             .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
-            .setSubText("Scheduled job")
+            .setSubText(if (brief) "Research brief" else "Scheduled job")
             .setAutoCancel(true)
             .setContentIntent(open)
             .build()
@@ -73,7 +82,11 @@ class ScheduledResultWorker(context: Context, params: WorkerParameters) : Corout
                 it.lastRun != null && WeatherAlerts.isRecent(it.lastRun)
         }
         for (j in fresh.filter { it.lastRunId !in notified })
-            ScheduledResults.post(applicationContext, j.lastRunId, j.lastResult.ifBlank { j.title }, j.lastBody.ifBlank { "Open Workstream on SideCar for the result." })
+            if (j.isBrief)
+                ScheduledResults.post(applicationContext, j.lastRunId, j.lastResult.ifBlank { "Brief ready: ${j.topic ?: j.title}" },
+                    j.lastBody.ifBlank { "Saved in Notes › Agent briefs." }, j.lastNotePath ?: "Agent briefs/", j.lastNoteId)
+            else
+                ScheduledResults.post(applicationContext, j.lastRunId, j.lastResult.ifBlank { j.title }, j.lastBody.ifBlank { "Open Workstream on SideCar for the result." })
         prefs.edit().putStringSet("notified", fresh.map { it.lastRunId }.toSet()).apply()
         return Result.success()
     }

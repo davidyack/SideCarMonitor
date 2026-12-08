@@ -37,7 +37,7 @@ import kotlinx.coroutines.launch
  * result goes and the last result. Cancel asks first and goes through the Outbox (sent when the kiosk is back).
  */
 @Composable
-fun ScheduledScreen(vm: AppViewModel, onBack: () -> Unit) {
+fun ScheduledScreen(vm: AppViewModel, onOpenNote: (app.sidecarmonitor.data.NoteFocus) -> Unit = {}, onBack: () -> Unit) {
     var info by remember { mutableStateOf<ScheduledInfo?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -84,7 +84,10 @@ fun ScheduledScreen(vm: AppViewModel, onBack: () -> Unit) {
                     Modifier.padding(8.dp), color = SideCarColors.Muted)
             jobs.forEach { j ->
                 Column(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(j.title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = if (j.status == "active") androidx.compose.ui.graphics.Color.White else SideCarColors.Muted)
+                    androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        if (j.isBrief) Text("Brief", Modifier.background(SideCarColors.Mauve).padding(horizontal = 8.dp, vertical = 2.dp), fontSize = 12.sp)
+                        Text(j.title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = if (j.status == "active") androidx.compose.ui.graphics.Color.White else SideCarColors.Muted)
+                    }
                     val cancelQueued = j.status == "active" && j.id in queuedCancels
                     val whenText = if (cancelQueued) "Cancel queued · it goes when the kiosk is back" else when (j.status) {
                         "active" -> "Next: ${j.nextRunText ?: "—"}"
@@ -92,13 +95,17 @@ fun ScheduledScreen(vm: AppViewModel, onBack: () -> Unit) {
                         "missed" -> "Missed (the kiosk was off)"
                         else -> "Done"
                     }
-                    Text(listOf(whenText, j.repeats, j.deliverText).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 13.sp, color = SideCarColors.Muted)
+                    val repeats = if (j.isBrief) (if (j.repeat.isNotBlank()) j.cadence.orEmpty() else "") else j.repeats
+                    Text(listOf(whenText, repeats, j.deliverText).filter { it.isNotBlank() }.joinToString(" · "), fontSize = 13.sp, color = SideCarColors.Muted)
                     if (j.originalRequest.isNotBlank()) Text("You asked: “${j.originalRequest}”", fontSize = 13.sp, color = SideCarColors.Muted)
                     if (j.lastResult.isNotBlank()) {
                         TickerText("Last (${j.lastRunText ?: ""}): ${j.lastResult}", fontSize = 13.sp,
                             color = if (j.lastStatus == "error" || j.lastStatus == "missed") SideCarColors.Alert else SideCarColors.Muted)
                         if (j.lastBody.isNotBlank()) TickerText(j.lastBody, fontSize = 14.sp)
                     }
+                    if (j.isBrief && (j.lastNotePath != null || j.lastNoteId != null))
+                        Text("Open note", Modifier.heightIn(min = 48.dp).background(SideCarColors.Teal).clickable { onOpenNote(app.sidecarmonitor.data.NoteFocus(j.lastNotePath, j.lastNoteId)) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp), fontSize = 15.sp)
                     if (j.status == "active" && !cancelQueued)
                         Text("Cancel", Modifier.heightIn(min = 48.dp).background(SideCarColors.Steel).clickable { confirm = j }
                             .padding(horizontal = 16.dp, vertical = 12.dp), fontSize = 15.sp)

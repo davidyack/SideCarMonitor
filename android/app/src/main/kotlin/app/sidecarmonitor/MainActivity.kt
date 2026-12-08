@@ -65,7 +65,7 @@ class MainActivity : ComponentActivity() {
         app.sidecarmonitor.reminders.ScheduledResults.schedule(this)
         app.sidecarmonitor.reminders.WorkStreamAlerts.schedule(this)
         app.sidecarmonitor.reminders.MarketAlerts.schedule(this)
-        if (savedInstanceState == null) { handleShare(intent); handleWorkStream(intent); handleMarketMove(intent) }
+        if (savedInstanceState == null) { handleShare(intent); handleWorkStream(intent); handleMarketMove(intent); handleNote(intent) }
         setContent {
             SideCarTheme {
               // Surface sets the default text/icon color (white) for everything inside.
@@ -113,6 +113,17 @@ class MainActivity : ComponentActivity() {
                         stocksFocus = app.sidecarmonitor.ui.StocksFocus("", null, tab = "insights")
                         screen = Screen.Stocks
                         marketMoveFocus.value = false
+                    }
+                }
+
+                // A "Brief ready" notification (or a brief's Open note on the Scheduled screen): Notes opens on that note.
+                val noteOpen by noteFocus
+                androidx.compose.runtime.LaunchedEffect(noteOpen) {
+                    if (noteOpen != null) {
+                        if (state.assistantOpen) vm.closeAssistant()
+                        if (state.openTask != null) vm.closeTask()
+                        switcherOpen = false
+                        screen = Screen.Notes
                     }
                 }
 
@@ -203,7 +214,7 @@ class MainActivity : ComponentActivity() {
                                 else if (state.openTask != null) taskDetail(closeTask)
                                 else taskList()
                             Screen.Activity -> ActivityScreen(state, vm::snapshot, vm::eventSnapshot, vm::clearActivity) { screen = Screen.Home }
-                            Screen.Notes -> app.sidecarmonitor.ui.NotesScreen { screen = Screen.Home }
+                            Screen.Notes -> app.sidecarmonitor.ui.NotesScreen(focus = noteOpen, onFocused = { noteFocus.value = null }) { screen = Screen.Home }
                             Screen.WorkStream -> app.sidecarmonitor.ui.WorkStreamScreen(vm, focusId = wsFocus, onFocused = { workStreamFocus.value = null },
                                 onOpenTarget = { t ->
                                     // Open in SideCar: the card's source on Stocks (a drill-down, Insights, Retirement or a holding).
@@ -229,7 +240,8 @@ class MainActivity : ComponentActivity() {
                                     Screen.Mail -> app.sidecarmonitor.ui.MailScreen(vm) { screen = Screen.Home }
                                     Screen.Car -> app.sidecarmonitor.ui.CarScreen(vm) { screen = Screen.Home }
                                     Screen.LinkedIn -> LinkedInScreen(vm) { screen = Screen.Home }
-                                    Screen.Settings -> SettingsScreen(state, vm, onScan = ::scan, onUnpair = vm::unpair) { screen = Screen.Home }
+                                    Screen.Settings -> SettingsScreen(state, vm, onScan = ::scan, onUnpair = vm::unpair,
+                                        onOpenNote = { noteFocus.value = it }) { screen = Screen.Home }
                                     else -> {}
                                 }
                             }
@@ -301,6 +313,19 @@ class MainActivity : ComponentActivity() {
         handleShare(intent)
         handleWorkStream(intent)
         handleMarketMove(intent)
+        handleNote(intent)
+    }
+
+    /** Set when a "Brief ready" notification opened the app: the note to show on Notes (cleared once it's open). */
+    private val noteFocus = mutableStateOf<app.sidecarmonitor.data.NoteFocus?>(null)
+
+    private fun handleNote(intent: android.content.Intent?) {
+        intent ?: return
+        val path = intent.getStringExtra(EXTRA_NOTE_PATH)
+        val id = intent.getStringExtra(EXTRA_NOTE_ID)
+        if (path == null && id == null) return
+        intent.removeExtra(EXTRA_NOTE_PATH); intent.removeExtra(EXTRA_NOTE_ID)
+        noteFocus.value = app.sidecarmonitor.data.NoteFocus(path, id)
     }
 
     /** Set when a market move notification opened the app: show Stocks on Insights (cleared once shown). */
@@ -336,6 +361,8 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_SHARE_IMAGES = "shareImages"
         const val EXTRA_WORKSTREAM_CARD = "workstreamCard"
         const val EXTRA_STOCKS_INSIGHTS = "stocksInsights"
+        const val EXTRA_NOTE_PATH = "notePath"
+        const val EXTRA_NOTE_ID = "noteId"
     }
     override fun onStop() { super.onStop(); vm.stopPolling() }
 }
