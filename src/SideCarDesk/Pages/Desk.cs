@@ -40,6 +40,10 @@ public sealed class Desk(KioskClient client, AudioPlayer player, DispatcherQueue
     /// <c>sidecarTarget</c> (drill / concern / stocks / retirement / holding); the window opens Stocks there.</summary>
     public Action<string, string>? OpenInSideCar { get; set; }
 
+    /// <summary>Opens the Notes page on a note synced from the kiosk: (kiosk note id, path relative to the notes folder,
+    /// e.g. "Agent briefs/AI chips — Dec 8, 2026.md"); either may be null. A research brief's Open note.</summary>
+    public Action<string?, string?>? OpenNote { get; set; }
+
     /// <summary>Opens the chat with this text in the box, ready to edit and send (e.g. Ask on a Stocks concern).</summary>
     public Action<string>? AskInChat { get; set; }
 

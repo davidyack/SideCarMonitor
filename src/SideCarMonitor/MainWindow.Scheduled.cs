@@ -24,6 +24,8 @@ public sealed partial class MainWindow
             AddActivity = (what, detail) => DispatcherQueue.TryEnqueue(() =>
                 AddFeedEvent(MotionEvent.House("sidecar", "Scheduled job", what, "", DateTime.Now, detail, alert: true))),
             Speak = SpeakScheduledResult,
+            AddBriefActivity = (what, detail) => DispatcherQueue.TryEnqueue(() =>
+                AddFeedEvent(MotionEvent.House("sidecar", "Research brief", what, "", DateTime.Now, detail, alert: true))),
             // Research briefs are saved as notes from a background thread: the store is made here, on the UI thread.
             Notes = () => _notes,
             Sensitive = () =>

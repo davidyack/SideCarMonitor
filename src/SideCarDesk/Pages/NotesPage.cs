@@ -123,8 +123,45 @@ public sealed class NotesPage(Desk desk) : DeskPage(desk)
     {
         if (!_drawn) { RestoreView(); Watch(); _drawn = true; }
         HookSync();
-        _ = Desk.Notes?.SyncAsync();
+        if (_focus is not null) _ = FocusAsync();
+        else _ = Desk.Notes?.SyncAsync();
         return Task.CompletedTask;
+    }
+
+    // ---- Open a given note (a research brief from the Scheduled page or a "Brief ready" toast) ----
+
+    private (string? Id, string? Path)? _focus;
+
+    /// <summary>Opens this note once the page loads: by its kiosk id, else its path relative to the notes folder. A
+    /// brief that hasn't synced yet is waited for (one sync); if it's still not there, its folder opens instead.</summary>
+    public void Focus(string? id, string? relPath) => _focus = (id, relPath);
+
+    private async Task FocusAsync()
+    {
+        if (_focus is not { } f) return;
+        _focus = null;
+        var path = Find(f.Id, f.Path);
+        if (path is null)
+        {
+            try { if (Desk.Notes is { } sync) await sync.SyncAsync(); } catch (Exception) { }
+            path = Find(f.Id, f.Path);
+        }
+        if (path is not null) { ExpandTo(path); Draw(); Open(path); return; }
+        var folder = f.Path is { } p && p.Contains('/') ? Abs(p[..p.LastIndexOf('/')]) : null;
+        if (folder is not null && Directory.Exists(folder)) { ExpandTo(folder); _expanded.Add(folder); Draw(); Select(folder); }
+        Desk.Say("That note hasn't reached this PC yet; it will show in Notes once it syncs.");
+    }
+
+    private string? Find(string? id, string? relPath)
+    {
+        try
+        {
+            if (!string.IsNullOrEmpty(relPath) && !relPath.Contains("..") && Abs(relPath) is var hint && File.Exists(hint)
+                && (string.IsNullOrEmpty(id) || SafeId(hint) == id)) return hint;
+            if (!string.IsNullOrEmpty(id)) return NoteStore.AllNotes(_store.Tree()).Select(i => i.Path).FirstOrDefault(p => SafeId(p) == id);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+        return null;
     }
 
     public override void Hidden() => Post(new JsonObject { ["type"] = "flush" });

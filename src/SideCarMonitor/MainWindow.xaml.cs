@@ -2244,7 +2244,7 @@ public sealed partial class MainWindow : Window
         activity = _events.Where((e, i) => i < 80 || e.Worth).Take(160).Select(e => new
         {
             id = e.Id, camera = e.CameraName, kind = e.Label, start = e.Start, active = e.IsActive, duration = e.DurationText,
-            ai = e.VerdictText, attention = e.Verdict?.AttentionLabel ?? (e.Alert ? (e.Source switch { "weather" => "Weather alert", "stocks" => "Market move", _ => "Look now" }) : ""),
+            ai = e.VerdictText, attention = e.Verdict?.AttentionLabel ?? (e.Alert ? (e.Source switch { "weather" => "Weather alert", "stocks" => "Market move", "sidecar" when e.CameraName == "Research brief" => "Brief ready", _ => "Look now" }) : ""),
             alert = e.Alert, worth = e.Worth, source = e.Source, cleared = e.Cleared, detail = e.Detail,
             description = e.HasDescription ? e.Description : null,
             snapshots = e.Snapshots.ToArray(),

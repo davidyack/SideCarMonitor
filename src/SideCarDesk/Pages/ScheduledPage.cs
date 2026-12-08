@@ -48,8 +48,21 @@ public sealed class ScheduledPage(Desk desk) : DeskPage(desk)
         var status = Str(j, "status") ?? "";
         var when = status == "active" ? "Next: " + (Str(j, "nextRunText") ?? "—")
             : status switch { "cancelled" => "Cancelled", "missed" => "Missed (the kiosk was off)", _ => "Done" };
-        var meta = string.Join(" · ", new[] { when, Str(j, "repeats"), Str(j, "deliverText") }.Where(s => !string.IsNullOrEmpty(s)));
-        var stack = Stack(4, Heading(Str(j, "title") ?? "", 17), Muted(meta, 13));
+        var brief = Str(j, "kind") == "brief";
+        var repeats = brief ? (string.IsNullOrEmpty(Str(j, "repeat")) ? "" : Str(j, "cadence")) : Str(j, "repeats");
+        var meta = string.Join(" · ", new[] { when, repeats, Str(j, "deliverText") }.Where(s => !string.IsNullOrEmpty(s)));
+        var heading = Heading(Str(j, "title") ?? "", 17);
+        UIElement top = heading;
+        if (brief)
+        {
+            var badge = new Border
+            {
+                Background = Res("TileMauve"), CornerRadius = new CornerRadius(4), Padding = new Thickness(8, 1, 8, 2), VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = "Brief", FontSize = 12, Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.White) },
+            };
+            top = Ui.Row(badge, heading);
+        }
+        var stack = Stack(4, top, Muted(meta, 13));
         if (Str(j, "originalRequest") is { Length: > 0 } asked) stack.Children.Add(Muted($"You asked: “{asked}”", 13));
         if (Str(j, "lastResult") is { Length: > 0 } last)
         {
@@ -57,6 +70,13 @@ public sealed class ScheduledPage(Desk desk) : DeskPage(desk)
             if (Str(j, "lastStatus") is "error" or "missed") line.Foreground = Res("AlertBrush");
             stack.Children.Add(line);
             if (Str(j, "lastBody") is { Length: > 0 } body) stack.Children.Add(TickerText.Tick(Body(body, 14)));
+        }
+        var buttons = new List<UIElement>();
+        if (brief && (Str(j, "lastNoteId") is { Length: > 0 } || Str(j, "lastNotePath") is { Length: > 0 }))
+        {
+            var noteId = Str(j, "lastNoteId");
+            var notePath = Str(j, "lastNotePath");
+            buttons.Add(Btn("Open note", () => Desk.OpenNote?.Invoke(noteId, notePath), glyph: "\uE8A5"));
         }
         if (status == "active")
         {
@@ -71,6 +91,7 @@ public sealed class ScheduledPage(Desk desk) : DeskPage(desk)
                     catch (Exception ex) when (ex is Services.KioskOfflineException or InvalidOperationException or System.Text.Json.JsonException or HttpRequestException) { }
             }, glyph: "")));
         }
+        if (buttons.Count > 0) stack.Children.Add(Actions([.. buttons]));
         var card = Card(stack);
         card.Opacity = status == "active" ? 1 : 0.7;
         return card;

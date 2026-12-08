@@ -18,6 +18,8 @@ public sealed partial class ScheduledJobs
 {
     /// <summary>The kiosk's notes master copy (null when the notes folder can't be used). Any thread.</summary>
     public Func<NoteStore?>? Notes { get; set; }
+    /// <summary>Adds the "Brief ready" Activity item (any thread): (headline, detail). Falls back to <see cref="AddActivity"/>.</summary>
+    public Action<string, string>? AddBriefActivity { get; set; }
     /// <summary>Account and portfolio totals to mask in brief text (any thread).</summary>
     public Func<IReadOnlyList<decimal>>? Sensitive { get; set; }
 
@@ -168,7 +170,7 @@ public sealed partial class ScheduledJobs
 
             // Activity (worth a look) on the kiosk, phone and desk; with the whole text when there's no note.
             var where = note is not null ? $"\nNotes › {ResearchBriefRules.Folder} › {note.Title}" : "";
-            AddActivity?.Invoke($"Brief ready: {name}" + (brief.NoMaterialChange ? " (no material change)" : ""),
+            (AddBriefActivity ?? AddActivity)?.Invoke($"Brief ready: {name}" + (brief.NoMaterialChange ? " (no material change)" : ""),
                 note is not null ? bottom + where : ScheduledJobRules.Short(VoiceService.PlainText(md), 1500));
             to += (to.Length > 0 ? "+" : "") + "activity";
             if (job.ToPhone) to += "+phone"; // the phone reads /api/scheduled (lastRunId changes) and opens the note

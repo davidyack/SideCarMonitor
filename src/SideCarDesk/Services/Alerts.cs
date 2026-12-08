@@ -90,6 +90,17 @@ public sealed class Alerts
             var weather = Str(a, "source") == "weather";
             // Big market moves (percentages only, never a total): click opens Stocks on Insights.
             var market = Str(a, "source") == "stocks";
+            // A research brief the kiosk saved to Notes › Agent briefs: click opens Notes on it.
+            if (Str(a, "source") == "sidecar" && Str(a, "camera") == "Research brief")
+            {
+                if (now - at > TimeSpan.FromHours(3)) continue;
+                var lines = (Str(a, "detail") ?? "").Split('\n');
+                var brief = new AppNotificationBuilder().AddArgument("page", "Notes").AddText(Str(a, "kind") ?? "Brief ready");
+                if (lines[0].Length > 0 && !lines[0].StartsWith("Notes › ", StringComparison.Ordinal)) brief.AddText(lines[0]);
+                if (BriefNotePath(lines[^1]) is { } notePath) brief.AddArgument("notePath", notePath);
+                Show($"act:{Str(a, "id")}", brief);
+                continue;
+            }
             if (now - at > (weather || market ? TimeSpan.FromHours(3) : TimeSpan.FromMinutes(10))) continue;
             var note = new AppNotificationBuilder()
                 .AddArgument("page", weather ? "Weather" : market ? "Stocks" : "Activity")
@@ -104,6 +115,16 @@ public sealed class Alerts
         foreach (var k in _shown.Where(kv => !kv.Key.StartsWith("ws") && now - kv.Value > TimeSpan.FromDays(2)).Select(kv => kv.Key).ToList()) _shown.Remove(k);
         Save();
 
+    }
+
+    /// <summary>"Notes › Agent briefs › AI chips — Dec 8, 2026" (the brief's Activity detail) as the note's path in the
+    /// notes folder, "Agent briefs/AI chips — Dec 8, 2026.md"; null when the line isn't one.</summary>
+    private static string? BriefNotePath(string line)
+    {
+        const string prefix = "Notes › ";
+        if (!line.StartsWith(prefix, StringComparison.Ordinal)) return null;
+        var parts = line[prefix.Length..].Split(" › ");
+        return parts.Length >= 2 && parts.All(p => p.Length > 0 && !p.Contains("..")) ? string.Join('/', parts) + ".md" : null;
     }
 
     // ---- Workstream -----------------------------------------------------------------------------
