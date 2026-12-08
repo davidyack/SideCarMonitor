@@ -1624,7 +1624,7 @@ public sealed partial class MainWindow : Window
             _ when CoWorkStreamTools.Handles(call.Name) => CoWorkStreamTools.RunAsync(_workStream, call, _agent?.TurnText(call.Turn)),
             _ when StockTools.Handles(call.Name) => StockToolAsync(call),
             _ when RetirementTools.Handles(call.Name) => RetirementToolAsync(call), // MainWindow.Retirement.cs
-            "schedule_task" or "list_scheduled" or "cancel_scheduled" =>
+            "schedule_task" or "list_scheduled" or "cancel_scheduled" or "research_brief" =>
                 Task.FromResult<object?>(_scheduled?.Handle(call, _agent?.TurnText(call.Turn)) ?? new { error = "Scheduled jobs aren't available." }),
             _ when call.Name.StartsWith("reminder_") => Task.FromResult<object?>(_reminders?.Handle(call, _agent?.TurnText(call.Turn)) ?? new { error = "Reminders aren't available." }),
             _ when call.Name.StartsWith("calendar_") => _calendarTools is null

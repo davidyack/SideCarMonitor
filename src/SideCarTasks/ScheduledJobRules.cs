@@ -26,7 +26,8 @@ public sealed class ScheduledJob
     public string Instructions { get; set; } = "";
     /// <summary>What the user actually said when asking for it.</summary>
     public string OriginalRequest { get; set; } = "";
-    /// <summary>"workstream", "workstream+phone", "workstream+speak" or "workstream+phone+speak".</summary>
+    /// <summary>"workstream", "workstream+phone", "workstream+speak" or "workstream+phone+speak"; research briefs:
+    /// "note" plus any of "+workstream", "+phone", "+speak".</summary>
     public string Deliver { get; set; } = "workstream";
     /// <summary>active, done (a one-time job that ran), cancelled, missed (a one-time job the kiosk was off for).</summary>
     public string Status { get; set; } = "active";
@@ -53,8 +54,16 @@ public sealed class ScheduledJob
     /// for one monitored <see cref="Symbol"/>, delivered back into the monitor rather than to Workstream).</summary>
     public string Kind { get; set; } = "";
     public string Symbol { get; set; } = "";
+    /// <summary>Research briefs (<see cref="Kind"/> "brief"): the topic and optional focus the user asked about.</summary>
+    public string Topic { get; set; } = "";
+    public string Focus { get; set; } = "";
+    /// <summary>Research briefs: the note the last run saved in Notes › Agent briefs (kiosk note id and path), and when.</summary>
+    public string LastNoteId { get; set; } = "";
+    public string LastNotePath { get; set; } = "";
+    public DateTime? LastBriefAt { get; set; }
 
     public bool IsMonitorFollowUp => Kind == "monitor";
+    public bool IsBrief => Kind == ResearchBriefRules.Kind;
 
     public bool Active => Status == "active";
     public bool Repeats => Repeat.Length > 0;
@@ -140,7 +149,7 @@ public static class ScheduledJobRules
         _ => repeat,
     };
 
-    public static string DeliverText(string deliver) =>
+    public static string DeliverText(string deliver) => deliver.StartsWith("note", StringComparison.Ordinal) ? ResearchBriefRules.DeliverText(deliver) :
         "Workstream" + (deliver.Contains("phone") ? " and a phone notification" : "") + (deliver.Contains("speak") ? (deliver.Contains("phone") ? ", and" : " and") + " spoken on the kiosk" : "");
 
     /// <summary>Why a new job can't be scheduled, or null when it can.</summary>

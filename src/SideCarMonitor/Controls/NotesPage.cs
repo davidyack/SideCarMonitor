@@ -131,6 +131,16 @@ public sealed partial class NotesPage : UserControl
         _ = WatchAsync(_watch.Token);
     }
 
+    /// <summary>Opens a note by id (a research brief from the Scheduled page), with its folder. Call after <see cref="Show"/>.</summary>
+    public void OpenNote(string id)
+    {
+        if (_store?.Read(id) is not { } n) return;
+        if (_open is { } o && o.Id != id) Flush();
+        _folder = n.Info.Folder;
+        Load(id, focus: false);
+        Draw();
+    }
+
     public void Hide()
     {
         _visible = false;

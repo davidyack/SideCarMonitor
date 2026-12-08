@@ -7,7 +7,8 @@ namespace SideCarMonitor;
 /// <summary>
 /// Scheduled jobs (Services/ScheduledJobs.cs): work the assistant scheduled for itself. Checked from the clock tick
 /// about every 30 seconds; results go to Workstream (or Activity when it's down), the phone and the kiosk's voice.
-/// The Scheduled page (Settings menu) lists them with Cancel.
+/// The Scheduled page (Settings menu) lists them with Cancel. Research briefs (kind "brief") are saved to Notes › Agent
+/// briefs; their Open note goes to the Notes page on that note.
 /// </summary>
 public sealed partial class MainWindow
 {
@@ -23,13 +24,22 @@ public sealed partial class MainWindow
             AddActivity = (what, detail) => DispatcherQueue.TryEnqueue(() =>
                 AddFeedEvent(MotionEvent.House("sidecar", "Scheduled job", what, "", DateTime.Now, detail, alert: true))),
             Speak = SpeakScheduledResult,
+            // Research briefs are saved as notes from a background thread: the store is made here, on the UI thread.
+            Notes = () => _notes,
+            Sensitive = () =>
+            {
+                try { return _retirement?.SensitiveAmounts() ?? (_stocks is { } st ? PositionMonitor.SensitiveAmounts(st) : []); }
+                catch (Exception) { return []; }
+            },
         };
+        _ = Notes;
         _scheduled.Changed += () => DispatcherQueue.TryEnqueue(() =>
         {
             if (ScheduledView.Visibility == Visibility.Visible) ScheduledView.Refresh();
         });
         ScheduledView.Initialize(_scheduled);
         ScheduledView.HomeRequested += ShowHome;
+        ScheduledView.OpenNoteRequested += OpenNote;
     }
 
     private void CheckScheduledJobs()
@@ -63,5 +73,16 @@ public sealed partial class MainWindow
         HomePage.Visibility = Visibility.Collapsed;
         ScheduledView.Visibility = Visibility.Visible;
         ScheduledView.Show();
+    }
+
+    /// <summary>Opens the Notes page on a note (a research brief from the Scheduled page).</summary>
+    private void OpenNote(string noteId)
+    {
+        if (Notes is null) return;
+        HideOverlayPages();
+        HomePage.Visibility = Visibility.Collapsed;
+        NotesView.Visibility = Visibility.Visible;
+        NotesView.Show();
+        NotesView.OpenNote(noteId);
     }
 }

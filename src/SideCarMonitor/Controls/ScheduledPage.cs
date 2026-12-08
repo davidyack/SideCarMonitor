@@ -26,6 +26,8 @@ public sealed partial class ScheduledPage : UserControl
     private readonly ScrollViewer _scroll;
 
     public event Action? HomeRequested;
+    /// <summary>A research brief's Open note: the kiosk note id.</summary>
+    public event Action<string>? OpenNoteRequested;
 
     public ScheduledPage()
     {
@@ -86,16 +88,31 @@ public sealed partial class ScheduledPage : UserControl
     private Border Card(ScheduledJob j)
     {
         var panel = new StackPanel { Spacing = 4 };
-        panel.Children.Add(new TextBlock { Text = j.Title, FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        if (j.IsBrief)
+            titleRow.Children.Add(new Border
+            {
+                Background = Res<Brush>("TileMauve"), CornerRadius = Res<CornerRadius>("SmallCorner"), Padding = new Thickness(8, 2, 8, 2), VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = "Brief", FontSize = Font("FontCaption"), Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) },
+            });
+        titleRow.Children.Add(new TextBlock { Text = j.Title, FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(titleRow);
         var when = j.Active
             ? (j.NextRun is { } n ? $"Next: {n:ddd MMM d, h:mm tt}" : "Next: —")
             : j.Status switch { "cancelled" => $"Cancelled {j.CancelledAt:ddd MMM d}", "missed" => "Missed (the kiosk was off)", _ => "Done" };
-        var meta = string.Join(" · ", new[] { when, ScheduledJobRules.RepeatText(j.Repeat, j.When), ScheduledJobRules.DeliverText(j.Deliver) }.Where(s => s.Length > 0));
+        var meta = string.Join(" · ", new[] { when, j.IsBrief ? (j.Repeats ? ResearchBriefRules.CadenceText(j.Repeat, j.When) : "") : ScheduledJobRules.RepeatText(j.Repeat, j.When), ScheduledJobRules.DeliverText(j.Deliver) }.Where(s => s.Length > 0));
         panel.Children.Add(Caption(meta, "MutedText"));
         if (j.OriginalRequest.Length > 0) panel.Children.Add(Caption($"You asked: “{ScheduledJobRules.Short(j.OriginalRequest, 240)}”", "MutedText"));
         if (j.LastResult.Length > 0)
             panel.Children.Add(TickerCaption($"Last ({j.LastRun:ddd h:mm tt}): {j.LastResult}" + (j.LastDeliveredTo.StartsWith("activity", StringComparison.Ordinal) ? " · Workstream was down, see Activity" : ""),
                 j.LastStatus is "error" or "missed" ? "AlertBrush" : "MutedText"));
+        if (j.IsBrief && j.LastNoteId.Length > 0)
+        {
+            var id = j.LastNoteId;
+            var open = Btn("", "Open note", "TileCobalt", () => OpenNoteRequested?.Invoke(id));
+            open.HorizontalAlignment = HorizontalAlignment.Left;
+            panel.Children.Add(open);
+        }
         if (j.Active)
         {
             var armed = _armed == j.Id;

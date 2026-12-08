@@ -23,8 +23,9 @@ namespace SideCarMonitor.Services;
 /// happens on the next start when it's at most 12 hours late ("ran late"), otherwise it's missed (System event).
 /// Data: %APPDATA%\SideCarMonitor\scheduled-jobs.json; runs are logged (time, id, ok/error; no content) to
 /// scheduled-jobs.log next to it.
+/// Research briefs ("brief me on X", kind "brief", ScheduledJobs.Briefs.cs) run on the same runner and are saved to Notes.
 /// </summary>
-public sealed class ScheduledJobs
+public sealed partial class ScheduledJobs
 {
     private static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SideCarMonitor");
     public static string StorePath { get; } = Path.Combine(Folder, "scheduled-jobs.json");
@@ -238,7 +239,8 @@ public sealed class ScheduledJobs
                     now = nowText,
                     jobs = List().Select(j => new
                     {
-                        j.Id, j.Title, j.Status, nextRun = j.NextRun?.ToString("ddd MMM d h:mm tt", CultureInfo.CurrentCulture),
+                        j.Id, j.Title, j.Status, kind = j.IsBrief ? "research brief" : j.IsMonitorFollowUp ? "monitor follow-up" : "job",
+                        topic = j.IsBrief ? j.Topic : null, nextRun = j.NextRun?.ToString("ddd MMM d h:mm tt", CultureInfo.CurrentCulture),
                         repeats = ScheduledJobRules.RepeatText(j.Repeat, j.When), deliver = j.Deliver, j.Instructions,
                         lastRun = j.LastRun?.ToString("ddd MMM d h:mm tt", CultureInfo.CurrentCulture), lastResult = j.LastResult.Length > 0 ? j.LastResult : null,
                     }),
@@ -261,6 +263,8 @@ public sealed class ScheduledJobs
                 var error = Cancel(id, "chat");
                 return error is null ? new { cancelled = true, id, title } : new { error };
             }
+            case "research_brief":
+                return BriefTool(call, S, userText, background, now, nowText);
             default:
                 return new { error = $"Unknown scheduling tool '{call.Name}'." };
         }
@@ -379,6 +383,7 @@ public sealed class ScheduledJobs
 
     private async Task RunOneAsync(ScheduledJob job, DateTime due, bool late)
     {
+        if (job.IsBrief) { await RunBriefAsync(job, due, late); return; }
         try
         {
             var reply = await _agent.AskAsync(Prompt(job, due, late), TurnPrefix, TimeSpan.FromMinutes(8));
@@ -529,6 +534,9 @@ public sealed class ScheduledJobs
         ["lastRun"] = j.LastRun?.ToString("o"), ["lastRunText"] = j.LastRun?.ToString("ddd MMM d, h:mm tt", CultureInfo.CurrentCulture),
         ["lastStatus"] = j.LastStatus, ["lastResult"] = j.LastResult, ["lastBody"] = j.LastBody, ["lastDeliveredTo"] = j.LastDeliveredTo,
         ["lastRunId"] = j.LastRunId, ["runs"] = j.Runs, ["kind"] = j.Kind, ["symbol"] = j.Symbol.Length > 0 ? j.Symbol : null,
+        ["topic"] = j.IsBrief ? j.Topic : null, ["cadence"] = j.IsBrief ? ResearchBriefRules.CadenceText(j.Repeat, j.When) : null,
+        ["lastNoteId"] = j.LastNoteId.Length > 0 ? j.LastNoteId : null, ["lastNotePath"] = j.LastNotePath.Length > 0 ? j.LastNotePath : null,
+        ["lastBriefAt"] = j.LastBriefAt?.ToString("o"),
     };
 
     // ---- Log: time, id, ok/error only ----

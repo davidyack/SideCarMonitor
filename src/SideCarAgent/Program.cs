@@ -255,8 +255,16 @@ var scheduleTools = new[]
         [Description("Cancels one of your scheduled jobs, only when the user asks.")]
         async ([Description("Job id from list_scheduled, like job_0123456789ab")] string id) =>
             await AskHostAsync("cancel_scheduled", new { id }, 15)),
+    HostTool("research_brief",
+        [Description("Starts a research brief on a topic: the kiosk researches it in the background (web, Context.dev, memory, stock and SEC tools) and saves a decision-ready brief as a note in Notes > Agent briefs, then notifies the user. Use for 'brief me on X', 'research X and give me a brief', 'prepare a brief on X', and with repeat for 'brief me weekly on X', 'keep me updated on X', 'send me a weekly update on X' (after the first brief, each run is an update: what changed since the last one). Returns at once; don't research the topic yourself in the chat. Only when the user asks in this conversation.")]
+        async ([Description("The topic, as the user put it, e.g. 'AI chip export controls' or 'NVDA earnings'")] string topic,
+               [Description("Optional angle or questions to cover, e.g. 'impact on PMCollab customers' or 'compare with AMD'")] string? focus = null,
+               [Description("When to run, local time, e.g. 2026-12-14 08:00. Leave empty for now. For a repeating brief with no time given leave it empty: the first brief runs now, then daily at 8:00 AM or weekly on Mondays at 8:00 AM. If they give a day or time for the cadence ('every Friday at 4'), pass that first time here.")] string? when = null,
+               [Description("Repeat for recurring updates: empty for once, or daily, weekdays, weekly (= Mondays), weekly:fri or weekly:mon,thu, monthly")] string? repeat = null,
+               [Description("Where it goes besides the note: note+phone (default: the note plus a phone notification), note (just the note), note+workstream (also a Workstream card), note+speak (also said on the kiosk); combinations like note+phone+workstream are fine")] string? deliver = null) =>
+            await AskHostAsync("research_brief", new { topic, focus, when, repeat, deliver }, 15)),
 };
-string[] scheduleToolNames = ["schedule_task", "list_scheduled", "cancel_scheduled"];
+string[] scheduleToolNames = ["schedule_task", "list_scheduled", "cancel_scheduled", "research_brief"];
 
 // ---- Stocks and SEC filings (kiosk-answered, read-only market data; the agent never gets the Tradier token) -----
 var stockTools = new[]
@@ -713,6 +721,18 @@ var template = new CreateSessionOptions
             said on the kiosk. Then confirm back what you'll do, when, and where the result goes, e.g. "OK, Sunday at 3 PM I'll
             check the weather for your Monday-night drive to Boulder and put it in your Workstream." Use list_scheduled for
             "what have you got scheduled?" and cancel_scheduled when they call one off. Jobs only run while the kiosk is on.
+
+            Research briefs: "brief me on X", "research X and give me a brief", "prepare a brief on X", "give me a briefing on
+            X" mean research_brief(topic, focus?) (NOT the morning/evening brief, which is "brief me" alone, "my brief" or "my
+            morning brief", and not schedule_task). Recurring updates, "brief me weekly / daily / every Monday on X", "keep me
+            updated on X", "send me a weekly update on X", are research_brief with repeat (weekly = Mondays at 8 AM, daily =
+            8 AM unless they say otherwise; the first brief runs now, later runs are updates on what changed). Resolve
+            relative times like schedule_task. Don't do the research in the chat: the tool returns at once and the brief
+            arrives in a few minutes. Confirm in one line: the topic, when (and the cadence), and where it lands, e.g.
+            "Researching AI chip export controls now; the brief will be in Notes › Agent briefs in a few minutes, and I'll
+            notify your phone." or "OK, a brief on the Fed now, then an update every Monday at 8 AM in Notes › Agent briefs."
+            "Stop the weekly brief on X" / "cancel my X updates": find it with list_scheduled (kind "research brief") and
+            cancel_scheduled it.
 
             Flights: the user flies United out of Denver (DEN) and prefers a reclining exit-row seat (the rear exit row, e.g.
             row 21 on United 737s; the front exit row doesn't recline). Use flight_search for flight questions and for travel
