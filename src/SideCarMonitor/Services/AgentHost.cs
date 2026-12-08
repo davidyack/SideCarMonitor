@@ -375,12 +375,51 @@ public sealed class AgentHost : IAsyncDisposable
             await WriteAsync(new { type = "token", value = token.Token }, ct);
             var left = token.ExpiresOn - DateTimeOffset.UtcNow - TimeSpan.FromMinutes(4);
             next = left < TimeSpan.FromSeconds(30) ? TimeSpan.FromSeconds(30) : left > TimeSpan.FromMinutes(30) ? TimeSpan.FromMinutes(30) : left;
+            if (Interlocked.Exchange(ref _tokenFailing, 0) == 1 && Volatile.Read(ref _tokenRejected) == 0) ReportSignInRecovered();
         }
         catch (Exception ex)
         {
             Post(() => Error?.Invoke(null, $"Couldn't get an Azure sign-in token: {ex.Message}"));
+            Interlocked.Exchange(ref _tokenFailing, 1);
+            ReportSignInProblem(SignInReason(ex.Message));
         }
         try { _tokenTimer?.Change(next, Timeout.InfiniteTimeSpan); } catch (ObjectDisposedException) { }
+    }
+
+    // Getting a token failed (az login broken) / Azure rejected the token in a turn (cleared by the next good turn).
+    private int _tokenFailing, _tokenRejected;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _turnErrored = new();
+
+    private static void ReportSignInRecovered() =>
+        SystemEvents.Report("Azure sign-in working again", "The assistant signs in to Azure again; chat and background jobs run.");
+
+    /// <summary>The agent's provider error for a rejected token ("Authentication failed with provider ... (HTTP 401)").</summary>
+    public static bool IsAuthFailure(string error) =>
+        error.Contains("Authentication failed", StringComparison.OrdinalIgnoreCase) || error.Contains("HTTP 401", StringComparison.Ordinal);
+
+    /// <summary>The Azure error code (AADSTS…) and the first line, without tokens or URLs.</summary>
+    private static string SignInReason(string message)
+    {
+        var code = System.Text.RegularExpressions.Regex.Match(message, @"AADSTS\d+[^.\r\n]*").Value;
+        if (code.Length > 0) return code.Length > 160 ? code[..160] : code;
+        var first = message.Split('\n')[0].Trim();
+        return first.Length > 160 ? first[..160] : first;
+    }
+
+    /// <summary>
+    /// A System alert (so CoWorkStream gets an incident card via WorkStreamPublisher and Activity shows it) saying the
+    /// assistant can't sign in to Azure and how to fix it. Once per 6 hours; "working again" follows on the next good token.
+    /// </summary>
+    private void ReportSignInProblem(string reason)
+    {
+        SystemEvents.Report("Azure sign-in failed: SideCar's assistant can't run",
+            $"{reason} Chat, briefs, calendar adds, mail summaries, insights and the position monitor fail until it's fixed. " +
+            "Fix on the kiosk PC: run \"az login\" (if the Windows sign-in pop-up fails or is cancelled, first run " +
+            "\"az config set core.enable_broker_on_windows=false\" so it signs in in the browser). No restart needed: " +
+            "the kiosk retries every minute and picks up the new sign-in.",
+            alert: true, dedupe: TimeSpan.FromHours(6));
+        // Make sure the next token send happens soon, so a fixed login is picked up within a minute.
+        try { _tokenTimer?.Change(TimeSpan.FromMinutes(1), Timeout.InfiniteTimeSpan); } catch (ObjectDisposedException) { }
     }
 
     private async Task WriteAsync(object message, CancellationToken ct)
@@ -419,6 +458,9 @@ public sealed class AgentHost : IAsyncDisposable
                     break;
                 case "idle":
                     if (_turnConversation.TryRemove(id, out _)) Local?.Touch();
+                    // A turn that finished after a 401 means sign-in works again (an errored turn reports "error" first).
+                    if (!_turnErrored.TryRemove(id, out _) && Interlocked.Exchange(ref _tokenRejected, 0) == 1 && Volatile.Read(ref _tokenFailing) == 0)
+                        ReportSignInRecovered();
                     Post(() => { Idle?.Invoke(id); TurnFinished?.Invoke(id); });
                     break;
                 case "tool": Post(() => ToolStarted?.Invoke(id, (string?)msg?["name"] ?? "")); break;
@@ -439,6 +481,12 @@ public sealed class AgentHost : IAsyncDisposable
                 case "error":
                     var err = (string?)msg?["message"] ?? "Unknown error";
                     _ready?.TrySetException(new InvalidOperationException(err));
+                    if (id.Length > 0) _turnErrored[id] = 0;
+                    if (IsAuthFailure(err))
+                    {
+                        Interlocked.Exchange(ref _tokenRejected, 1);
+                        ReportSignInProblem("Azure rejected the assistant's sign-in token (HTTP 401).");
+                    }
                     Post(() => Error?.Invoke(id.Length > 0 ? id : null, err));
                     break;
             }
