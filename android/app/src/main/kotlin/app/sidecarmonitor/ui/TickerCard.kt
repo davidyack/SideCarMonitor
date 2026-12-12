@@ -63,7 +63,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * MainActivity provides [LocalTickers] (the kiosk's /api/stocks/symbols through the read cache, and what a tap does).
  */
 /** Where Open in Stocks / Scenarios lands: the symbol in its portfolio (null = the first), optionally a drill-down. A blank
- * [symbol] opens no holding: just [tab] ("insights" / "retirement") and/or the drill-down (Workstream's Open in SideCar). */
+ * [symbol] opens no holding: just [tab] ("insights" / "discover" / "retirement") and/or the drill-down (Workstream's Open in SideCar). */
 data class StocksFocus(val symbol: String, val portfolioId: String?, val drill: String? = null, val tab: String? = null)
 
 class TickerHost(val known: Set<String>, val open: (String) -> Unit)
@@ -108,6 +108,7 @@ private fun JsonObject.b(k: String) = (this[k] as? JsonPrimitive)?.booleanOrNull
 fun TickerSheet(
     symbol: String, kiosk: app.sidecarmonitor.data.SideCarClient?, onDismiss: () -> Unit,
     onOpenStocks: (String, String?) -> Unit, onScenarios: (String, String) -> Unit, onAsk: (String) -> Unit,
+    onFullPage: (String) -> Unit = {},
 ) {
     var brief by remember(symbol) { mutableStateOf<JsonObject?>(null) }
     var error by remember(symbol) { mutableStateOf<String?>(null) }
@@ -158,6 +159,14 @@ fun TickerSheet(
             val market = when (b.s("market")) { "open" -> "Market open"; "premarket" -> "Pre-market"; "postmarket" -> "After hours"; "closed" -> "Market closed"; else -> null }
             Text(listOfNotNull(type, b.s("exchange"), market, if (stale != null) "saved card (kiosk out of reach)" else null).joinToString(" · "),
                 color = if (stale != null) SideCarColors.Amber else SideCarColors.Muted, fontSize = 14.sp)
+            // The SideCar Rating and why (a kiosk with Discover).
+            if (b.s("rating") != null || b.s("ratingWhy") != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("SideCar Rating", color = SideCarColors.Muted, fontSize = 14.sp)
+                    RatingChip(b.s("rating"))
+                }
+                b.s("ratingWhy")?.let { Text(it, fontSize = 14.sp, lineHeight = 19.sp, color = SideCarColors.Muted) }
+            }
             b.s("description")?.let { Text(it, fontSize = 15.sp, lineHeight = 21.sp) }
             val facts = listOfNotNull(
                 b.s("sector")?.let { sec -> b.s("theme")?.takeIf { it != sec }?.let { "$sec ($it)" } ?: sec },
@@ -201,6 +210,7 @@ fun TickerSheet(
             // Buttons wrap to a second row on a narrow phone rather than scrolling sideways.
             val buttons = buildList<Pair<String, () -> Unit>> {
                 add("Open in Stocks" to { onDismiss(); onOpenStocks(symbol, pid) })
+                b.s("discoverPath")?.let { path -> add("Full page" to { onDismiss(); onFullPage(path) }) }
                 if (pid != null && b.b("canScenarios")) add("Scenarios" to { onDismiss(); onScenarios(symbol, pid) })
                 add("Ask" to { onDismiss(); onAsk("Tell me about $symbol") })
             }

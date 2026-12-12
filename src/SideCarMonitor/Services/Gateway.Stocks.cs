@@ -173,6 +173,10 @@ public sealed partial class Gateway
                     couponFrequency = kind == HoldingKinds.Fixed ? held?.CouponFrequency : null,
                     pays = kind == HoldingKinds.Fixed ? CouponFrequency.Label(CouponFrequency.Effective(held?.CouponFrequency, held?.Maturity)) : null,
                     lots = held?.Lots?.Count,
+                    // The SideCar Rating (stocks / ETFs; re-rated daily after the close).
+                    rating = manual ? null : Ratings?.Summary(h.Symbol) is { } rt && SideCarTasks.StockRating.Rank(rt.Rating) >= 0
+                        ? new { rating = rt.Rating, score = rt.Score, why = rt.Why, previous = rt.Previous, changedOn = rt.ChangedOn?.ToString("yyyy-MM-dd"), grades = rt.Grades }
+                        : null,
                 };
             }),
         };
@@ -425,14 +429,14 @@ public sealed partial class Gateway
             return Results.Json(new { ok = true, alreadySent = r.AlreadySent, uncertain = r.Uncertain, sentAt = r.SentAt });
         });
 
-        // Chart points: 1d (5-minute, latest session), 1m and 1y (daily), 5y (weekly). Cached on the kiosk.
+        // Chart points: 1d (5-minute, latest session), 1m, 6m, ytd and 1y (daily), 5y (weekly). Cached on the kiosk.
         app.MapGet("/api/stocks/chart/{symbol}", async (string symbol, string? range, CancellationToken ct) =>
         {
             if (Stocks is not { } s) return Refuse("Stocks is turned off on the kiosk", 404);
             symbol = StockMath.NormalizeSymbol(Unescape(symbol));
             if (!StockImportReview.IsValidSymbol(symbol)) return Refuse("That symbol isn't valid");
             var r = (range ?? "1m").ToUpperInvariant();
-            if (r is not ("1D" or "1M" or "1Y" or "5Y")) return Refuse("range must be 1d, 1m, 1y or 5y");
+            if (r is not ("1D" or "1M" or "6M" or "YTD" or "1Y" or "5Y")) return Refuse("range must be 1d, 1m, 6m, ytd, 1y or 5y");
             IReadOnlyList<(DateTime Time, decimal Price)> points = [];
             string? problem = null;
             try { points = await s.ChartAsync(symbol, r, ct); }

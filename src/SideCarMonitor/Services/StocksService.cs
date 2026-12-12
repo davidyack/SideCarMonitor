@@ -744,6 +744,8 @@ public sealed class StocksService
         var (interval, start) = range switch
         {
             "1M" => ("daily", DateTime.Today.AddMonths(-1)),
+            "6M" => ("daily", DateTime.Today.AddMonths(-6)),
+            "YTD" => ("daily", new DateTime(DateTime.Today.Year, 1, 1).AddDays(-1)),
             "5Y" => ("weekly", DateTime.Today.AddYears(-5)),
             _ => ("daily", DateTime.Today.AddYears(-1)),
         };

@@ -11,7 +11,7 @@ using static SideCarDesk.Pages.Ui;
 namespace SideCarDesk.Pages;
 
 /// <summary>
-/// The Stocks page's tabs (Insights | Accounts | Retirement) and the portfolio-manager views: the Insights dashboard
+/// The Stocks page's tabs (Insights | Discover | Accounts | Retirement) and the portfolio-manager views: the Insights dashboard
 /// (Today's story, market strip, attribution, performance, exposure and risk, income, calendar, monitor highlights),
 /// the account detail's extras (allocation, income by holding, performance vs the S&amp;P 500, CD ladder) and shared
 /// table / bar / figure helpers. Privacy: only account totals are masked (see <see cref="StocksPage.Total"/>); totals
@@ -19,7 +19,7 @@ namespace SideCarDesk.Pages;
 /// </summary>
 public sealed partial class StocksPage
 {
-    private enum StocksTab { Insights, Accounts, Retirement }
+    private enum StocksTab { Insights, Discover, Accounts, Retirement }
 
     /// <summary>The last tab, for this run of the app (not saved).</summary>
     private static StocksTab s_lastTab = StocksTab.Insights;
@@ -201,7 +201,7 @@ public sealed partial class StocksPage
 
     // ---- Tabs ----
 
-    private StackPanel TabBar() => Tabs(["Insights", "Accounts", "Retirement"], _tab.ToString(), label =>
+    private StackPanel TabBar() => Tabs(["Insights", "Discover", "Accounts", "Retirement"], _tab.ToString(), label =>
     {
         if (Enum.TryParse<StocksTab>(label, out var t))
         {
@@ -1054,12 +1054,14 @@ public sealed partial class StocksPage
         ("symbol", "Holding", 2.4, false), ("shares", "Shares", 0.9, true), ("price", "Price", 0.9, true), ("day", "Day", 0.9, true),
         ("value", "Market value", 1.1, true), ("weight", "Weight", 0.7, true), ("cost", "Cost basis", 1.1, true),
         ("gain", "Unrealized G/L", 1.1, true), ("gainPct", "G/L %", 0.8, true), ("yield", "Yield", 0.7, true),
+        ("rating", "Rating", 1.2, false),
     ];
 
     private double? SortValue(JsonNode h, string key) => key switch
     {
         "shares" => D(h, "shares"), "price" => D(h, "last"), "day" => D(h, "changePct"), "value" => D(h, "value"), "weight" => D(h, "weight"),
-        "cost" => D(h, "costBasis"), "gain" => D(h, "gain"), "gainPct" => D(h, "gainPct"), "yield" => YieldOf(Str(h, "symbol")), _ => null,
+        "cost" => D(h, "costBasis"), "gain" => D(h, "gain"), "gainPct" => D(h, "gainPct"), "yield" => YieldOf(Str(h, "symbol")),
+        "rating" => D(h?["rating"], "score"), _ => null,
     };
 
     private UIElement HoldingsTable(List<JsonNode> holdings)
@@ -1067,7 +1069,7 @@ public sealed partial class StocksPage
         IEnumerable<JsonNode> sorted = _sort == "symbol"
             ? (_sortDesc ? holdings.OrderByDescending(h => HoldingTitle(h), StringComparer.OrdinalIgnoreCase) : holdings.OrderBy(h => HoldingTitle(h), StringComparer.OrdinalIgnoreCase))
             : _sortDesc ? holdings.OrderByDescending(h => SortValue(h, _sort) ?? double.NegativeInfinity) : holdings.OrderBy(h => SortValue(h, _sort) ?? double.PositiveInfinity);
-        var table = new StackPanel { Spacing = 2, MinWidth = 1080 };
+        var table = new StackPanel { Spacing = 2, MinWidth = 1200 };
         Grid RowGrid()
         {
             var g = new Grid { ColumnSpacing = 10, Padding = new Thickness(10, 6, 10, 6) };
@@ -1124,6 +1126,7 @@ public sealed partial class StocksPage
                 NumCell(D(h, "gain") is { } gn ? Change(gn, null) : "--", UpDown(D(h, "gain"))),
                 NumCell(Pct(D(h, "gainPct")) is { Length: > 0 } gp ? gp : "--", UpDown(D(h, "gainPct"))),
                 NumCell(P1(YieldOf(Str(h, "symbol"))), "MutedText"),
+                HoldingRatingCell(h),
             };
             for (var i = 0; i < cells.Length; i++) { Grid.SetColumn((FrameworkElement)cells[i], i); g.Children.Add(cells[i]); }
             var b = new Button
@@ -1136,6 +1139,19 @@ public sealed partial class StocksPage
             table.Children.Add(b);
         }
         return new ScrollViewer { Content = table, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Auto, VerticalScrollMode = ScrollMode.Disabled };
+    }
+
+    /// <summary>The SideCar Rating in the holdings table: a chip, "(was Hold)" when it changed in the last 7 days, the why as a tooltip.</summary>
+    private static UIElement HoldingRatingCell(JsonNode h)
+    {
+        if (h["rating"] is not JsonObject r || Str(r, "rating") is not { Length: > 0 } rating) return Cell("--", 12, brush: "MutedText");
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        sp.Children.Add(RatingChip(rating));
+        if (Str(r, "previous") is { Length: > 0 } was && was != rating && When(r, "changedOn") is { } on && (DateTime.Today - on.Date).TotalDays <= 7)
+            sp.Children.Add(Cell($"(was {was})", 11, brush: "MutedText"));
+        if (Str(r, "why") is { Length: > 0 } why) ToolTipService.SetToolTip(sp, why);
+        AutomationProperties.SetName(sp, "Rated " + rating);
+        return sp;
     }
 
     // ---- Holding detail: key stats and the 52-week range bar ----

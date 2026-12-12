@@ -34,6 +34,9 @@ public sealed class TickerBriefs(StocksService stocks)
     }
 
     /// <summary>Held (quoting kinds), monitored, pitched / watched, the funds SectorMap knows and the market strip. Cached a minute.</summary>
+    /// <summary>The SideCar Rating (its kept summaries go on the card).</summary>
+    public Func<StockRatings?>? Ratings { get; set; }
+
     public IReadOnlyList<string> KnownSymbols()
     {
         lock (_lock) if (_known is { } k && DateTime.Now - k.At < TimeSpan.FromMinutes(1)) return k.Symbols;
@@ -130,6 +133,13 @@ public sealed class TickerBriefs(StocksService stocks)
             },
             ["canScenarios"] = heldInfo is not null && kind is "stock" or "etf" && quote is not null,
         };
+        // The SideCar Rating when one is kept (held names are rated daily; others once looked at in Discover).
+        if (Ratings?.Invoke()?.Summary(symbol) is { } rt && SideCarTasks.StockRating.Rank(rt.Rating) >= 0)
+        {
+            o["rating"] = rt.Rating;
+            o["ratingWhy"] = rt.Why;
+        }
+        o["discoverPath"] = "/api/stocks/discover/" + Uri.EscapeDataString(symbol);
         // Agent-free text, but descriptions come from a data vendor: mask anything that could read as an account total.
         if (o["description"] is JsonValue dv && dv.TryGetValue<string>(out var ds)) o["description"] = MonitorPrivacy.Redact(ds, PositionMonitor.SensitiveAmounts(stocks));
         return Remember(symbol, o);

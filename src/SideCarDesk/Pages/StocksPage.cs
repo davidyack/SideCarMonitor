@@ -15,9 +15,9 @@ using static SideCarDesk.Pages.Ui;
 namespace SideCarDesk.Pages;
 
 /// <summary>
-/// The Stocks tile: your portfolios with market data from the kiosk (the Tradier token never leaves it). Three tabs
+/// The Stocks tile: your portfolios with market data from the kiosk (the Tradier token never leaves it). Four tabs
 /// (StocksInsightsView.cs): Insights (the whole page: Today's story and a dashboard of market, attribution, performance,
-/// exposure, income, calendar and monitor panels), Accounts (a card per portfolio, + to add one) and Retirement (coming
+/// exposure, income, calendar and monitor panels), Discover (StocksDiscoverView.cs: ideas, watchlist, recent, search), Accounts (a card per portfolio, + to add one) and Retirement (coming
 /// next). Opening an account shows its detail with a one-line strip on top: the portfolio's holdings (sort; every action under "…": Add holding, Import CSV, screenshots, Rename,
 /// Delete) or a holding's price, ranges, volume, 1D/1M/1Y/5Y chart and your position (Edit, Remove); cash, CDs / bonds
 /// and other holdings show their manual price "as of", maturity and rate instead. The header has + (Add portfolio,
@@ -161,6 +161,8 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         body.Children.Add(_accountsView);
         body.Children.Add(_detailView);
         body.Children.Add(_retirementView);
+        _discoverView = new ScrollViewer { Content = _discover, Padding = new Thickness(0, 0, 12, 0) };
+        body.Children.Add(_discoverView);
         _drillView = new ScrollViewer { Content = _drill, Padding = new Thickness(0, 0, 12, 0), Visibility = Visibility.Collapsed };
         body.Children.Add(_drillView);
         SetReveal(false);
@@ -206,6 +208,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
     {
         _visible = true;
         _data = await Client.GetJsonAsync("/api/stocks");
+        if (_tab == StocksTab.Discover && _drillPath is null) _ = LoadDiscoverAsync();
         if (_pid is not null && !Arr(_data, "portfolios").Any(p => Str(p, "id") == _pid)) { _pid = null; _symbol = null; _portfolio = null; }
         if (_pid is not null)
         {
@@ -243,10 +246,11 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         _accountsView!.Visibility = _tab == StocksTab.Accounts && !detail ? Visibility.Visible : Visibility.Collapsed;
         _detailView!.Visibility = detail ? Visibility.Visible : Visibility.Collapsed;
         _retirementView!.Visibility = _tab == StocksTab.Retirement ? Visibility.Visible : Visibility.Collapsed;
+        _discoverView!.Visibility = _tab == StocksTab.Discover ? Visibility.Visible : Visibility.Collapsed;
         if (_drillView is not null) _drillView.Visibility = _drillPath is not null ? Visibility.Visible : Visibility.Collapsed;
         if (_drillPath is not null)
         {
-            _insightsView.Visibility = _accountsView.Visibility = _detailView.Visibility = _retirementView.Visibility = Visibility.Collapsed;
+            _insightsView.Visibility = _accountsView.Visibility = _detailView.Visibility = _retirementView.Visibility = _discoverView.Visibility = Visibility.Collapsed;
             _plus.Visibility = Visibility.Collapsed;
             DrawDrill();
             return;
@@ -255,6 +259,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         {
             case StocksTab.Insights: DrawInsights(available); break;
             case StocksTab.Retirement: DrawRetirement(); break;
+            case StocksTab.Discover: DrawDiscover(available); break;
             default:
                 if (detail) DrawRight();
                 else DrawLeft(available);
@@ -264,7 +269,7 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
 
     private readonly StackPanel _tabHost = new() { VerticalAlignment = VerticalAlignment.Center };
     private Button _plus = null!;
-    private ScrollViewer? _insightsView, _accountsView, _detailView, _retirementView;
+    private ScrollViewer? _insightsView, _accountsView, _detailView, _retirementView, _discoverView;
 
     private void DrawLeft(bool available)
     {
@@ -558,6 +563,8 @@ public sealed partial class StocksPage(Desk desk) : DeskPage(desk)
         _right.Children.Add(head);
         var scen = new WrapPanel { Gap = 10 };
         scen.Children.Add(Btn("Scenarios: exit, trim, hold, add, double", () => OpenDrill($"/api/stocks/scenarios/{Enc(sym)}?portfolio={Enc(_pid ?? "")}"), "\uE9D2", accent: true));
+        var rating = held?["rating"] as JsonObject;
+        scen.Children.Add(Btn("SideCar Rating" + (Str(rating, "rating") is { Length: > 0 } rt ? ": " + rt : ""), () => OpenDrill($"/api/stocks/discover/{Enc(sym)}"), "\uE734"));
         if (D(held, "riskShare") is { } rs)
             scen.Children.Add(Colored($"{rs:0.#}% of the portfolio's risk", rs >= 8 && rs >= 2 * (D(held, "weight") ?? 0) ? "WarnBrush" : "MutedText", 13));
         _right.Children.Add(scen);

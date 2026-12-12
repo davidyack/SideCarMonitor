@@ -272,7 +272,8 @@ class MainActivity : ComponentActivity() {
                             onOpenStocks = { s, pid -> goStocks(app.sidecarmonitor.ui.StocksFocus(s, pid)) },
                             onScenarios = { s, pid -> goStocks(app.sidecarmonitor.ui.StocksFocus(s, pid,
                                 "/api/stocks/scenarios/" + android.net.Uri.encode(s) + "?portfolio=" + android.net.Uri.encode(pid))) },
-                            onAsk = { text -> vm.openChatWith(text, emptyList()) })
+                            onAsk = { text -> vm.openChatWith(text, emptyList()) },
+                            onFullPage = { path -> goStocks(app.sidecarmonitor.ui.StocksFocus("", null, drill = path, tab = "discover")) })
                     }
                     if (state.assistantOpen) {
                         // One place in the tree for both layouts, so the chat keeps its state when it docks or undocks.

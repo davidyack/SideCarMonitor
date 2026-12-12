@@ -67,8 +67,14 @@ public sealed record ConcernInput
     /// allocation and cash rules compare these (the same numbers the plan shows), with the Stocks-only mix as a second line.</summary>
     public PlanAllocation? Plan { get; init; }
     /// <summary>Tax rates for the tax-loss rule: the plan's (<see cref="TaxRates.FromMarginal"/>), else assumed (null).</summary>
-    public TaxRates? Rates { get; init; }
+    public TaxRates? Rates { get; init; }    /// <summary>The SideCar Rating of held names (<see cref="StockRating"/>), by symbol: a held stock rated Sell or Strong
+    /// Sell is a finding.</summary>
+    public IReadOnlyDictionary<string, RatingMark> Ratings { get; init; } = new Dictionary<string, RatingMark>(StringComparer.OrdinalIgnoreCase);
 }
+
+/// <summary>A held name's SideCar Rating for the concern rules: the rating, its score, the one-line why, the rating before
+/// the last change and when it changed.</summary>
+public sealed record RatingMark(string Rating, double? Score, string Why, string? Previous = null, DateOnly? ChangedOn = null);
 
 /// <summary>The allocation the concerns compare: the target, the current mix on the same base, the Stocks-only mix, and
 /// whether it came from the retirement plan (the household as the plan counts it) or the default (what's in Stocks).</summary>
@@ -309,6 +315,7 @@ public static partial class PortfolioConcerns
         list.AddRange(EmbeddedGains(ctx));
         list.AddRange(Income(ctx));
         list.AddRange(Events(ctx));
+        list.AddRange(RatedSell(ctx));
         list.AddRange(DataIssues(input, accounts));
         return Sort(list);
     }
@@ -395,6 +402,36 @@ public static partial class PortfolioConcerns
                 [O("a", $"Trim {sym} to {P(target)}", "Sell about " + P(trimShare * 100m) + " of the position"),
                  O("b", $"Trim {sym} to {P(target + 3m)}", "A smaller first step"),
                  O("c", "Hold — I accept the risk", "Revisit if it grows further")], "a", (double)Math.Min(100m, current * 3m));
+        }
+    }
+
+    // A held single stock the SideCar Rating calls Sell or Strong Sell (≥ 0.5% of everything).
+    private static IEnumerable<Concern> RatedSell(Ctx c)
+    {
+        if (c.Input.Ratings.Count == 0) yield break;
+        foreach (var g in c.Positions.Where(p => p.H.Class == ConcentrationClass.Single && IsEquity(p.H)).GroupBy(p => Sym(p.H)))
+        {
+            if (!c.Input.Ratings.TryGetValue(g.Key, out var r) || StockRating.Rank(r.Rating) is < 0 or > 1) continue;
+            var w = g.Sum(p => p.WTotal);
+            if (w < 0.5m) continue;
+            var strong = r.Rating == StockRating.StrongSell;
+            var sev = Sev(strong && w >= 3m, strong || w >= 3m);
+            var changed = r.Previous is { } prev && prev != r.Rating && StockRating.Rank(prev) >= 0
+                ? $" It was {prev}{(r.ChangedOn is { } on ? " until " + D(on) : "")}." : "";
+            var top = g.OrderByDescending(p => p.WAccount).First();
+            var detail = $"SideCar rates {g.Key} {r.Rating}{(r.Score is { } sc ? $" (score {sc.ToString("0", Us)} of 100)" : "")}.{changed} {r.Why} It's {P(w)} of everything you hold here.";
+            var rec = strong
+                ? $"Cut {g.Key} in half now and set an exit level for the rest; if you still believe the story, write down why in its position file so the monitor can hold it to that."
+                : $"Review {g.Key}: either trim it by a third or write down what would make you sell, and turn on Monitor so a further slide wakes it up.";
+            if (top.Account.TaxType is "taxable" or null && top.H.Value is { } v && top.H.Cost is { } cb && v < cb)
+                rec += " It's below cost in a taxable account, so selling also banks a loss.";
+            yield return new Concern(Id("rating", g.Key), sev, "rating", $"{g.Key} is rated {r.Rating}", detail, rec,
+                g.Select(p => new ConcernRef(g.Key, p.Account.Id)).ToList(), g.Select(p => p.Account.Name).Distinct().ToList(), "medium",
+                (4 - StockRating.Rank(r.Rating)) * 10m,
+                strong
+                    ? [O("a", $"Cut {g.Key} in half", "Sell about half the position"), O("b", "Exit the position", "Sell all of it"), O("c", "Hold and monitor", "Keep it; Monitor on")]
+                    : [O("a", "Hold and monitor", "Keep it; Monitor on"), O("b", $"Trim {g.Key} by a third", "Sell about a third of the position"), O("c", "Exit the position", "Sell all of it")],
+                "a", (double)Math.Min(100m, w * 5m + (strong ? 30m : 10m)));
         }
     }
 

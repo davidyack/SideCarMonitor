@@ -64,6 +64,7 @@ fun DrillScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpen: (Str
     var note by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     val inputs = remember(path) { mutableStateMapOf<String, String>() }
+    val chartRanges = remember(path) { mutableStateMapOf<String, String>() }
     val scope = rememberCoroutineScope()
     LaunchedEffect(current, reload) {
         val k = vm.kiosk ?: run { error = "Not paired"; return@LaunchedEffect }
@@ -91,7 +92,7 @@ fun DrillScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpen: (Str
             }
         }
     }
-    val ctx = DrillCtx(current, inputs, ::run) { key, value -> current = withParam(current, key, value) }
+    val ctx = DrillCtx(current, inputs, ::run, { key, value -> current = withParam(current, key, value) }, vm.kiosk, chartRanges)
     Column(Modifier.fillMaxSize().background(SideCarColors.Background)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Chip("‹ Back") { onBack() }
@@ -120,7 +121,9 @@ fun DrillScreen(vm: AppViewModel, path: String, onBack: () -> Unit, onOpen: (Str
 }
 
 /** What a block needs: the document's path, input values, how to run an action and how to change a query parameter. */
-class DrillCtx(val path: String, val inputs: MutableMap<String, String>, val run: (JsonObject) -> Unit, val setParam: (String, String) -> Unit)
+class DrillCtx(val path: String, val inputs: MutableMap<String, String>, val run: (JsonObject) -> Unit, val setParam: (String, String) -> Unit,
+               /** For "chart" blocks: where the prices come from, and each chart's chosen range (kept across reloads). */
+               val kiosk: app.sidecarmonitor.data.SideCarClient? = null, val chartRanges: MutableMap<String, String> = mutableMapOf())
 
 internal fun JsonElement.str(): String? = (this as? JsonPrimitive)?.takeIf { it.isString || it.content != "null" }?.content
 private fun JsonElement?.num(): Double = (this as? JsonPrimitive)?.doubleOrNull ?: 0.0
@@ -268,6 +271,7 @@ fun DrillBlock(b: JsonObject, index: Int, ctx: DrillCtx) {
                 Text("Band = P10 to P90 · white = median · amber = today's value", fontSize = 11.sp, color = SideCarColors.Muted)
                 b["note"]?.str()?.let { Text(it, fontSize = 12.sp, color = SideCarColors.Muted) }
             }
+            "chart" -> DrillChart(b, ctx)
             "sources" -> {
                 val uri = LocalUriHandler.current
                 (b["items"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.forEach { s ->
@@ -327,5 +331,39 @@ private fun BarTrack(v: Double, max: Double, color: Color) {
     val frac = if (max > 0) (v / max).coerceIn(0.0, 1.0).toFloat() else 0f
     Box(Modifier.fillMaxWidth().height(8.dp).background(SideCarColors.PanelBorder)) {
         Box(Modifier.fillMaxWidth(frac.coerceAtLeast(0.002f)).height(8.dp).background(color))
+    }
+}
+
+/**
+ * A "chart" block: range chips (1D 1M 6M YTD 1Y 5Y) and the price chart from GET /api/stocks/chart/{symbol}?range=…, drawn
+ * with the holding page's [InteractiveChart], plus the move over the range. The chosen range lives in [DrillCtx.chartRanges]
+ * so a reload of the document (research finished, an action posted) keeps it.
+ */
+@Composable
+private fun DrillChart(b: JsonObject, ctx: DrillCtx) {
+    val symbol = b["symbol"]?.str() ?: return
+    val ranges = (b["ranges"] as? JsonArray).orEmpty().mapNotNull { it.str() }.ifEmpty { listOf("1D", "1M", "6M", "YTD", "1Y", "5Y") }
+    val range = ctx.chartRanges[symbol] ?: b["range"]?.str() ?: "1Y"
+    val cost = (b["cost"] as? JsonPrimitive)?.doubleOrNull
+    var chart by remember(symbol, range) { mutableStateOf<app.sidecarmonitor.data.StChart?>(null) }
+    var loading by remember(symbol, range) { mutableStateOf(true) }
+    LaunchedEffect(symbol, range) {
+        loading = true
+        chart = ctx.kiosk?.stocksChart(symbol, range.lowercase())
+        loading = false
+    }
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        ranges.forEach { r -> Chip(r, selected = r.equals(range, true)) { ctx.chartRanges[symbol] = r } }
+    }
+    val pts = chart?.points.orEmpty()
+    val key = range.lowercase()
+    if (pts.size >= 2) {
+        val ref = if (key == "1d") chart?.prevClose ?: pts.first().p else pts.first().p
+        val move = if (ref != 0.0) (pts.last().p - ref) / ref * 100 else null
+        move?.let { Text("Range: " + "%+.2f%%".format(it), fontSize = 14.sp, color = if (it > 0) SideCarColors.Ok else if (it < 0) SideCarColors.Alert else SideCarColors.Muted) }
+    }
+    Box(Modifier.fillMaxWidth().height(240.dp).background(SideCarColors.Background).padding(8.dp)) {
+        if (pts.size >= 2) InteractiveChart(pts, chart?.prevClose, cost, key, Modifier.fillMaxSize())
+        else Text(if (loading) "Loading the chart…" else chart?.problem ?: "No chart data for this range", Modifier.align(Alignment.Center), color = SideCarColors.Muted)
     }
 }

@@ -184,7 +184,7 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
         if (f.symbol.isBlank()) {
             // Workstream's Open in SideCar: a tab and/or a drill-down, no holding.
             form = ""; symbol = null; portfolioId = null; message = null
-            tab = if (f.tab == "retirement") StocksTab.Retirement else StocksTab.Insights; StocksTabMemory.last = tab
+            tab = when (f.tab) { "retirement" -> StocksTab.Retirement; "discover" -> StocksTab.Discover; else -> StocksTab.Insights }; StocksTabMemory.last = tab
         } else {
             val target = f.portfolioId?.takeIf { p -> inf.portfolios.any { it.id == p } } ?: inf.portfolios.firstOrNull()?.id
             if (target != null) { tab = StocksTab.Accounts; StocksTabMemory.last = tab; portfolioId = target; symbol = f.symbol; form = ""; message = null }
@@ -446,7 +446,8 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
             onBack = onBack, onRefresh = { reload++ },
             onOpen = { portfolioId = it; symbol = null; form = ""; message = null },
             onAdd = { form = "newPortfolio"; message = null },
-            retirement = { RetirementPanel(vm, revealed = revealed, onInteract = { lastTouch.set(System.currentTimeMillis()) }, modifier = Modifier.fillMaxSize()) })
+            retirement = { RetirementPanel(vm, revealed = revealed, onInteract = { lastTouch.set(System.currentTimeMillis()) }, modifier = Modifier.fillMaxSize()) },
+            discover = { DiscoverTab(vm) { p -> openDrill(p) } })
     }
     val right: @Composable () -> Unit = {
         val p = portfolio?.takeIf { it.id == portfolioId }
@@ -526,6 +527,7 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
                 },
                 onEdit = { form = "editHolding"; message = null },
                 onScenarios = { s -> openDrill("/api/stocks/scenarios/${enc(s)}?portfolio=${enc(portfolioId!!)}") },
+                onRating = { s -> openDrill(discoverPath(s)) },
                 onRemove = { s -> write("/api/stocks/portfolios/$portfolioId/holdings/${enc(s)}/delete", buildJsonObject { }, "Removed $s") { symbol = null } })
             portfolioId != null -> PortfolioDetail(p, info?.portfolios?.firstOrNull { it.id == portfolioId }, message, busy, back,
                 spyPct = info?.insights?.market?.spyPct ?: p?.insights?.spyPct,
@@ -686,6 +688,7 @@ private fun StocksLanding(
     concernActions: ConcernActions? = null, pitchActions: PitchActions? = null,
     onBack: () -> Unit, onRefresh: () -> Unit, onOpen: (String) -> Unit, onAdd: () -> Unit,
     retirement: @Composable () -> Unit = { RetirementTab() },
+    discover: @Composable () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize()) {
         // The + (Add portfolio) belongs on Accounts; the eye is always there.
@@ -706,6 +709,7 @@ private fun StocksLanding(
             info == null || !info.available -> {}
             tab == StocksTab.Insights -> InsightsTab(info, refreshNote, onRefreshInsights, onWorkStream, concernActions, pitchActions)
             tab == StocksTab.Retirement -> retirement()
+            tab == StocksTab.Discover -> discover()
             else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 info.portfolios.forEach { p -> PortfolioCard(p, p.id == selected) { onOpen(p.id) } }
                 if (info.portfolios.isEmpty()) Text("No accounts yet. Tap + next to Stocks to add one: enter holdings, or import a CSV or screenshots from your broker.", color = SideCarColors.Muted)
@@ -783,7 +787,7 @@ private fun PortfolioDetail(
             Text("Holdings (${p.holdings.size})", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("value" to "Market value", "day" to "Day %", "gain" to "G/L %", "gaind" to "G/L $", "cost" to "Cost basis", "weight" to "Weight",
-                    "yield" to "Yield", "symbol" to "Symbol").forEach { (k, label) -> Chip(label, sort == k) { sort = k } }
+                    "yield" to "Yield", "rating" to "Rating", "symbol" to "Symbol").forEach { (k, label) -> Chip(label, sort == k) { sort = k } }
             }
             val holdings = when (sort) {
                 "day" -> p.holdings.sortedByDescending { it.changePct ?: Double.NEGATIVE_INFINITY }
@@ -793,6 +797,7 @@ private fun PortfolioDetail(
                 "weight" -> p.holdings.sortedByDescending { it.weight ?: -1.0 }
                 "yield" -> p.holdings.sortedByDescending { yields[it.symbol]?.yieldPct ?: -1.0 }
                 "symbol" -> p.holdings.sortedBy { it.symbol }
+                "rating" -> p.holdings.sortedByDescending { it.rating?.score ?: Double.NEGATIVE_INFINITY }
                 else -> p.holdings.sortedByDescending { it.value ?: -1.0 }
             }
             if (holdings.isEmpty()) {
@@ -823,6 +828,10 @@ private fun HoldingRow(h: StHolding, yieldPct: Double?, onClick: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(h.title + if (h.monitor) "  ◉" else "", Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (h.kind != "stock") Text(StockFormat.kindLabel(h.kind), Modifier.background(SideCarColors.PanelBorder).padding(horizontal = 6.dp, vertical = 2.dp), fontSize = 11.sp, color = SideCarColors.Muted)
+            h.rating?.let { r ->
+                RatingChip(r.rating, small = true)
+                r.wasNote?.let { Text(it, fontSize = 11.sp, color = SideCarColors.Muted, maxLines = 1) }
+            }
             NumText(acct(h.value), size = 16.sp, weight = FontWeight.SemiBold)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -843,7 +852,7 @@ private fun HoldingRow(h: StHolding, yieldPct: Double?, onClick: () -> Unit) {
 private fun HoldingDetail(
     vm: AppViewModel, symbol: String, held: StHolding?, message: String?, onBack: () -> Unit, allValue: Double?,
     onMonitor: (String, Boolean) -> Unit, onNote: (String, String) -> Unit,
-    onEdit: () -> Unit, onRemove: (String) -> Unit, onScenarios: (String) -> Unit = {},
+    onEdit: () -> Unit, onRemove: (String) -> Unit, onScenarios: (String) -> Unit = {}, onRating: (String) -> Unit = {},
 ) {
     if (held != null && held.manual) {
         ManualHoldingDetail(held, message, onBack, onEdit, onRemove) {
@@ -874,6 +883,13 @@ private fun HoldingDetail(
                 Chip("Scenarios: exit · trim · hold · add · double", color = SideCarColors.Cobalt) { onScenarios(symbol) }
                 held.riskShare?.let { rs -> Text("${"%.1f".format(rs)}% of the risk", fontSize = 13.sp,
                     color = if (rs >= 8 && rs >= 2 * (held.weight ?: 0.0)) SideCarColors.Amber else SideCarColors.Muted) }
+            }
+            held?.rating?.let { r ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Chip("SideCar Rating: " + (r.rating?.takeIf { it.isNotBlank() && it != "Not rated" } ?: "Not rated yet"), color = SideCarColors.Steel) { onRating(symbol) }
+                    r.wasNote?.let { Text(it, fontSize = 13.sp, color = SideCarColors.Muted) }
+                }
+                r.why?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 13.sp, color = SideCarColors.Muted, lineHeight = 18.sp) }
             }
             if (quote != null && q == null) Note(quote?.error ?: "No quote")
 

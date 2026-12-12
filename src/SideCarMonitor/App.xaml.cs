@@ -316,6 +316,20 @@ public partial class App : Application
             return;
         }
 
+        // "--rating-test <out.json> [SYMBOL ...]": the SideCar Rating from SEC filings and prices, read-only (market figures only).
+        if (cl.Contains("--rating-test", StringComparer.OrdinalIgnoreCase))
+        {
+            var rest = cl.SkipWhile(x => !x.Equals("--rating-test", StringComparison.OrdinalIgnoreCase)).Skip(1).ToList();
+            _ = Task.Run(async () =>
+            {
+                var outPath = rest.Count > 0 ? rest[0] : Path.Combine(Path.GetTempPath(), "rating-test.json");
+                try { File.WriteAllText(outPath, (await Services.RatingCheck.RunAsync(rest.Skip(1).Select(x => x.ToUpperInvariant()).ToList())).ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true })); }
+                catch (Exception ex) { File.WriteAllText(outPath, new System.Text.Json.Nodes.JsonObject { ["error"] = ex.GetType().Name, ["message"] = ex.Message, ["at"] = ex.StackTrace?.Split('\n').FirstOrDefault()?.Trim() }.ToJsonString()); }
+                Environment.Exit(0);
+            });
+            return;
+        }
+
         // "--decide-test <out.json> <question> <text> [label ...]": one call of the agent's decide tool, for checking.
         if (cl.Contains("--decide-test", StringComparer.OrdinalIgnoreCase))
         {

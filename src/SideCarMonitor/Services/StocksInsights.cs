@@ -946,6 +946,30 @@ public sealed partial class StocksInsights
     }
 
     /// <summary>Each holding's share of portfolio risk (percent) from the last build.</summary>
+    /// <summary>Your equity's sector weights (broad funds looked through) minus the S&amp;P 500's, in points, from the last
+    /// concerns build: negative = a gap. Empty before the first build.</summary>
+    public IReadOnlyDictionary<string, double> SectorTilts()
+    {
+        var accounts = _lastAccounts;
+        var held = accounts.SelectMany(a => a.Holdings).Where(h => h.Value is > 0 && PortfolioConcerns.IsEquity(h)).Select(h => (h, h.Value!.Value)).ToList();
+        if (held.Count == 0) return new Dictionary<string, double>();
+        var mine = PortfolioConcerns.EquitySectors(held);
+        return PortfolioConcerns.SpSectors.ToDictionary(kv => kv.Key, kv => (double)(mine.GetValueOrDefault(kv.Key) - kv.Value), StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>A held symbol's weight of everything (percent), or null when not held.</summary>
+    public double? WeightOf(string symbol)
+    {
+        var accounts = _lastAccounts;
+        var total = accounts.Sum(a => a.Holdings.Sum(h => h.Value is > 0 ? h.Value.Value : 0m));
+        if (total <= 0) return null;
+        var sym = StockMath.NormalizeSymbol(symbol);
+        var v = accounts.SelectMany(a => a.Holdings).Where(h => StockMath.NormalizeSymbol(h.Symbol) == sym).Sum(h => h.Value ?? 0m);
+        return v > 0 ? (double)(v / total * 100m) : null;
+    }
+
+    public Func<IReadOnlyDictionary<string, RatingMark>>? Ratings { get; set; }
+
     public double? RiskShareOf(string symbol) => Risk?.Positions.FirstOrDefault(p => p.Symbol.Equals(StockMath.NormalizeSymbol(symbol), StringComparison.OrdinalIgnoreCase))?.RiskShare;
 
     /// <summary>What cash earns now (percent) and whether it was measured from BIL.</summary>
@@ -1035,6 +1059,7 @@ public sealed partial class StocksInsights
             Risk = _risk, RiskTarget = _riskTarget,
             Plan = profile is null ? null : SideCarTasks.Retirement.PlanAllocations.From(results),
             Rates = results is { ThisYear.MarginalRate: > 0 } ? TaxRates.FromMarginal(results.ThisYear.MarginalRate, results.ThisYear.Bracket) : null,
+            Ratings = Ratings?.Invoke() ?? new Dictionary<string, RatingMark>(StringComparer.OrdinalIgnoreCase),
         };
         var all = PortfolioConcerns.Evaluate(input).ToList();
         if (YearEndConcern(today) is { } ye) all.Insert(0, ye);
@@ -1107,6 +1132,7 @@ public sealed partial class StocksInsights
         if (c.Category == "tax") list.Add(new("See options: year-end tax", "/api/stocks/taxharvest"));
         if (c.Category == "risk" || c.Id == "allocation") list.Add(new("See risk by position", "/api/stocks/risk"));
         if (c.Id == "data-cost") list.Add(new("See options: missing cost basis", "/api/stocks/basis"));
+        if (c.Category == "rating" && c.Holdings.FirstOrDefault() is { } rh) list.Add(new($"SideCar Rating: {rh.Symbol}", $"/api/stocks/discover/{Uri.EscapeDataString(rh.Symbol)}"));
         var syms = c.Holdings.Where(h => heldStocks.Contains(h.Symbol)).DistinctBy(h => h.Symbol).ToList();
         if (c.Category != "ladder" && c.Id != "data-cost" && syms.Count is > 0 and <= 2)
             foreach (var h in syms)

@@ -213,6 +213,12 @@ public sealed partial class StocksDrilldowns
                 double? custom = q.TryGetValue("custom", out var c) && double.TryParse(c, NumberStyles.Float, CultureInfo.InvariantCulture, out var cv) ? Math.Clamp(cv, 0, 4) : null;
                 return await ScenariosDocAsync(sym, q.GetValueOrDefault("portfolio"), custom, autoResearch: q.GetValueOrDefault("research") != "0");
             }
+            if (path.StartsWith("/api/stocks/discover/", StringComparison.OrdinalIgnoreCase))
+            {
+                var sym = StockMath.NormalizeSymbol(Uri.UnescapeDataString(path["/api/stocks/discover/".Length..]));
+                if (!SymbolPattern().IsMatch(sym)) return Fail("That symbol isn't valid");
+                return await DiscoverDocAsync(sym);
+            }
             if (path.StartsWith("/api/stocks/pitches/", StringComparison.OrdinalIgnoreCase))
             {
                 var parts = path.Split('/');
@@ -254,6 +260,14 @@ public sealed partial class StocksDrilldowns
                 "send" => await SendScenarioAsync(sym, S("portfolio"), S("action")),
                 _ => Fail("Unknown action", 404),
             };
+        }
+        if (lower.StartsWith("/api/stocks/discover/"))
+        {
+            var rest = path["/api/stocks/discover/".Length..].Split('/');
+            if (rest.Length != 2) return Fail("Unknown action", 404);
+            var sym = StockMath.NormalizeSymbol(Uri.UnescapeDataString(rest[0]));
+            if (!SymbolPattern().IsMatch(sym)) return Fail("That symbol isn't valid");
+            return await DiscoverPostAsync(sym, rest[1].ToLowerInvariant(), body);
         }
         if (lower.StartsWith("/api/stocks/pitches/"))
         {

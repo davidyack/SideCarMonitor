@@ -174,7 +174,7 @@ public sealed class SecEdgar
         // Keep only what's used (the recent filings) so the cache stays small.
         var slim = new JsonObject
         {
-            ["cik"] = cik, ["name"] = Str(json["name"]),
+            ["cik"] = cik, ["name"] = Str(json["name"]), ["sic"] = Str(json["sic"]) ?? "",
             ["filings"] = new JsonObject { ["recent"] = json["filings"]?["recent"]?.DeepClone() },
         };
         try
@@ -186,6 +186,32 @@ public sealed class SecEdgar
         catch (IOException) { } // just not cached on disk
         lock (_submissions) _submissions[cik] = (DateTime.Now, slim);
         return slim;
+    }
+
+    /// <summary>A company's SEC industry code (SIC), from its submissions (cached a month; an older cache without it is
+    /// read again once).</summary>
+    public async Task<int?> SicAsync(string symbol, CancellationToken ct = default)
+    {
+        if (await CompanyAsync(symbol, ct) is not { } co) return null;
+        var sub = await SubmissionsAsync(co.Cik, TimeSpan.FromDays(30), ct);
+        if (sub["sic"] is null) sub = await SubmissionsAsync(co.Cik, TimeSpan.Zero, ct);
+        return int.TryParse(Str(sub["sic"]), NumberStyles.Integer, CultureInfo.InvariantCulture, out var sic) ? sic : null;
+    }
+
+    /// <summary>One XBRL frame: a single concept's value for every filer in one period (data.sec.gov/api/xbrl/frames;
+    /// e.g. us-gaap / Revenues / USD / CY2025, or StockholdersEquity / USD / CY2025Q4I for a year-end balance). A missing
+    /// frame (no filer reported it) is empty, not an error.</summary>
+    public async Task<List<(long Cik, decimal Value, string? Name)>> FrameAsync(string tag, string unit, string period, CancellationToken ct = default)
+    {
+        byte[] bytes;
+        try { bytes = await GetAsync($"https://data.sec.gov/api/xbrl/frames/us-gaap/{tag}/{unit}/{period}.json", ct, 40 * 1024 * 1024); }
+        catch (SecException ex) when (ex.Message == "SEC: not found") { return []; }
+        var list = new List<(long, decimal, string?)>();
+        if (ParseJson(bytes)?["data"] is JsonArray data)
+            foreach (var row in data)
+                if (row?["cik"] is JsonValue c && c.TryGetValue<long>(out var cik) && row["val"] is JsonValue v && v.TryGetValue<decimal>(out var val))
+                    list.Add((cik, val, row["entityName"] is JsonValue nv && nv.TryGetValue<string>(out var nm) ? nm : null));
+        return list;
     }
 
     private static List<Filing> Parse(JsonNode sub, long cik)

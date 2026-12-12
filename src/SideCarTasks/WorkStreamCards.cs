@@ -36,7 +36,7 @@ public static partial class CardLinks
     [GeneratedRegex(@"^[A-Za-z0-9.\-/^]{1,15}$")]
     private static partial Regex SymbolPattern();
 
-    [GeneratedRegex(@"^/api/stocks/(taxharvest|risk|basis|ladder|scenarios/[A-Za-z0-9.\-^%]{1,20})(\?[A-Za-z0-9._=&%\-]{0,200})?$")]
+    [GeneratedRegex(@"^/api/stocks/(taxharvest|risk|basis|ladder|scenarios/[A-Za-z0-9.\-^%]{1,20}|discover/[A-Za-z0-9.\-^%]{1,20})(\?[A-Za-z0-9._=&%\-]{0,200})?$")]
     private static partial Regex DrillPattern();
 
     /// <summary>The card text without its marker line (and without a "---" rule left dangling at the end), and the target.</summary>
@@ -87,6 +87,7 @@ public static partial class CardLinks
     {
         var p = path.Split('?')[0];
         if (p.StartsWith("/api/stocks/scenarios/", StringComparison.Ordinal)) return "Open Scenarios: " + Uri.UnescapeDataString(p["/api/stocks/scenarios/".Length..]).ToUpperInvariant();
+        if (p.StartsWith("/api/stocks/discover/", StringComparison.Ordinal)) return "Open " + Uri.UnescapeDataString(p["/api/stocks/discover/".Length..]).ToUpperInvariant() + " in Discover";
         return p switch
         {
             "/api/stocks/taxharvest" => "Open the year-end tax plan",

@@ -12,7 +12,7 @@ namespace SideCarDesk.Pages;
 /// <summary>
 /// Drill-downs on the desk ("See options" on a concern, Scenarios on a holding, the risk panel): renders the kiosk's
 /// drill-down document (GET through the read cache, so it shows offline from the last visit) — stats, text, tables,
-/// bar and range charts, cards, choices, a slider, inputs, sources — and runs its actions: posts are sent once, live
+/// bar and range charts, a price chart with range chips (StocksDiscoverView.cs), cards, choices, a slider, inputs, sources — and runs its actions: posts are sent once, live
 /// (never queued), Ask opens the chat, Retirement opens that tab. Back returns to where it was opened.
 /// </summary>
 public sealed partial class StocksPage
@@ -189,6 +189,10 @@ public sealed partial class StocksPage
             case "bars":
                 sp.Children.Add(DrillBars(b));
                 if (S(b["note"]) is { Length: > 0 } bn) sp.Children.Add(Muted(bn, 12));
+                break;
+            case "chart":
+                sp.Children.Add(DrillChart(b));
+                if (S(b["note"]) is { Length: > 0 } chn) sp.Children.Add(Muted(chn, 12));
                 break;
             case "ranges":
                 sp.Children.Add(DrillRanges(b));

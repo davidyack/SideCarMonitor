@@ -114,12 +114,31 @@ public sealed partial class MainWindow
             _optionsIdeas.Start();
         }
         _drilldowns.Pitches = () => _weeklyPitch;
+        // The SideCar Rating (held names daily, any name on demand) and Discover (find a stock; ideas you don't own).
+        _ratings = new StockRatings(stocks, _sec!, _stocksInsights);
+        var ratings = _ratings;
+        _stocksInsights.Ratings = () => ratings.HeldMarks();
+        _ratings.Changed += Redraw;
+        _ratings.Downgraded += (sym, prev, now, why) => _positionMonitor?.RatingDowngraded(sym, prev, now, why);
+        _ratings.Start();
+        _discover = new StocksDiscover(stocks, _stocksInsights, _ratings) { Agent = () => _agent, Pitches = () => _weeklyPitch };
+        var discover = _discover;
+        _weeklyPitch.ExtraWatch = () => discover.WatchList();
+        _discover.Changed += Redraw;
+        if (_workStream is { } ws2) ws2.Acted += _discover.OnActed;
+        _discover.Start();
+        _drilldowns.Ratings = () => _ratings;
+        _drilldowns.Discover = () => _discover;
+        _drilldowns.Sec = () => _sec;
+        StocksView.Discover = _discover;
+        StocksView.Ratings = _ratings;
         StocksView.Pitches = _weeklyPitch;
         StocksView.OptionIdeas = _optionsIdeas;
         _stockTools!.Pitches = () => _weeklyPitch;
         _stockTools!.OptionIdeas = () => _optionsIdeas;
         // Tap-a-ticker: tickers in chat, Workstream, Activity and Stocks texts open a small info card.
-        _tickers = new TickerBriefs(stocks) { Insights = () => _stocksInsights, Pitches = () => _weeklyPitch };
+        _tickers = new TickerBriefs(stocks) { Insights = () => _stocksInsights, Pitches = () => _weeklyPitch, Ratings = () => _ratings };
+        _drilldowns.Tickers = () => _tickers;
         stocks.Changed += _tickers.Invalidate;
         Controls.TickerText.Briefs = _tickers;
         Controls.TickerText.OpenInStocks = (sym, pid) => { ShowStocks(); StocksView.OpenSymbol(sym, pid); };
@@ -134,10 +153,13 @@ public sealed partial class MainWindow
             _gateway.Tickers = _tickers;
             _gateway.PositionFiles = _positionFiles; _gateway.Monitor = _positionMonitor; _gateway.Insights = _stocksInsights; _gateway.Drilldowns = _drilldowns;
             _gateway.Pitches = _weeklyPitch; _gateway.OptionIdeas = _optionsIdeas;
+            _gateway.Discover = _discover; _gateway.Ratings = _ratings;
         }
     }
 
     private TickerBriefs? _tickers;
+    private StockRatings? _ratings;
+    private StocksDiscover? _discover;
     private WeeklyPitch? _weeklyPitch;
     private OptionsIdeas? _optionsIdeas;
 

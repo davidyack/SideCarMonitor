@@ -69,7 +69,7 @@ import app.sidecarmonitor.data.StocksInfo
 // an interactive chart). Privacy: only account totals are masked (total(...)); moves, gains and income always show.
 
 /** The tabs at the top of Stocks. Retirement is a placeholder another change fills in. */
-enum class StocksTab(val label: String) { Insights("Insights"), Accounts("Accounts"), Retirement("Retirement") }
+enum class StocksTab(val label: String) { Insights("Insights"), Discover("Discover"), Accounts("Accounts"), Retirement("Retirement") }
 
 /** The last tab, remembered for the app session (not saved). */
 object StocksTabMemory { var last: StocksTab = StocksTab.Insights }
@@ -318,7 +318,7 @@ private fun SetRateRow(t: app.sidecarmonitor.data.StRateTarget, actions: Concern
 @Composable
 private fun RiskCard(blocks: kotlinx.serialization.json.JsonArray, actions: ConcernActions) {
     val inputs = remember { androidx.compose.runtime.mutableStateMapOf<String, String>() }
-    val ctx = DrillCtx("/api/stocks/risk", inputs, actions.drillRun) { _, _ -> actions.drill("/api/stocks/risk") }
+    val ctx = DrillCtx("/api/stocks/risk", inputs, actions.drillRun, { _, _ -> actions.drill("/api/stocks/risk") })
     Column(Modifier.fillMaxWidth().background(SideCarColors.Panel).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Risk, position by position", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Caption("The stock/bond % treats every stock alike; this measures what each position really adds (a year of daily returns).")

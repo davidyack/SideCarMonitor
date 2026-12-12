@@ -414,6 +414,8 @@ data class StHolding(
     // Cash: when its interest rate (rate, APY %) was set, and where its yield comes from as the kiosk judges it
     // ("4.1% stated", "money-market fund", "0.5% assumed" for a sweep, "rate unknown").
     val rateAsOf: String? = null, val rateNote: String? = null,
+    // The SideCar Rating (null from an older kiosk or before it's rated).
+    val rating: StRating? = null,
 ) {
     /** What to call it: a manual holding's name (or CUSIP / symbol when its key isn't made up). */
     val title: String get() = when {
@@ -656,3 +658,35 @@ object StockFormat {
     /** A new portfolio's id, made on the phone so "new portfolio + its holdings" can wait in the outbox together. */
     fun newPortfolioId(): String = "pf_" + java.util.UUID.randomUUID().toString().replace("-", "").take(12)
 }
+
+/** A holding's SideCar Rating: Strong Buy … Strong Sell or "Not rated", its score, why, and the last change. */
+@Serializable
+data class StRating(
+    val rating: String? = null, val score: Double? = null, val why: String? = null, val previous: String? = null,
+    val changedOn: String? = null, val grades: kotlinx.serialization.json.JsonElement? = null,
+) {
+    /** "(was Hold)" when the rating changed within the last 7 days. */
+    val wasNote: String? get() {
+        val prev = previous?.takeIf { it.isNotBlank() && it != rating } ?: return null
+        val on = changedOn?.let { runCatching { java.time.LocalDate.parse(it.take(10)) }.getOrNull() } ?: return null
+        return if (!on.isBefore(java.time.LocalDate.now().minusDays(7))) "(was $prev)" else null
+    }
+}
+
+/** One name on Discover (Worth a look, your watchlist, recently viewed): rating, fit and why; [path] opens its page. */
+@Serializable
+data class StDiscoverItem(
+    val symbol: String = "", val name: String? = null, val sector: String? = null, val source: String? = null, val why: String? = null,
+    val last: Double? = null, val changePct: Double? = null,
+    val rating: String? = null, val score: Double? = null, val ratingWhy: String? = null, val ratingAsOf: String? = null,
+    val grades: kotlinx.serialization.json.JsonElement? = null,
+    val fit: String? = null, val fitWhy: String? = null, val held: Boolean = false, val watched: Boolean = false, val path: String? = null,
+)
+
+/** GET /api/stocks/discover. [error] is set when Discover is off on the kiosk or it needs an update. */
+@Serializable
+data class StDiscover(
+    val worth: List<StDiscoverItem> = emptyList(), val watch: List<StDiscoverItem> = emptyList(), val recent: List<StDiscoverItem> = emptyList(),
+    val picksAt: String? = null, val writing: Boolean = false, val canRefresh: Boolean = false, val refreshNote: String? = null,
+    val about: String? = null, val ok: Boolean = true, val error: String? = null,
+)

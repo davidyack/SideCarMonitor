@@ -1042,16 +1042,30 @@ public sealed class WeeklyPitch
 
     /// <summary>Names the user would like to own (for cash-secured put ideas): pitches taken or watchlisted in the last
     /// 120 days and open pitches of the last 4 weeks.</summary>
-    public IReadOnlyList<string> WatchSymbols()
+    /// <summary>The user's own Discover watchlist (also names they'd like to own).</summary>
+    public Func<IEnumerable<string>>? ExtraWatch { get; set; }
+
+    /// <summary>Contenders of the pitches made in the last <paramref name="days"/> days (winners included), newest first,
+    /// with the pitch's account, for Discover's "Worth a look".</summary>
+    public IReadOnlyList<(PitchContender Contender, string Account, DateTime Created)> RecentContenders(int days = 35)
     {
         lock (_lock)
-            return _state.Pitches.Where(p => p.Symbol.Length > 0 && (p.Decision is "buy" or "starter" or "watch" && p.Created > DateTime.Now.AddDays(-120)
+            return _state.Pitches.Where(p => p.Created > DateTime.Now.AddDays(-days) && p.Status != "writing")
+                .OrderByDescending(p => p.Created)
+                .SelectMany(p => p.Contenders.Select(c => (c, p.Account, p.Created))).ToList();
+    }
+
+    public IReadOnlyList<string> WatchSymbols()
+    {
+        var extra = ExtraWatch?.Invoke()?.ToList() ?? [];
+        lock (_lock)
+            return extra.Concat(_state.Pitches.Where(p => p.Symbol.Length > 0 && (p.Decision is "buy" or "starter" or "watch" && p.Created > DateTime.Now.AddDays(-120)
                                                                      || p.Decision == "open" && p.Status == "sent" && p.Created > DateTime.Now.AddDays(-28)))
                 .Select(p => p.Symbol)
                 // Contenders sent with "Pitch this instead" and taken or watchlisted.
                 .Concat(_state.Pitches.Where(p => p.Created > DateTime.Now.AddDays(-120))
-                    .SelectMany(p => p.Contenders.Where(c => c.Decision is "buy" or "starter" or "watch").Select(c => c.Symbol)))
-                .Distinct().ToList();
+                    .SelectMany(p => p.Contenders.Where(c => c.Decision is "buy" or "starter" or "watch").Select(c => c.Symbol))))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     private async Task RefreshPricesAsync()

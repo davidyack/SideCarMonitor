@@ -246,6 +246,8 @@ public sealed partial class StocksPage : UserControl
         // A holding page rebuilt every quote refresh would throw away the chart someone is reading (and reload it):
         // while the chart is being touched, and for a while after, the redraw waits.
         if (_view == View.Holding && ChartInUse()) { DeferRefresh(); return; }
+        // Discover: only its lists redraw, so the search box keeps what's typed.
+        if (RefreshDiscoverLists()) return;
         Render(top: false);
     }
 
@@ -356,6 +358,7 @@ public sealed partial class StocksPage : UserControl
         switch (_tab)
         {
             case Tab.Insights: RenderInsightsTab(snap); break;
+            case Tab.Discover: RenderDiscoverTab(); break;
             case Tab.Accounts: RenderAccountsTab(snap); break;
             case Tab.Retirement: RenderRetirementTab(); break;
         }
@@ -556,7 +559,7 @@ public sealed partial class StocksPage : UserControl
 
         var chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         chips.Children.Add(Caption("Sort", "MutedText"));
-        foreach (var (key, label) in new[] { ("value", "Market value"), ("day", "Day %"), ("gain", "Unrealized $"), ("gainpct", "Unrealized %"), ("weight", "Weight"), ("yield", "Yield"), ("symbol", "Symbol") })
+        foreach (var (key, label) in new[] { ("value", "Market value"), ("day", "Day %"), ("gain", "Unrealized $"), ("gainpct", "Unrealized %"), ("weight", "Weight"), ("yield", "Yield"), ("rating", "Rating"), ("symbol", "Symbol") })
             chips.Children.Add(Btn("", label, _sort == key ? "TileCobalt" : "PanelBorder", () => { _sort = key; Render(top: false); }));
         _body.Children.Add(HScroll(chips));
 
@@ -571,6 +574,7 @@ public sealed partial class StocksPage : UserControl
             "yield" => rows.OrderByDescending(h => yields.GetValueOrDefault(h.Symbol) ?? -1),
             "weight" => rows.OrderByDescending(h => h.Weight ?? -1),
             "symbol" => rows.OrderBy(h => h.Symbol, StringComparer.Ordinal),
+            "rating" => rows.OrderByDescending(h => Ratings?.Summary(h.Symbol)?.Score ?? -1),
             _ => rows.OrderByDescending(h => h.Value ?? -1),
         };
         foreach (var h in rows)
@@ -591,6 +595,8 @@ public sealed partial class StocksPage : UserControl
             };
             var badge = kind == HoldingKinds.Stock ? (q?.Type is "etf" ? "ETF" : "Stock") : HoldingKinds.Label(kind);
             var name = badge + " · " + (manual ? ManualLine(stored!) : q?.Description ?? (q is null && snap.HasToken && snap.AsOf is not null ? "No quote for this symbol" : ""));
+            if (!manual && Ratings?.Summary(h.Symbol) is { } rt && SideCarTasks.StockRating.Rank(rt.Rating) >= 0)
+                name += $" · Rated {rt.Rating}" + (rt.Previous is { } was && rt.ChangedOn is { } on && on >= DateOnly.FromDateTime(DateTime.Today.AddDays(-7)) ? $" (was {was})" : "");
             var row = TableRow(name, cells, header: false, dayChange: manual ? null : h.DayChangePercent, gain: h.Gain);
             var b = CardButton(row, () => { _symbol = h.Symbol; _range = "1M"; Go(View.Holding); });
             b.Padding = Res<Thickness>("RowPadding");
@@ -819,6 +825,9 @@ public sealed partial class StocksPage : UserControl
         {
             var scen = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             scen.Children.Add(Btn("", "Scenarios: exit, trim, hold, add, double", "TileCobalt", () => OpenDrill($"/api/stocks/scenarios/{Uri.EscapeDataString(h.Symbol)}?portfolio={Uri.EscapeDataString(v.Portfolio.Id)}")));
+            var rated = Ratings?.Summary(h.Symbol);
+            scen.Children.Add(Btn("\uE721", rated is { } rr && SideCarTasks.StockRating.Rank(rr.Rating) >= 0 ? $"SideCar Rating: {rr.Rating}" : "SideCar Rating",
+                rated is null ? "PanelBorder" : RatingBrush(rated.Rating), () => OpenDrill(DiscoverPath(h.Symbol))));
             if (Insights?.RiskShareOf(h.Symbol) is { } rs && snap.Total.Holdings.FirstOrDefault(x => x.Symbol == h.Symbol)?.Weight is { } twAll)
                 scen.Children.Add(Caption($"{twAll:0.#}% of the money · {rs:0.#}% of the portfolio's risk", rs >= 2 * (double)twAll && rs >= 8 ? "TileAmber" : "MutedText"));
             _body.Children.Add(scen);

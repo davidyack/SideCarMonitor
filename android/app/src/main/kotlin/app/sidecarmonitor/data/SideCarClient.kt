@@ -831,6 +831,37 @@ class SideCarClient(private val pairing: Pairing) {
         } catch (e: java.io.IOException) { null to "Kiosk out of reach (and this one isn't saved on the phone)" }
     }
 
+    /** Discover (Worth a look, your watchlist, recently viewed) through the read cache: offline shows the saved copy.
+     *  A 404 means Discover is off on the kiosk (its error) or the kiosk needs an update. */
+    suspend fun stocksDiscover(): StDiscover = withContext(Dispatchers.IO) {
+        try {
+            client.newCall(Request.Builder().url("$base/api/stocks/discover").build()).execute().use { r ->
+                val text = r.body.string()
+                when {
+                    r.isSuccessful -> json.decodeFromString<StDiscover>(text)
+                    else -> {
+                        val err = runCatching { json.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
+                        StDiscover(ok = false, error = err ?: if (r.code == 404) NOT_ON_KIOSK else "The kiosk refused (${r.code})")
+                    }
+                }
+            }
+        } catch (e: java.io.IOException) { StDiscover(ok = false, error = "Can't reach the kiosk") }
+        catch (e: kotlinx.serialization.SerializationException) { StDiscover(ok = false, error = "The kiosk sent something unexpected") }
+    }
+
+    /** Refresh ideas on Discover: live only (never the outbox). Returns the kiosk's message, or why not. */
+    suspend fun stocksDiscoverRefresh(): String = withContext(Dispatchers.IO) {
+        runCatching {
+            val (code, text) = live("POST", "/api/stocks/discover/refresh", "{\"device\":\"phone\"}".toRequestBody("application/json".toMediaType()))
+            val o = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+            when {
+                code in 200..299 -> o?.get("message")?.jsonPrimitive?.content ?: "Looking for ideas: they show here in a few minutes."
+                code == 404 && o?.get("error") == null -> "The kiosk needs an update for this"
+                else -> o?.get("error")?.jsonPrimitive?.content ?: "The kiosk refused ($code)"
+            }
+        }.getOrElse { "Can't reach the kiosk: try again when it's back" }
+    }
+
     /** Refresh insights: the kiosk rewrites Today's story now. Live only (never the outbox): null when started, else why not. */
     suspend fun stocksRefreshInsights(): String? = withContext(Dispatchers.IO) {
         runCatching {

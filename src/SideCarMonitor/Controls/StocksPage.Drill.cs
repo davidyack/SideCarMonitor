@@ -44,6 +44,7 @@ public sealed partial class StocksPage
         _drillDoc = null;
         _drillError = null;
         _drillInputs.Clear();
+        _drillChartRange = null;
         _view = View.Drill;
         Render(top: true);
         _ = LoadDrillAsync(path, top: true, autoResearch: true);
@@ -116,6 +117,31 @@ public sealed partial class StocksPage
     }
 
     private string? _drillNote;
+    private string? _drillChartRange;
+    private int _drillChartRequest;
+
+    private async Task LoadDrillChartAsync(string symbol, string range, Grid host)
+    {
+        var request = ++_drillChartRequest;
+        IReadOnlyList<(DateTime Time, decimal Price)> points;
+        string? error = null;
+        try { points = await Task.Run(() => _svc!.ChartAsync(symbol, range)); }
+        catch (Exception ex) when (ex is Tradier.TradierException or HttpRequestException) { points = []; error = ex.Message; }
+        if (request != _drillChartRequest || _view != View.Drill) return;
+        host.Children.Clear();
+        if (points.Count < 2) { host.Children.Add(Caption(error ?? "No chart data for this range.", "MutedText")); return; }
+        var prevClose = _svc!.Quote(symbol)?.PrevClose;
+        var values = points.Select(p => p.Price).ToList();
+        var baseline = range == "1D" && prevClose is { } pc ? pc : values[0];
+        var change = values[^1] - baseline;
+        var fmt = range == "1D" ? "h:mm tt" : range == "5Y" ? "MMM yyyy" : "MMM d, yyyy";
+        var chart = InteractiveChart(points, Font("FontBody") * 6.5, ChangeBrush(change), range == "1D" ? prevClose : null, null, fmt, ChartTouched);
+        var label = range == "1D" ? (points[0].Time.Date == DateTime.Today ? "Today" : points[0].Time.ToString("ddd MMM d", CultureInfo.InvariantCulture)) : range;
+        var wrap = new StackPanel { Spacing = 6 };
+        wrap.Children.Add(Text($"{label}: {Change(change, SideCarTasks.StockMath.PercentChange(baseline, values[^1]))}", "FontCaption", Brush(change)));
+        wrap.Children.Add(chart);
+        host.Children.Add(wrap);
+    }
 
     private static string Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : n?.ToString() ?? "";
     private static double Num(JsonNode? n) => n is JsonValue v && v.TryGetValue<double>(out var d) ? d : 0;
@@ -205,6 +231,22 @@ public sealed partial class StocksPage
                 s.Children.Add(DrillBars(b));
                 if (Str(b["note"]) is { Length: > 0 } bn) s.Children.Add(Caption(bn, "MutedText"));
                 break;
+            case "chart":
+            {
+                // A price chart (Discover's stock page): range chips and the same touch chart as a holding.
+                var sym = Str(b["symbol"]);
+                var ranges = (b["ranges"] as JsonArray)?.Select(x => Str(x)).Where(x => x.Length > 0).ToList() ?? ["1D", "1M", "1Y", "5Y"];
+                if (_drillChartRange is null || !ranges.Contains(_drillChartRange)) _drillChartRange = Str(b["range"]) is { Length: > 0 } r0 && ranges.Contains(r0) ? r0 : ranges[^1];
+                var chips = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                foreach (var r in ranges)
+                    chips.Children.Add(Btn("", r, _drillChartRange == r ? "TileCobalt" : "PanelBorder", () => { _drillChartRange = r; Render(top: false); }));
+                var host = new Grid { MinHeight = Font("FontBody") * 7 };
+                host.Children.Add(Caption(_svc?.HasToken == true ? "Loading chart…" : "Charts need the Tradier token.", "MutedText"));
+                s.Children.Add(HScroll(chips));
+                s.Children.Add(host);
+                if (_svc?.HasToken == true && sym.Length > 0) _ = LoadDrillChartAsync(sym, _drillChartRange, host);
+                break;
+            }
             case "ranges":
                 s.Children.Add(DrillRanges(b));
                 if (Str(b["note"]) is { Length: > 0 } rn) s.Children.Add(Caption(rn, "MutedText"));

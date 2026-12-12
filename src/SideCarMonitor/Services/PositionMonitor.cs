@@ -397,6 +397,15 @@ public sealed class PositionMonitor
         _ = Task.Run(RunQueueAsync);
     }
 
+    /// <summary>The SideCar Rating of a monitored name fell (to Sell / Strong Sell, or two levels): an event look.</summary>
+    public void RatingDowngraded(string symbol, string? previous, string now, string why)
+    {
+        if (!Enabled || !_stocks.IsMonitored(symbol)) return;
+        Enqueue("event", [StockMath.NormalizeSymbol(symbol)], [$"SideCar Rating fell {previous} → {now}. {why}"]);
+        SaveState();
+        _ = Task.Run(RunQueueAsync);
+    }
+
     // ---- Market wake-ups (on every quote refresh) ----
 
     private async Task CheckSignalsAsync()

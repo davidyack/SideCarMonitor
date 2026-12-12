@@ -213,6 +213,7 @@ public sealed partial class MainWindow : Window
         TickerText.Desk = _desk;
         TickerText.OpenInStocks = (sym, pid) => { if (PageFor("Stocks") is StocksPage sp) sp.OpenSymbol(sym, pid); Show("Stocks"); };
         TickerText.OpenScenarios = (sym, pid) => { if (PageFor("Stocks") is StocksPage sp) sp.OpenScenarios(sym, pid); Show("Stocks"); };
+        TickerText.OpenDiscover = path => { if (PageFor("Stocks") is StocksPage sp) sp.OpenDiscover(path); Show("Stocks"); };
         _desk.OpenNote = (id, path) => { if (PageFor("Notes") is NotesPage np) np.Focus(id, path); Show("Notes"); };
         _desk.OpenInSideCar = (kind, value) => { if (PageFor("Stocks") is StocksPage sp) sp.OpenTarget(kind, value); Show("Stocks"); };
         _ = TickerText.RefreshKnownAsync();

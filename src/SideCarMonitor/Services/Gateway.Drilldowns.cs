@@ -50,5 +50,37 @@ public sealed partial class Gateway
         app.MapGet("/api/stocks/pitches/{id}/contender/{symbol}", (string id, string symbol, HttpRequest req) => Get(req));
         app.MapPost("/api/stocks/pitches/{id}/contender/{symbol}/research", (string id, string symbol, HttpRequest req) => Post(req));
         app.MapPost("/api/stocks/pitches/{id}/contender/{symbol}/send", (string id, string symbol, HttpRequest req) => Post(req));
+        // Discover: any stock's page (rating, fit, chart, analyst), its actions, and the landing list.
+        app.MapGet("/api/stocks/discover/{symbol}", (string symbol, HttpRequest req) => Get(req));
+        app.MapPost("/api/stocks/discover/{symbol}/research", (string symbol, HttpRequest req) => Post(req));
+        app.MapPost("/api/stocks/discover/{symbol}/pitch", (string symbol, HttpRequest req) => Post(req));
+        app.MapPost("/api/stocks/discover/{symbol}/watch", (string symbol, HttpRequest req) => Post(req));
+        app.MapGet("/api/stocks/discover", async () =>
+            Discover is not { } d ? Refuse("Discover isn't running on the kiosk", 404) : Results.Json(await d.ToJsonAsync()));
+        app.MapPost("/api/stocks/discover/refresh", () =>
+            Discover is not { } d ? Refuse("Discover isn't running on the kiosk", 404)
+            : d.RefreshNow() is { } why ? Results.Json(new { ok = false, error = why }, statusCode: 409) : Results.Json(new { ok = true, message = "Looking for ideas… (a few minutes)" }));
+        // The SideCar Rating of one symbol (summary + factor grades), for cards and lists.
+        app.MapGet("/api/stocks/rating/{symbol}", async (string symbol) =>
+        {
+            if (Ratings is not { } r) return Refuse("Ratings aren't running on the kiosk", 404);
+            symbol = SideCarTasks.StockMath.NormalizeSymbol(Uri.UnescapeDataString(symbol));
+            if (!SideCarTasks.StockImportReview.IsValidSymbol(symbol)) return Refuse("That symbol isn't valid");
+            try
+            {
+                if (await r.RateAsync(symbol) is not { } x) return Results.Json(new { ok = false, error = $"{symbol} doesn't quote" });
+                return Results.Json(new
+                {
+                    ok = true, symbol, rating = x.Result.Rating, score = x.Result.Score, why = x.Result.Why, basis = x.Result.Basis, reason = x.Result.Reason,
+                    factors = x.Result.Factors.Select(f => new { key = f.Key, name = f.Name, grade = f.Grade, score = f.Score }),
+                });
+            }
+            catch (Exception ex) when (ex is Tradier.TradierException or SecEdgar.SecException or HttpRequestException) { return Refuse(ex.Message, 502); }
+        });
     }
+
+    /// <summary>Discover's landing list (null when stocks is off).</summary>
+    public StocksDiscover? Discover { get; set; }
+    /// <summary>The SideCar Rating (null when stocks is off).</summary>
+    public StockRatings? Ratings { get; set; }
 }

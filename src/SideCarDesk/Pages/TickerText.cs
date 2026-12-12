@@ -15,7 +15,7 @@ namespace SideCarDesk.Pages;
 /// Tap-a-ticker on the desk: text with stock tickers as accent-coloured links (rule: <see cref="TickerLinks.Find"/>, the
 /// bare-word set from the kiosk's <c>GET /api/stocks/symbols</c>, read cache, refreshed every 10 minutes); a click opens
 /// a Flyout card from <c>GET /api/stocks/brief/{symbol}</c> (read cache: the last card shows when the kiosk is out of
-/// reach) with Open in Stocks, Scenarios (held) and Ask.
+/// reach) with the SideCar Rating, Open in Stocks, Full page (the Discover page), Scenarios (held) and Ask.
 /// </summary>
 internal static class TickerText
 {
@@ -25,6 +25,8 @@ internal static class TickerText
     public static Action<string, string?>? OpenInStocks { get; set; }
     /// <summary>Open Scenarios for a held symbol (symbol, portfolio id).</summary>
     public static Action<string, string>? OpenScenarios { get; set; }
+    /// <summary>Open a stock's Discover page (the brief's <c>discoverPath</c>).</summary>
+    public static Action<string>? OpenDiscover { get; set; }
 
     private static IReadOnlyList<string> s_known = [];
     private static DateTime s_knownAt = DateTime.MinValue;
@@ -172,6 +174,21 @@ internal static class TickerText
         body.Children.Add(Line(string.Join(" · ", new[] { typeLabel, S(b, "exchange"), market, offline ? "saved card (kiosk out of reach)" : null }.Where(x => x is { Length: > 0 })), offline ? "WarnBrush" : "MutedText"));
         if (S(b, "description") is { } desc) body.Children.Add(new TextBlock { Text = desc, FontSize = 13, TextWrapping = TextWrapping.Wrap });
 
+        // The SideCar Rating: a chip (green Buy, red Sell, neutral otherwise) and its one-line why.
+        if (S(b, "rating") is { } rating)
+        {
+            var chip = new Border
+            {
+                Background = Res(StocksPage.RatingBrush(rating)), CornerRadius = new CornerRadius(4), Padding = new Thickness(7, 1, 7, 2), VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = rating == "Not rated" ? "Not rated yet" : rating, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) },
+            };
+            var rr = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            rr.Children.Add(new TextBlock { Text = "SideCar Rating", FontSize = 13, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+            rr.Children.Add(chip);
+            body.Children.Add(rr);
+            if (S(b, "ratingWhy") is { } rw) body.Children.Add(Line(rw));
+        }
+
         var facts = new List<string>();
         if (S(b, "sector") is { } sec) facts.Add(S(b, "theme") is { } th && th != sec ? $"{sec} ({th})" : sec);
         if (S(b, "marketCapText") is { } cap) facts.Add($"{cap} market cap");
@@ -235,6 +252,7 @@ internal static class TickerText
             return btn;
         }
         if (OpenInStocks is { } open) buttons.Children.Add(Btn("Open in Stocks", () => open(symbol, pid), accent: true));
+        if (S(b, "discoverPath") is { } dp && OpenDiscover is { } disc) buttons.Children.Add(Btn("Full page", () => disc(dp)));
         if (pid is not null && b["canScenarios"]?.GetValue<bool>() == true && OpenScenarios is { } scen) buttons.Children.Add(Btn("Scenarios", () => scen(symbol, pid)));
         if (Desk?.AskInChat is { } ask) buttons.Children.Add(Btn("Ask", () => ask($"Tell me about {symbol}")));
         body.Children.Add(buttons);

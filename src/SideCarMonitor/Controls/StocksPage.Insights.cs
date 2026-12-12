@@ -17,7 +17,7 @@ namespace SideCarMonitor.Controls;
 /// </summary>
 public sealed partial class StocksPage
 {
-    private enum Tab { Insights, Accounts, Retirement }
+    private enum Tab { Insights, Discover, Accounts, Retirement }
     private Tab _tab = Tab.Insights;
     private string _attrPeriod = "today";
     private string? _insightNote;
@@ -25,7 +25,7 @@ public sealed partial class StocksPage
     private UIElement TabBar()
     {
         var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Res<double>("Gap") };
-        foreach (var (tab, glyph, label) in new[] { (Tab.Insights, "", "Insights"), (Tab.Accounts, "", "Accounts"), (Tab.Retirement, "", "Retirement") })
+        foreach (var (tab, glyph, label) in new[] { (Tab.Insights, "", "Insights"), (Tab.Discover, "\uE721", "Discover"), (Tab.Accounts, "", "Accounts"), (Tab.Retirement, "", "Retirement") })
         {
             var b = Btn(glyph, label, _tab == tab ? "TileCobalt" : "PanelBorder", () => { _tab = tab; Render(top: true); });
             AutomationProperties.SetName(b, label + (_tab == tab ? " (selected)" : ""));
