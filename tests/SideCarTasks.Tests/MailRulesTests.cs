@@ -139,4 +139,16 @@ public class MailRulesTests
         Assert.Contains("Those were details in a 253-page transcript released Friday.", clean);
         Assert.Equal("", MailRules.CleanForSummary(null));
     }
+
+    [Fact]
+    public void Digest_reply_in_json_becomes_blocks()
+    {
+        var json = "{\"Dev.\":\"[M1 M2] Two CI runs failed. [M3] A ticket was closed.\",\"Newsletter: The Batch\":[\"[M4] Point one.\",\"[M5] Point two.\"]}";
+        Assert.Equal("Dev.\n[M1 M2] Two CI runs failed.\n[M3] A ticket was closed.\n\nNewsletter: The Batch.\n[M4] Point one.\n[M5] Point two.",
+            MailRules.NormalizeDigestReply(json));
+        Assert.Equal("Dev.\n[M1] One.", MailRules.NormalizeDigestReply("```json\n{\"Dev.\":\"[M1] One.\"}\n```"));
+        const string plain = "Dev.\n[M1] One.";
+        Assert.Equal(plain, MailRules.NormalizeDigestReply(plain));
+        Assert.Equal("{broken", MailRules.NormalizeDigestReply("{broken"));
+    }
 }

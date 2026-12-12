@@ -54,6 +54,9 @@ public sealed partial class StocksPage
             ? "One stock pitch per account a week, after the close, as a Workstream decision."
             : $"{count} pitch{(count == 1 ? "" : "es")} · avg {Signed(JD(sc, "avgReturnPct"))} since the pitch, {Signed(JD(sc, "avgExcessPct"))} vs SPY" +
               (JD(sc, "hitRatePct") is { } hr ? $" · beat SPY {hr:0}% of the time" : "") + $" · {JD(sc, "bought") ?? 0:0} taken, {JD(sc, "watched") ?? 0:0} watched, {JD(sc, "passed") ?? 0:0} passed", "MutedText"));
+        if (sc?["trades"] is { } tr && (JD(tr, "positions") ?? 0) > 0)
+            p.Children.Add(Caption($"Your trades: {JD(tr, "positions"):0} position{(JD(tr, "positions") == 1 ? "" : "s")} ({JD(tr, "open"):0} open) · {Usd(JD(tr, "pnl"))} on {Usd(JD(tr, "invested"))} put in · {Signed(JD(tr, "returnPct"))}" +
+                                   (JD(tr, "spyReturnPct") is { } sr ? $" vs {Signed(sr)} for the same dollars in SPY ({Signed(JD(tr, "excessPct"))})" : ""), "AccentText"));
         if (JB(j, "writing")) p.Children.Add(Caption("Writing a pitch…", "AccentText"));
         foreach (var pitch in JA(j, "latest")) p.Children.Add(PitchCard(pitch));
         var accounts = JA(j, "accounts").ToList();
@@ -71,16 +74,27 @@ public sealed partial class StocksPage
         if (history.Count > 0)
         {
             p.Children.Add(Label("Past pitches"));
-            p.Children.Add(Row([2.2, 2.4, 1.6, 1.4, 1.4], Head("Pitch", right: false), Head("Account", right: false), Head("Decision"), Head("Since"), Head("vs SPY")));
+            p.Children.Add(Row([2.2, 2.2, 1.6, 1.3, 1.3, 1.4], Head("Pitch", right: false), Head("Account", right: false), Head("Decision"), Head("Idea"), Head("vs SPY"), Head("You")));
             foreach (var h in history)
             {
-                var row = Row([2.2, 2.4, 1.6, 1.4, 1.4],
+                var pos = h["position"];
+                var bought = (JD(pos, "buys") ?? 0) > 0;
+                var row = Row([2.2, 2.2, 1.6, 1.3, 1.3, 1.4],
                     Cell($"{JS(h, "symbol")} · {(DateTime.TryParse(JS(h, "created"), out var c) ? c.ToString("MMM d", Us) : "")}", bold: true), Cell(JS(h, "account") ?? ""),
-                    Fig(DecisionLabel(JS(h, "decision"))), Fig(Signed(JD(h, "returnPct")), brush: ChangeBrush((decimal?)JD(h, "returnPct"))), Fig(Signed(JD(h, "excessPct")), brush: ChangeBrush((decimal?)JD(h, "excessPct"))));
-                if (Drilldowns is not null && JS(h, "riskPath") is { } rp) p.Children.Add(Tappable(row, () => OpenDrill(rp)));
-                else p.Children.Add(row);
+                    Fig(bought ? (JS(pos, "status") == "closed" ? "Closed" : $"{JD(pos, "filledPct") ?? 0:0}% in") : DecisionLabel(JS(h, "decision"))),
+                    Fig(Signed(JD(h, "returnPct")), brush: ChangeBrush((decimal?)JD(h, "returnPct"))), Fig(Signed(JD(h, "excessPct")), brush: ChangeBrush((decimal?)JD(h, "excessPct"))),
+                    Fig(bought ? Signed(JD(pos, "returnPct")) : "--", brush: ChangeBrush((decimal?)JD(pos, "returnPct"))));
+                var id = JS(h, "id") ?? "";
+                p.Children.Add(Tappable(row, () => { if (!_pitchOpen.Remove(id)) _pitchOpen.Add(id); Render(top: false); }));
+                if (_pitchOpen.Contains(id))
+                {
+                    var detail = new StackPanel { Spacing = 6, Margin = new Thickness(12, 0, 0, 6) };
+                    detail.Children.Add(PositionBlock(h));
+                    if (Drilldowns is not null && JS(h, "riskPath") is { } rp) detail.Children.Add(HScroll(Btn("\uE9D2", "Risk vs reward", "TileCobalt", () => OpenDrill(rp))));
+                    p.Children.Add(detail);
+                }
             }
-            if (Drilldowns is not null) p.Children.Add(Caption("Tap a past pitch for its risk vs reward and the names it beat.", "MutedText"));
+            p.Children.Add(Caption("Idea = the stock since the pitch day; You = your own buys and sells. Tap a past pitch for your position.", "MutedText"));
         }
         var eligible = accounts.Where(a => JS(a, "eligibility") == "eligible").ToList();
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -122,7 +136,11 @@ public sealed partial class StocksPage
         head.Children.Add(Tick(new TextBlock { Text = title, FontSize = Font("FontBody"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) }));
         if (status is "sent" or "uncertain" or "activity")
         {
-            var chip = Chip(DecisionLabel(JS(pitch, "decision")), DecisionBrush(JS(pitch, "decision")));
+            var pos = pitch["position"];
+            var holding = (JD(pos, "buys") ?? 0) > 0;
+            var chip = holding
+                ? Chip(JS(pos, "status") switch { "closed" => "Closed out", "full" => "Holding", "trimmed" => "Trimmed", _ => $"Building · {JD(pos, "filledPct") ?? 0:0}%" }, "TileEmerald")
+                : Chip(DecisionLabel(JS(pitch, "decision")), DecisionBrush(JS(pitch, "decision")));
             Grid.SetColumn(chip, 1);
             head.Children.Add(chip);
         }
@@ -138,7 +156,8 @@ public sealed partial class StocksPage
         s.Children.Add(TText(JS(pitch, "thesis") ?? "", "FontCaption", "MutedText"));
         s.Children.Add(Caption($"{JS(pitch, "account")} · {JS(pitch, "sector")} · size ~{JD(pitch, "sizePct"):0.#}% (starter {JD(pitch, "starterPct"):0.#}%, ~{Usd(JD(pitch, "amount"))}) · {JS(pitch, "confidence")} confidence", "MutedText"));
         if (JS(pitch, "funding") is { } f) s.Children.Add(Caption("Funding: " + f, "MutedText"));
-        if (JD(pitch, "returnPct") is { } ret) s.Children.Add(Caption($"Since the pitch: {Signed(ret)} (SPY {Signed(JD(pitch, "spyPct"))})", "MutedText"));
+        if (JD(pitch, "returnPct") is { } ret) s.Children.Add(Caption($"Idea since the pitch: {Signed(ret)} (SPY {Signed(JD(pitch, "spyPct"))})", "MutedText"));
+        s.Children.Add(PositionBlock(pitch));
         if (Contenders(pitch) is { } list) s.Children.Add(list);
         if (open)
         {
@@ -166,6 +185,120 @@ public sealed partial class StocksPage
         if (Drilldowns is not null && JS(pitch, "riskPath") is { } riskPath) actions.Children.Add(Btn("\uE9D2", "Risk vs reward", "TileCobalt", () => OpenDrill(riskPath)));
         s.Children.Add(HScroll(actions));
         return CardBorder(s, DecisionBrush(JS(pitch, "decision")));
+    }
+
+    /// <summary>"Your position": the tranches you bought / sold (found in the account's holdings or entered here), your
+    /// return vs the same dollars in SPY, your average buy vs the pitch-day price and how much of the suggested size is in;
+    /// I bought… / I sold… and, per tranche, Edit and Remove (tap twice).</summary>
+    private UIElement PositionBlock(JsonNode pitch)
+    {
+        var s = new StackPanel { Spacing = 6, Margin = new Thickness(0, 4, 0, 0) };
+        var pos = pitch["position"];
+        if (pos is null) return s;
+        var pid = JS(pitch, "id") ?? "";
+        var sym = JS(pitch, "symbol") ?? "";
+        var buys = JD(pos, "buys") ?? 0;
+        s.Children.Add(Label("Your position"));
+        if (buys == 0)
+            s.Children.Add(Caption($"Not bought yet. Shares of {sym} that show up in {JS(pitch, "account")} are added here on their own; or tap I bought… for each tranche.", "MutedText"));
+        else
+        {
+            s.Children.Add(TText(JS(pos, "line") ?? "", "FontCaption", "AccentText"));
+            var more = new List<string>();
+            if (JD(pos, "shares") is > 0) more.Add($"{JD(pos, "shares"):#,0.####} shares now, worth {Usd(JD(pos, "value"))}");
+            more.Add($"{Usd(JD(pos, "pnl"))} on {Usd(JD(pos, "invested"))} put in");
+            if (JD(pos, "realized") is { } rz && rz != 0) more.Add($"{Usd(rz)} realized");
+            if (JD(pos, "excessPct") is { } ex) more.Add($"{Signed(ex)} vs SPY");
+            if (JD(pos, "entryVsPitchPct") is { } ev) more.Add(ev >= 0 ? $"your buys {Signed(ev)} cheaper than the pitch price" : $"your buys {Signed(-ev)} above the pitch price");
+            if (JS(pos, "status") != "closed" && JD(pos, "filledPct") is { } fp && fp < PitchPositions.FullPct)
+                more.Add($"~{Usd(Math.Max(0, (JD(pos, "targetAmount") ?? 0) * (1 - fp / 100)))} to go for the full size");
+            s.Children.Add(Caption(string.Join(" · ", more), "MutedText"));
+            foreach (var f in JA(pos, "fills"))
+            {
+                var fid = JS(f, "id") ?? "";
+                var sell = JS(f, "side") == "sell";
+                var g = new Grid { ColumnSpacing = 8 };
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var est = (JB(f, "priceEstimated") ? " · price estimated" : "") + (JB(f, "dateEstimated") ? " · date = when noticed" : "");
+                g.Children.Add(Caption($"{(DateOnly.TryParse(JS(f, "date"), Us, out var d) ? d.ToString("MMM d", Us) : "")} · {(sell ? "Sold" : "Bought")} {JD(f, "shares"):#,0.####} @ {UsdPx(JD(f, "price"))} ({Usd(JD(f, "amount"))})" +
+                                       $" · {(JS(f, "source") == "auto" ? "from holdings" : "entered")}{est}{(JS(f, "note") is { } n ? " · " + n : "")}", est.Length > 0 ? "TileAmber" : "MutedText"));
+                var acts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                Button? edit = null;
+                edit = Btn("\uE70F", "Edit", "PanelBorder", () => ShowFill(edit!, pid, sym, f));
+                acts.Children.Add(edit);
+                var confirm = _fillRemove == fid;
+                acts.Children.Add(Btn("\uE74D", confirm ? "Tap again" : "Remove", confirm ? "TileAmber" : "PanelBorder", () =>
+                {
+                    if (_fillRemove != fid) { _fillRemove = fid; Render(top: false); return; }
+                    _fillRemove = null;
+                    _pitchNote = Pitches?.DeleteFill(pid, fid, "kiosk") ?? "Removed.";
+                    Render(top: false);
+                }));
+                Grid.SetColumn(acts, 1);
+                g.Children.Add(acts);
+                s.Children.Add(g);
+            }
+        }
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        Button? bought = null, sold = null;
+        bought = Btn("\uE710", "I bought…", "TileEmerald", () => ShowFill(bought!, pid, sym, null, "buy"));
+        row.Children.Add(bought);
+        if ((JD(pos, "shares") ?? 0) > 0)
+        {
+            sold = Btn("\uE738", "I sold…", "PanelBorder", () => ShowFill(sold!, pid, sym, null, "sell"));
+            row.Children.Add(sold);
+        }
+        s.Children.Add(HScroll(row));
+        return s;
+    }
+
+    private string? _fillRemove;
+
+    /// <summary>A touch flyout to enter or correct one tranche: shares, price per share, date and an optional note.</summary>
+    private void ShowFill(FrameworkElement anchor, string pitchId, string symbol, JsonNode? fill, string side = "buy")
+    {
+        side = fill is null ? side : JS(fill, "side") ?? "buy";
+        var body = new StackPanel { Spacing = 10, Width = Res<double>("TouchTarget") * 8 };
+        body.Children.Add(Text(fill is null ? $"{(side == "sell" ? "Sold" : "Bought")} {symbol}" : $"Correct this {(side == "sell" ? "sale" : "buy")} of {symbol}", "FontBody", "MutedText", bold: true));
+        var shares = Box("Shares", JD(fill, "shares")?.ToString("0.####", Us) ?? "", number: true);
+        var price = Box("Price per share ($)", JD(fill, "price")?.ToString("0.####", Us) ?? Pitches?.PriceHint(symbol)?.ToString("0.00", Us) ?? "", number: true);
+        var date = new CalendarDatePicker
+        {
+            Header = "Date", Date = DateOnly.TryParse(JS(fill, "date"), Us, out var d0) ? d0.ToDateTime(TimeOnly.MinValue) : DateTime.Today,
+            MaxDate = DateTime.Today, FontSize = Font("FontBody"), MinHeight = Res<double>("TouchTarget"), HorizontalAlignment = HorizontalAlignment.Stretch,
+        };
+        var noteBox = Box("Note (optional)", JS(fill, "note") ?? "");
+        FocusLater(shares);
+        body.Children.Add(shares);
+        body.Children.Add(price);
+        body.Children.Add(date);
+        body.Children.Add(noteBox);
+        var msg = Caption("", "TileAmber");
+        body.Children.Add(msg);
+        var flyout = new Flyout { Content = body, Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Auto };
+        void Save()
+        {
+            if (Pitches is not { } wp) return;
+            if (!decimal.TryParse(shares.Text.Trim(), NumberStyles.Number, Us, out var sh) || !decimal.TryParse(price.Text.Trim().TrimStart('$'), NumberStyles.Number, Us, out var px))
+            {
+                msg.Text = "Enter the shares and the price per share.";
+                return;
+            }
+            var day = DateOnly.FromDateTime((date.Date ?? DateTimeOffset.Now).Date);
+            var note = noteBox.Text.Trim();
+            var why = fill is null ? wp.AddFill(pitchId, side, sh, px, day, note, "kiosk") : wp.UpdateFill(pitchId, JS(fill, "id") ?? "", sh, px, day, note, "kiosk");
+            if (why is not null) { msg.Text = why; return; }
+            _pitchNote = fill is null ? $"Recorded: {(side == "sell" ? "sold" : "bought")} {sh.ToString("#,0.####", Us)} {symbol} at {px.ToString("0.00", Us)}." : "Saved.";
+            flyout.Hide();
+            Render(top: false);
+        }
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        buttons.Children.Add(Btn("\uE74E", "Save", "TileCobalt", Save));
+        buttons.Children.Add(Btn("\uE711", "Cancel", "PanelBorder", () => flyout.Hide()));
+        body.Children.Add(buttons);
+        body.Children.Add(Caption("Records what you did; SideCar never trades.", "MutedText"));
+        flyout.ShowAt(anchor);
     }
 
     /// <summary>"Contenders": every name the agent proposed (the pitch, the others that passed by fit, the ones that

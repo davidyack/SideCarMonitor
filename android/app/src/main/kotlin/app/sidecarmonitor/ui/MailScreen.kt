@@ -253,7 +253,9 @@ fun MailScreen(vm: AppViewModel, onBack: () -> Unit) {
                     if (!isOpen) Text(d.counts, fontSize = 13.sp, color = SideCarColors.Muted)
                     if (isOpen) {
                         val sections = remember(d.text, d.order, d.items) { parseSections(d) }
-                        DigestSections(d, sections, openSections, ::toggleSection, lineActions)
+                        // Text in a shape the sections don't recognize still shows (never an open digest with nothing in it).
+                        if (sections.isEmpty() && d.text.isNotBlank()) Text(d.text, fontSize = 15.sp)
+                        else DigestSections(d, sections, openSections, ::toggleSection, lineActions)
                         // A long set gets a second Archive at the bottom, so there's no scrolling back up to its header.
                         if (sections.sumOf { it.points.size } > 8)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { Chip("Archive", SideCarColors.Emerald) { archive(d) } }

@@ -116,6 +116,10 @@ public sealed class WeeklyPitch
         public string? DecidedBy { get; set; }
         public string? CardId { get; set; }
         public bool MonitorTurnedOn { get; set; }
+        /// <summary>Your buys and sells of the name in this account (tranches), found in the holdings or entered by you.</summary>
+        public List<PitchFill> Fills { get; set; } = [];
+        /// <summary>The account's holding of the name when last compared (null = not yet: older pitches pick up what was bought after the pitch).</summary>
+        public PitchSeen? Seen { get; set; }
     }
 
     private sealed class State
@@ -138,6 +142,7 @@ public sealed class WeeklyPitch
                 s.Pitches ??= [];
                 s.Weeks ??= [];
                 s.Turns ??= [];
+                foreach (var p in s.Pitches) p.Fills ??= [];
                 foreach (var p in s.Pitches.Where(p => p.Status == "writing")) { p.Status = "error"; p.Error = "interrupted"; }
                 // Pitches saved before contenders were kept: the winner plus the old "SYM: why" rejected lines.
                 foreach (var p in s.Pitches)
@@ -200,6 +205,7 @@ public sealed class WeeklyPitch
 
     public void Start()
     {
+        _stocks.Changed += () => { if (!ReadOnly) _ = Task.Run(() => { try { TrackPositions(); } catch (Exception ex) when (ex is not OutOfMemoryException) { } }); };
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
         _ = Task.Run(async () =>
@@ -230,6 +236,7 @@ public sealed class WeeklyPitch
     private async Task TickAsync()
     {
         CheckCards();
+        TrackPositions();
         if (!_settings.PitchesEnabled || ReadOnly) return;
         var et = NowEastern();
         var today = DateOnly.FromDateTime(et);
@@ -401,6 +408,7 @@ public sealed class WeeklyPitch
             var (best, score) = passed.OrderByDescending(p => p.Score).First();
             var bq = quotes[best.Symbol];
             pitch.Symbol = best.Symbol;
+            pitch.Seen = HoldingNow(portfolioId, best.Symbol) is { } held ? new PitchSeen { Shares = held.Shares, Cost = held.CostBasis, At = DateTime.Now } : null;
             pitch.Name = bq.Description;
             pitch.Sector = best.Sector;
             pitch.EntryPrice = best.Price ?? 0;
@@ -889,6 +897,147 @@ public sealed class WeeklyPitch
     /// <summary>The drill-down path of a contender's risk vs reward view.</summary>
     public static string ContenderPath(string pitchId, string symbol) => $"/api/stocks/pitches/{Uri.EscapeDataString(pitchId)}/contender/{Uri.EscapeDataString(symbol)}";
 
+    // ---- Your position on a pitch: tranches, found in the holdings or entered ----
+
+    /// <summary>The pitch account's holding of a symbol now (null when the account is gone; 0 shares when not held).</summary>
+    private PitchHoldingNow? HoldingNow(string portfolioId, string symbol)
+    {
+        if (_stocks.Find(portfolioId) is not { } p) return null;
+        var h = p.Holdings.FirstOrDefault(x => StockMath.NormalizeSymbol(x.Symbol) == symbol);
+        return h is null ? new PitchHoldingNow(0, null, null, null)
+            : new PitchHoldingNow(h.Shares, h.CostPerShare is { } c ? c * h.Shares : null, h.Acquired, h.Lots);
+    }
+
+    /// <summary>SPY's close on a day (or the last one before it; today = the live price).</summary>
+    private decimal? SpyOn(DateOnly date)
+    {
+        if (date >= DateOnly.FromDateTime(DateTime.Today) && PriceNow("SPY") is { } live) return live;
+        var bars = _stocks.DailyBars("SPY");
+        return bars.LastOrDefault(b => b.Date <= date) is { } b ? b.Close : bars.Count > 0 && bars[0].Date > date ? null : PriceNow("SPY");
+    }
+
+    /// <summary>The pitches whose position follows the holdings: real pitches of the last two years, only the newest per account and symbol.</summary>
+    private List<Pitch> Tracked() =>
+        _state.Pitches.Where(p => p.Symbol.Length > 0 && p.Status is "sent" or "uncertain" or "activity" && p.Created > DateTime.Now.AddYears(-2))
+            .GroupBy(p => (p.PortfolioId, p.Symbol)).Select(g => g.OrderByDescending(p => p.Created).First()).ToList();
+
+    /// <summary>Compares each tracked pitch's account holding with the last look and records buys / sells as tranches
+    /// (<see cref="PitchPositions.Reconcile"/>). Runs on every Stocks change and each tick.</summary>
+    public void TrackPositions()
+    {
+        if (ReadOnly) return;
+        List<Pitch> tracked;
+        lock (_lock) tracked = Tracked();
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var changed = false;
+        var log = new List<string>();
+        foreach (var p in tracked)
+        {
+            if (HoldingNow(p.PortfolioId, p.Symbol) is not { } now) continue;
+            var price = PriceNow(p.Symbol);
+            lock (_lock)
+            {
+                var before = p.Fills.Count;
+                var (seen, ch) = PitchPositions.Reconcile(p.Fills, p.Seen, now, DateOnly.FromDateTime(p.Created), today, price, SpyOn, NewFillId, DateTime.Now);
+                p.Seen = seen;
+                foreach (var f in p.Fills.Skip(before)) { f.Recorded = DateTime.Now; log.Add($"{p.Id} {p.Symbol} auto {f.Side} {f.Shares:0.####}{(f.PriceEstimated ? " est" : "")}"); }
+                changed |= ch;
+            }
+        }
+        foreach (var l in log) Log(l);
+        if (changed) { Save(); if (log.Count > 0) Changed?.Invoke(); }
+    }
+
+    /// <summary>The name's latest price (to prefill a tranche you enter).</summary>
+    public decimal? PriceHint(string symbol) => PriceNow(StockMath.NormalizeSymbol(symbol));
+
+    private static string NewFillId() => "fl_" + Guid.NewGuid().ToString("N")[..10];
+
+    /// <summary>Records a buy or sell you made on a pitch (a tranche). <paramref name="fillId"/> from a device makes a
+    /// resend harmless. Null when recorded, else why not.</summary>
+    public string? AddFill(string pitchId, string side, decimal shares, decimal price, DateOnly date, string? note, string? device, string? fillId = null)
+    {
+        if (ReadOnly) return "Off in this check";
+        Pitch? p;
+        lock (_lock)
+        {
+            p = _state.Pitches.FirstOrDefault(x => x.Id == pitchId);
+            if (p is null || p.Symbol.Length == 0) return "That pitch isn't kept any more";
+            if (fillId is not null && p.Fills.Any(f => f.Id == fillId)) return null;
+            if (PitchPositions.Check(side, shares, price, date, DateOnly.FromDateTime(p.Created), DateOnly.FromDateTime(DateTime.Today), PitchPositions.Held(p.Fills)) is { } why) return why;
+            p.Fills.Add(new PitchFill
+            {
+                Id = fillId is { Length: > 3 and <= 40 } ? fillId : NewFillId(), Date = date, Side = side, Shares = shares, Price = price, SpyPrice = SpyOn(date), Source = "manual",
+                Note = note is { Length: > 0 } ? ScheduledJobRules.Short(note.Trim(), 200) : null, Device = device, Recorded = DateTime.Now,
+            });
+            // Bought it: the decision follows when it was still open or only watched.
+            if (side == "buy" && p.Decision is "open" or "closed" or "watch" or "deferred") { p.Decision = "buy"; p.DecidedAt ??= DateTime.Now; p.DecidedBy ??= device ?? "kiosk"; }
+        }
+        Log($"{pitchId} {p.Symbol} manual {side} {shares:0.####} by {device ?? "kiosk"}");
+        Save();
+        Changed?.Invoke();
+        return null;
+    }
+
+    /// <summary>Corrects a tranche (an estimated price or date, or one you entered); fields left null are kept.</summary>
+    public string? UpdateFill(string pitchId, string fillId, decimal? shares, decimal? price, DateOnly? date, string? note, string? device)
+    {
+        if (ReadOnly) return "Off in this check";
+        lock (_lock)
+        {
+            var p = _state.Pitches.FirstOrDefault(x => x.Id == pitchId);
+            var f = p?.Fills.FirstOrDefault(x => x.Id == fillId);
+            if (p is null || f is null) return "That buy or sell isn't on the pitch any more";
+            var others = PitchPositions.Held(p.Fills.Where(x => x != f));
+            if (PitchPositions.Check(f.Side, shares ?? f.Shares, price ?? f.Price, date ?? f.Date, DateOnly.FromDateTime(p.Created), DateOnly.FromDateTime(DateTime.Today), others) is { } why) return why;
+            if (shares is { } sh) f.Shares = sh;
+            if (price is { } px) { f.Price = px; f.PriceEstimated = false; }
+            if (date is { } d) { f.Date = d; f.DateEstimated = false; f.SpyPrice = SpyOn(d); }
+            if (note is not null) f.Note = note.Trim().Length > 0 ? ScheduledJobRules.Short(note.Trim(), 200) : null;
+        }
+        Log($"{pitchId} fill {fillId} edited by {device ?? "kiosk"}");
+        Save();
+        Changed?.Invoke();
+        return null;
+    }
+
+    /// <summary>Removes a tranche (already gone is fine). An auto one isn't found again: the holding was already compared.</summary>
+    public string? DeleteFill(string pitchId, string fillId, string? device)
+    {
+        if (ReadOnly) return "Off in this check";
+        lock (_lock)
+        {
+            var p = _state.Pitches.FirstOrDefault(x => x.Id == pitchId);
+            if (p is null) return "That pitch isn't kept any more";
+            if (p.Fills.RemoveAll(x => x.Id == fillId) == 0) return null;
+        }
+        Log($"{pitchId} fill {fillId} removed by {device ?? "kiosk"}");
+        Save();
+        Changed?.Invoke();
+        return null;
+    }
+
+    private PitchPositionSummary Position(Pitch p) =>
+        PitchPositions.Summarize(p.Fills, p.EntryPrice, p.Amount, PriceNow(p.Symbol), PriceNow("SPY"));
+
+    private JsonObject PositionJson(Pitch p, bool tracked)
+    {
+        var s = Position(p);
+        return new JsonObject
+        {
+            ["status"] = s.Status, ["line"] = PitchPositions.Line(s), ["buys"] = s.Buys, ["sells"] = s.Sells, ["shares"] = s.Shares, ["avgCost"] = s.AvgCost,
+            ["invested"] = s.Invested, ["proceeds"] = s.Proceeds, ["value"] = s.Value, ["pnl"] = s.Pnl, ["realized"] = s.Realized,
+            ["returnPct"] = s.ReturnPct, ["spyReturnPct"] = s.SpyReturnPct, ["excessPct"] = s.ExcessPct, ["entryVsPitchPct"] = s.EntryVsPitchPct,
+            ["filledPct"] = s.FilledPct, ["targetAmount"] = p.Amount, ["first"] = s.First?.ToString("yyyy-MM-dd"), ["last"] = s.Last?.ToString("yyyy-MM-dd"),
+            ["heldNow"] = p.Seen?.Shares, ["tracked"] = tracked,
+            ["fills"] = new JsonArray(p.Fills.OrderBy(f => f.Date).ThenBy(f => f.Recorded).Select(f => (JsonNode)new JsonObject
+            {
+                ["id"] = f.Id, ["date"] = f.Date.ToString("yyyy-MM-dd"), ["side"] = f.Side, ["shares"] = f.Shares, ["price"] = f.Price, ["amount"] = Math.Round(f.Amount, 2),
+                ["source"] = f.Source, ["priceEstimated"] = f.PriceEstimated, ["dateEstimated"] = f.DateEstimated, ["note"] = f.Note,
+            }).ToArray()),
+        };
+    }
+
     // ---- Watchlist, scorecard, JSON ----
 
     /// <summary>Names the user would like to own (for cash-secured put ideas): pitches taken or watchlisted in the last
@@ -940,6 +1089,8 @@ public sealed class WeeklyPitch
         int used;
         lock (_lock) used = _state.Turns.GetValueOrDefault(week);
         var spyNow = PriceNow("SPY");
+        HashSet<string> trackedIds;
+        lock (_lock) trackedIds = Tracked().Select(p => p.Id).ToHashSet();
         JsonObject One(Pitch p)
         {
             var now = p.EntryPrice > 0 ? PriceNow(p.Symbol) : null;
@@ -960,6 +1111,7 @@ public sealed class WeeklyPitch
                 ["sources"] = new JsonArray(p.Sources.Select(s => (JsonNode)new JsonObject { ["title"] = s.Title, ["url"] = s.Url }).ToArray()),
                 ["entryPrice"] = p.EntryPrice > 0 ? p.EntryPrice : null, ["priceNow"] = now, ["returnPct"] = ret, ["spyPct"] = spy, ["excessPct"] = ex,
                 ["monitorTurnedOn"] = p.MonitorTurnedOn,
+                ["position"] = p.Symbol.Length > 0 && p.Status is "sent" or "uncertain" or "activity" ? PositionJson(p, trackedIds.Contains(p.Id)) : null,
             };
         }
         var real = pitches.Where(p => p.Symbol.Length > 0 && p.Status is "sent" or "uncertain" or "activity").OrderByDescending(p => p.Created).ToList();
@@ -969,6 +1121,7 @@ public sealed class WeeklyPitch
             return (r, e, p.Decision);
         }).ToList();
         var score = PitchRules.Score(scored);
+        var trades = PitchPositions.Score(real.Select(Position).ToList());
         var o = new JsonObject
         {
             ["enabled"] = _settings.PitchesEnabled,
@@ -987,6 +1140,12 @@ public sealed class WeeklyPitch
             {
                 ["count"] = score.Count, ["measured"] = score.Measured, ["avgReturnPct"] = score.AvgReturn, ["avgExcessPct"] = score.AvgExcess, ["hitRatePct"] = score.HitRate,
                 ["bought"] = score.Bought, ["passed"] = score.Passed, ["watched"] = score.Watched, ["open"] = score.Open,
+                // Your trades on pitches (dollar-weighted; per-position money only).
+                ["trades"] = new JsonObject
+                {
+                    ["positions"] = trades.Positions, ["open"] = trades.Open, ["closed"] = trades.Closed, ["invested"] = trades.Invested, ["pnl"] = trades.Pnl,
+                    ["returnPct"] = trades.ReturnPct, ["spyReturnPct"] = trades.SpyReturnPct, ["excessPct"] = trades.ExcessPct, ["beatSpy"] = trades.BeatSpy, ["measured"] = trades.Measured,
+                },
             },
         };
         StocksDrilldowns.Mask(o, Sensitive());

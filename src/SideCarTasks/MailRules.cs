@@ -156,6 +156,50 @@ public static partial class MailRules
     public static int CountHighlights(string? digestText) =>
         (digestText ?? "").Replace("\r", "").Split('\n').Count(l => l.TrimStart().StartsWith('[') && IsHighlighted(l));
 
+    /// <summary>
+    /// The digest text in its plain block format even when the model answered with JSON instead (seen: an object of
+    /// section label → the section's lines in one string, or an array of lines). Each property becomes a block: the label
+    /// (with a closing period) on its own line, then one point per line, split before each "[M3]" tag. Anything that isn't
+    /// such a JSON object (fenced or not) is returned unchanged.
+    /// </summary>
+    public static string NormalizeDigestReply(string? text)
+    {
+        var t = (text ?? "").Trim();
+        var body = t;
+        if (body.StartsWith("```", StringComparison.Ordinal))
+        {
+            var nl = body.IndexOf('\n');
+            body = nl < 0 ? "" : body[(nl + 1)..];
+            var end = body.LastIndexOf("```", StringComparison.Ordinal);
+            if (end >= 0) body = body[..end];
+            body = body.Trim();
+        }
+        if (!body.StartsWith('{')) return t;
+        System.Text.Json.Nodes.JsonObject? obj;
+        try { obj = System.Text.Json.Nodes.JsonNode.Parse(body) as System.Text.Json.Nodes.JsonObject; }
+        catch (System.Text.Json.JsonException) { return t; }
+        if (obj is null || obj.Count == 0) return t;
+        var blocks = new List<string>();
+        foreach (var (key, value) in obj)
+        {
+            var parts = new List<string>();
+            if (value is System.Text.Json.Nodes.JsonValue v && v.TryGetValue<string>(out var s)) parts.Add(s);
+            else if (value is System.Text.Json.Nodes.JsonArray arr)
+                foreach (var x in arr) if (x is System.Text.Json.Nodes.JsonValue xv && xv.TryGetValue<string>(out var xs)) parts.Add(xs);
+            var lines = parts.SelectMany(p => TagSplit().Split(p.Replace("\r", "")))
+                .SelectMany(p => p.Split('\n')).Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+            var label = key.Trim();
+            if (label.Length == 0 || lines.Count == 0) continue;
+            if (!label.EndsWith('.') && !label.EndsWith(':')) label += ".";
+            blocks.Add(label + "\n" + string.Join("\n", lines));
+        }
+        return blocks.Count == 0 ? t : string.Join("\n\n", blocks);
+    }
+
+    /// <summary>Splits before a "[M3 ...]" line tag that follows other text on the same line.</summary>
+    [GeneratedRegex(@"(?<=\S)\s+(?=\[M\d)")]
+    private static partial Regex TagSplit();
+
     /// <summary>The spoken form of a digest line: tag removed, a star said as "Highlight:".</summary>
     public static string Spoken(string line)
     {

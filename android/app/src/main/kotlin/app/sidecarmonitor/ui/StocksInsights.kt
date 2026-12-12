@@ -381,6 +381,8 @@ class PitchActions(
     val note: String? = null, val running: Boolean = false,
     /** Opens a drill-down (a contender's risk vs reward). */
     val drill: ((String) -> Unit)? = null,
+    /** Records / corrects / removes a tranche on a pitch (POST /api/stocks/pitches/{id}/fills through the outbox). */
+    val fill: ((pitchId: String, body: kotlinx.serialization.json.JsonObject, label: String) -> Unit)? = null,
 )
 
 private fun decisionLabel(d: String?) = when (d) {
@@ -440,12 +442,17 @@ private fun PitchesCard(p: app.sidecarmonitor.data.StPitches, actions: PitchActi
             Text(parts.joinToString(" · "), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, style = Num, color = upDown(s.avgExcessPct).takeIf { s.avgExcessPct != null } ?: Color.White)
             Caption(listOf("${s.bought} bought", "${s.watched} watching", "${s.passed} passed", "${s.open} open").joinToString(" · ") +
                 (if (s.measured < s.count) " · ${s.measured} with prices" else ""))
+            s.trades?.takeIf { it.positions > 0 }?.let { t ->
+                Text("Your trades: ${t.positions} position${if (t.positions == 1) "" else "s"} (${t.open} open) · ${StockFormat.whole(t.pnl)} on ${StockFormat.whole(t.invested)} put in · ${StockFormat.pct(t.returnPct)}" +
+                    (t.spyReturnPct?.let { " vs ${StockFormat.pct(it)} for the same dollars in SPY" } ?: ""),
+                    fontSize = 14.sp, style = Num, color = upDown(t.excessPct ?: t.returnPct))
+            }
         } else Caption("No pitches yet: one a week for each eligible account, each sent to Workstream for your decision.")
         if (p.writing) Text("Writing a pitch…", fontSize = 14.sp, color = SideCarColors.Amber)
         p.lastError?.takeIf { it.isNotBlank() }?.let { Caption("Last try failed: $it", SideCarColors.Amber) }
         if (p.latest.isNotEmpty()) {
             Text("This week", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
-            p.latest.forEach { PitchItem(it, actions.drill) }
+            p.latest.forEach { PitchItem(it, actions.drill, actions.fill) }
         } else if (p.enabled) Caption("No pitch this week yet.")
         val needTag = p.accounts.filter { it.eligibility == "needstag" }
         if (needTag.isNotEmpty()) Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(onClick = actions.retirement), verticalAlignment = Alignment.CenterVertically) {
@@ -459,21 +466,32 @@ private fun PitchesCard(p: app.sidecarmonitor.data.StPitches, actions: PitchActi
         if (history.isNotEmpty()) {
             Text("Earlier", fontSize = 13.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
             history.forEach { h ->
-                val open = h.riskPath?.let { rp -> actions.drill?.let { d -> { d(rp) } } }
-                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).then(if (open != null) Modifier.clickable(onClick = open) else Modifier),
+                var expanded by remember(h.id) { mutableStateOf("pos:" + h.id in PitchOpenMemory.open) }
+                val pos = h.position
+                val bought = (pos?.buys ?: 0) > 0
+                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable {
+                        expanded = !expanded; if (expanded) PitchOpenMemory.open += "pos:" + h.id else PitchOpenMemory.open -= "pos:" + h.id
+                    },
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) {
                         Text(h.symbol ?: "--", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Caption(listOfNotNull(h.account, h.created?.let { StockFormat.date(it) }, decisionLabel(h.decision)).joinToString(" · "))
+                        Caption(listOfNotNull(h.account, h.created?.let { StockFormat.date(it) },
+                            if (bought) (if (pos?.status == "closed") "closed" else "${StockFormat.weight(pos?.filledPct ?: 0.0, 0)} in") else decisionLabel(h.decision)).joinToString(" · "))
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        NumText(h.returnPct?.let { StockFormat.arrowPct(it) } ?: "--", size = 14.sp, color = upDown(h.returnPct))
-                        NumText(h.excessPct?.let { StockFormat.pts(it) + " vs SPY" } ?: "", size = 12.sp, color = upDown(h.excessPct))
+                        NumText("Idea " + (h.returnPct?.let { StockFormat.arrowPct(it) } ?: "--"), size = 14.sp, color = upDown(h.returnPct))
+                        if (bought) NumText("You " + (pos?.returnPct?.let { StockFormat.pct(it) } ?: "--"), size = 13.sp, color = upDown(pos?.returnPct))
+                        else NumText(h.excessPct?.let { StockFormat.pts(it) + " vs SPY" } ?: "", size = 12.sp, color = upDown(h.excessPct))
                     }
-                    if (open != null) Text("›", fontSize = 18.sp, color = SideCarColors.Muted)
+                    Text(if (expanded) "▲" else "▼", fontSize = 13.sp, color = SideCarColors.Muted)
+                }
+                if (expanded) Column(Modifier.fillMaxWidth().padding(start = 10.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    PitchPositionBlock(h, actions.fill)
+                    val rp = h.riskPath
+                    if (actions.drill != null && rp != null) Row { Chip("Risk vs reward", color = SideCarColors.Cobalt) { actions.drill.invoke(rp) } }
                 }
             }
-            if (actions.drill != null && history.any { it.riskPath != null }) Caption("Tap a past pitch for its risk vs reward and the names it beat.")
+            Caption("Idea = the stock since the pitch day; You = your own buys and sells. Tap a past pitch for your position.")
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Chip(if (actions.running) "Asking…" else "Pitch now", color = SideCarColors.Cobalt, enabled = p.enabled && eligible.isNotEmpty() && !actions.running && !p.writing) {
@@ -509,7 +527,8 @@ private fun PitchesCard(p: app.sidecarmonitor.data.StPitches, actions: PitchActi
 private object PitchOpenMemory { val open = mutableSetOf<String>() }
 
 @Composable
-private fun PitchItem(p: app.sidecarmonitor.data.StPitch, drill: ((String) -> Unit)? = null) {
+private fun PitchItem(p: app.sidecarmonitor.data.StPitch, drill: ((String) -> Unit)? = null,
+                      fill: ((String, kotlinx.serialization.json.JsonObject, String) -> Unit)? = null) {
     var open by remember(p.id) { mutableStateOf(p.id in PitchOpenMemory.open) }
     val uri = LocalUriHandler.current
     Column(Modifier.fillMaxWidth().background(SideCarColors.PanelBorder.copy(alpha = 0.45f)).clickable {
@@ -531,7 +550,8 @@ private fun PitchItem(p: app.sidecarmonitor.data.StPitch, drill: ((String) -> Un
         ).joinToString(" · ")
         if (size.isNotBlank()) Text(size, fontSize = 14.sp, style = Num)
         p.funding?.takeIf { it.isNotBlank() }?.let { Caption("Funding: $it") }
-        sincePitch(p)?.let { Text("Since pitch " + it, fontSize = 13.sp, color = upDown(p.excessPct ?: p.returnPct), style = Num) }
+        sincePitch(p)?.let { Text("Idea since pitch " + it, fontSize = 13.sp, color = upDown(p.excessPct ?: p.returnPct), style = Num) }
+        if (p.position != null) PitchPositionBlock(p, fill)
         val riskPath = p.riskPath
         if (drill != null && riskPath != null) Row { Chip("Risk vs reward", color = SideCarColors.Cobalt) { drill(riskPath) } }
         if (p.contenders.isNotEmpty()) PitchContenders(p.contenders, drill)
@@ -569,6 +589,125 @@ private fun PitchItem(p: app.sidecarmonitor.data.StPitch, drill: ((String) -> Un
             if (p.monitorTurnedOn) Caption("Position monitor turned on for ${p.symbol}.")
         }
     }
+}
+
+/**
+ * "Your position" on a pitch: the tranches (found in the account's holdings or entered here) with Edit / Remove, your
+ * return vs the same dollars in SPY, your average buy vs the pitch price, how much of the suggested size is in, and
+ * I bought… / I sold… (through the outbox).
+ */
+@Composable
+private fun PitchPositionBlock(p: app.sidecarmonitor.data.StPitch, fill: ((String, kotlinx.serialization.json.JsonObject, String) -> Unit)?) {
+    val pos = p.position ?: return
+    var editing by remember(p.id) { mutableStateOf<Pair<String, app.sidecarmonitor.data.StPitchFill?>?>(null) }
+    var removing by remember(p.id) { mutableStateOf<app.sidecarmonitor.data.StPitchFill?>(null) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Your position", fontSize = 12.sp, color = SideCarColors.Muted, fontWeight = FontWeight.SemiBold)
+        if (pos.buys == 0) Caption("Not bought yet. Shares of ${p.symbol} that show up in ${p.account} are added on their own; or tap I bought… for each tranche.")
+        else {
+            Text(pos.line ?: "", fontSize = 14.sp, color = upDown(pos.excessPct ?: pos.returnPct), style = Num)
+            val more = mutableListOf<String>()
+            if (pos.shares > 0) more += us("%,.4f", pos.shares).trimEnd('0').trimEnd('.') + " shares now, worth " + StockFormat.whole(pos.value)
+            more += StockFormat.whole(pos.pnl) + " on " + StockFormat.whole(pos.invested) + " put in"
+            if (pos.realized != 0.0) more += StockFormat.whole(pos.realized) + " realized"
+            pos.excessPct?.let { more += StockFormat.pts(it, 1) + " vs SPY" }
+            pos.entryVsPitchPct?.let { more += if (it >= 0) "your buys ${us("%.1f", it)}% cheaper than the pitch price" else "your buys ${us("%.1f", -it)}% above the pitch price" }
+            val fp = pos.filledPct
+            if (pos.status != "closed" && fp != null && fp < 90) more += "~" + StockFormat.whole(maxOf(0.0, (pos.targetAmount ?: 0.0) * (1 - fp / 100))) + " to go for the full size"
+            Caption(more.joinToString(" · "))
+            pos.fills.forEach { f ->
+                val est = listOfNotNull(if (f.priceEstimated) "price estimated" else null, if (f.dateEstimated) "date = when noticed" else null).joinToString(", ")
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text((f.date?.let { StockFormat.date(it) } ?: "") + " · " + (if (f.side == "sell") "Sold " else "Bought ") +
+                            us("%,.4f", f.shares).trimEnd('0').trimEnd('.') + " @ " + StockFormat.money(f.price), fontSize = 14.sp, style = Num)
+                        Caption(listOfNotNull(if (f.source == "auto") "from holdings" else "entered", est.ifBlank { null }, f.note).joinToString(" · "),
+                            if (est.isNotBlank()) SideCarColors.Amber else SideCarColors.Muted)
+                    }
+                    if (fill != null) {
+                        Chip("Edit") { editing = f.side to f }
+                        Chip("Remove") { removing = f }
+                    }
+                }
+            }
+        }
+        if (fill != null) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Chip("I bought…", color = SideCarColors.Teal) { editing = "buy" to null }
+            if (pos.shares > 0) Chip("I sold…") { editing = "sell" to null }
+        }
+    }
+    editing?.let { (side, f) ->
+        FillDialog(p.symbol ?: "", side, f, p.priceNow, onDismiss = { editing = null }) { body ->
+            editing = null
+            fill?.invoke(p.id, body, if (f == null) "Record $side" else "Correct tranche")
+        }
+    }
+    removing?.let { f ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Remove this tranche?") },
+            text = { Text("${if (f.side == "sell") "Sold" else "Bought"} ${us("%,.4f", f.shares).trimEnd('0').trimEnd('.')} ${p.symbol}. It won't be added back from the holdings.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    removing = null
+                    fill?.invoke(p.id, kotlinx.serialization.json.buildJsonObject {
+                        put("action", kotlinx.serialization.json.JsonPrimitive("delete")); put("fillId", kotlinx.serialization.json.JsonPrimitive(f.id))
+                        put("device", kotlinx.serialization.json.JsonPrimitive("phone"))
+                    }, "Remove tranche")
+                }) { Text("Remove") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { removing = null }) { Text("Cancel") } },
+            containerColor = SideCarColors.Panel,
+        )
+    }
+}
+
+/** Shares, price per share, date (yyyy-mm-dd, today by default) and a note for one tranche; a new one carries its own id. */
+@Composable
+private fun FillDialog(symbol: String, side: String, f: app.sidecarmonitor.data.StPitchFill?, priceNow: Double?, onDismiss: () -> Unit,
+                       onSave: (kotlinx.serialization.json.JsonObject) -> Unit) {
+    var shares by remember { mutableStateOf(f?.shares?.let { us("%.4f", it).trimEnd('0').trimEnd('.') } ?: "") }
+    var price by remember { mutableStateOf(f?.price?.let { us("%.4f", it).trimEnd('0').trimEnd('.') } ?: priceNow?.let { us("%.2f", it) } ?: "") }
+    var date by remember { mutableStateOf(f?.date ?: java.time.LocalDate.now().toString()) }
+    var note by remember { mutableStateOf(f?.note ?: "") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val num = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal)
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (f == null) "${if (side == "sell") "Sold" else "Bought"} $symbol" else "Correct this ${if (side == "sell") "sale" else "buy"} of $symbol") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.material3.OutlinedTextField(shares, { shares = it }, label = { Text("Shares") }, singleLine = true, keyboardOptions = num)
+                androidx.compose.material3.OutlinedTextField(price, { price = it }, label = { Text("Price per share ($)") }, singleLine = true, keyboardOptions = num)
+                androidx.compose.material3.OutlinedTextField(date, { date = it }, label = { Text("Date (yyyy-mm-dd)") }, singleLine = true)
+                androidx.compose.material3.OutlinedTextField(note, { note = it }, label = { Text("Note (optional)") }, singleLine = true)
+                error?.let { Text(it, fontSize = 13.sp, color = SideCarColors.Amber) }
+                Caption("Records what you did; SideCar never trades.")
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(onClick = {
+                val sh = shares.replace(",", "").trim().toDoubleOrNull()
+                val px = price.replace(",", "").replace("$", "").trim().toDoubleOrNull()
+                val day = runCatching { java.time.LocalDate.parse(date.trim()) }.getOrNull()
+                when {
+                    sh == null || sh <= 0 || px == null || px <= 0 -> error = "Enter the shares and the price per share."
+                    day == null -> error = "Date as yyyy-mm-dd, e.g. ${java.time.LocalDate.now()}"
+                    day.isAfter(java.time.LocalDate.now()) -> error = "That date is in the future."
+                    else -> onSave(kotlinx.serialization.json.buildJsonObject {
+                        put("action", kotlinx.serialization.json.JsonPrimitive(if (f == null) "add" else "update"))
+                        put("fillId", kotlinx.serialization.json.JsonPrimitive(f?.id ?: ("fl_" + java.util.UUID.randomUUID().toString().replace("-", "").take(10))))
+                        put("side", kotlinx.serialization.json.JsonPrimitive(side))
+                        put("shares", kotlinx.serialization.json.JsonPrimitive(sh)); put("price", kotlinx.serialization.json.JsonPrimitive(px))
+                        put("date", kotlinx.serialization.json.JsonPrimitive(day.toString())); put("note", kotlinx.serialization.json.JsonPrimitive(note.trim()))
+                        put("device", kotlinx.serialization.json.JsonPrimitive("phone"))
+                    })
+                }
+            }) { Text("Save") }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancel") } },
+        containerColor = SideCarColors.Panel,
+    )
 }
 
 /**

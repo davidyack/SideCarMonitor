@@ -227,6 +227,7 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
         SystemEvents.Report(Data.Trial ? "Mail triage (trial)" : "Mail triage", Data.LastResult);
         Changed?.Invoke();
         foreach (var d in digests) await WriteDigestAsync(d);
+        await RerecordRepairedAsync();
     }
 
     /// <summary>
@@ -928,36 +929,60 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
             string Line((Item Item, string Section) x, int n) =>
                 $"M{n} [{x.Section}] From {x.Item.From}: {x.Item.Subject}\n  {(x.Item.Summary.Length > 0 ? x.Item.Summary : "(no summary)")}";
             var prompt = DigestPrompt + string.Join("\n", items.Select((x, n) => Line(x, n + 1)));
-            var text = (await agent.AskAsync(prompt, "mail-", TimeSpan.FromMinutes(4))).Trim();
+            var text = SideCarTasks.MailRules.NormalizeDigestReply((await agent.AskAsync(prompt, "mail-", TimeSpan.FromMinutes(4))).Trim());
             var blocks = text.Replace("\r", "").Split("\n\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
             d.Text = string.Join("\n\n", blocks);
             d.Order = newOrder;
             Save(); Changed?.Invoke();
-            if (Voice is not null)
-            {
-                Report("Recording the digest audio\u2026");
-                // Speech: "Dev. Two PMCollab CI runs failed... ." per block, tags removed; a list block with highlighted
-                // lines says how many right after its name, and each one is read as "Highlight: ...".
-                var spoken = blocks.Select(b =>
-                {
-                    var lines = b.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
-                    var stars = lines.Count(l => l.StartsWith('[') && SideCarTasks.MailRules.IsHighlighted(l));
-                    var said = lines.Select(SideCarTasks.MailRules.Spoken).ToList();
-                    if (stars > 0 && said.Count > 0) said.Insert(1, stars == 1 ? "One post worth your attention." : $"{stars} posts worth your attention.");
-                    return "[narrator] " + string.Join(" ", said);
-                });
-                var (wav, _) = await Voice.SynthesizeNarrationAsync(string.Join("\n\n", spoken), CancellationToken.None);
-                d.AudioFile = $"mail-digest-{d.Id}.wav";
-                await File.WriteAllBytesAsync(AudioPath(d), wav);
-                HashSet<string> inUse;
-                lock (_data) inUse = Data.Digests.Where(x => !x.Archived).Select(x => x.AudioFile).ToHashSet();
-                foreach (var old in Directory.EnumerateFiles(AudioFolder, "mail-digest-*.wav"))
-                    if (!inUse.Contains(Path.GetFileName(old))) try { File.Delete(old); } catch { /* in use */ }
-            }
+            if (Voice is not null) await RecordAudioAsync(d, blocks);
             d.Status = "ready";
         }
         catch (Exception ex) { d.Status = $"failed: {ex.Message}"; }
         Save(); Changed?.Invoke();
+    }
+
+    /// <summary>Voices a digest's text blocks into its WAV (and deletes WAVs no open digest uses).</summary>
+    private async Task RecordAudioAsync(Digest d, List<string> blocks)
+    {
+        if (Voice is null) return;
+        Report("Recording the digest audio\u2026");
+        // Speech: "Dev. Two PMCollab CI runs failed... ." per block, tags removed; a list block with highlighted
+        // lines says how many right after its name, and each one is read as "Highlight: ...".
+        var spoken = blocks.Select(b =>
+        {
+            var lines = b.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+            var stars = lines.Count(l => l.StartsWith('[') && SideCarTasks.MailRules.IsHighlighted(l));
+            var said = lines.Select(SideCarTasks.MailRules.Spoken).ToList();
+            if (stars > 0 && said.Count > 0) said.Insert(1, stars == 1 ? "One post worth your attention." : $"{stars} posts worth your attention.");
+            return "[narrator] " + string.Join(" ", said);
+        });
+        var (wav, _) = await Voice.SynthesizeNarrationAsync(string.Join("\n\n", spoken), CancellationToken.None);
+        d.AudioFile = $"mail-digest-{d.Id}.wav";
+        await File.WriteAllBytesAsync(AudioPath(d), wav);
+        HashSet<string> inUse;
+        lock (_data) inUse = Data.Digests.Where(x => !x.Archived).Select(x => x.AudioFile).ToHashSet();
+        foreach (var old in Directory.EnumerateFiles(AudioFolder, "mail-digest-*.wav"))
+            if (!inUse.Contains(Path.GetFileName(old))) try { File.Delete(old); } catch { /* in use */ }
+    }
+
+    /// <summary>
+    /// Digests whose saved text was a JSON reply (written before <see cref="SideCarTasks.MailRules.NormalizeDigestReply"/>):
+    /// the text is fixed on load so every screen shows its lines; the audio, voiced from the JSON, is recorded again on the
+    /// next run. Ids only, not saved.
+    /// </summary>
+    private static readonly HashSet<string> RepairedOnLoad = [];
+
+    private async Task RerecordRepairedAsync()
+    {
+        List<Digest> todo;
+        lock (_data) { todo = Data.Digests.Where(x => RepairedOnLoad.Contains(x.Id) && !x.Archived).ToList(); RepairedOnLoad.Clear(); }
+        foreach (var d in todo)
+            try
+            {
+                await RecordAudioAsync(d, d.Text.Split("\n\n", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList());
+                Save(); Changed?.Invoke();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { /* the old audio stays */ }
     }
 
     /// <summary>The messages a digest line covers ("[M3 M7] ..."), and the line without its tag.</summary>
@@ -1164,8 +1189,17 @@ public sealed class MailTriage(CalendarService graph, TypeSafeClient decision, A
 
     private static State Load()
     {
-        try { return File.Exists(StatePath) ? JsonSerializer.Deserialize<State>(File.ReadAllText(StatePath)) ?? new() : new(); }
+        State s;
+        try { s = File.Exists(StatePath) ? JsonSerializer.Deserialize<State>(File.ReadAllText(StatePath)) ?? new() : new(); }
         catch { return new(); }
+        foreach (var d in s.Digests.Where(d => d.Text.TrimStart().StartsWith('{') || d.Text.TrimStart().StartsWith("```")))
+        {
+            var fixedText = SideCarTasks.MailRules.NormalizeDigestReply(d.Text);
+            if (fixedText == d.Text.Trim()) continue;
+            d.Text = fixedText;
+            if (!d.Archived) RepairedOnLoad.Add(d.Id);
+        }
+        return s;
     }
 
     /// <summary>

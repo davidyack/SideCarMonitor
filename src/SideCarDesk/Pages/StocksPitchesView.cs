@@ -20,6 +20,7 @@ public sealed partial class StocksPage
 {
     private readonly HashSet<string> _pitchOpen = [];
     private readonly HashSet<string> _ideaOpen = [];
+    private readonly HashSet<string> _pitchPosOpen = [];
     private bool _pitchBusy, _ideasBusy;
 
     private static readonly string[] OptionLevels =
@@ -183,6 +184,9 @@ public sealed partial class StocksPage
             }
             parts.Add($"{Int(sc, "bought")} bought / {Int(sc, "passed")} passed / {Int(sc, "watched")} watched" + (Int(sc, "open") > 0 ? $" / {Int(sc, "open")} open" : ""));
             sp.Children.Add(Body(string.Join(" · ", parts), 14));
+            if (sc?["trades"] is { } tr && Int(tr, "positions") > 0)
+                sp.Children.Add(Colored($"Your trades: {Int(tr, "positions")} position{(Int(tr, "positions") == 1 ? "" : "s")} ({Int(tr, "open")} open) · {Money(D(tr, "pnl"))} on {Money(D(tr, "invested"))} put in · {Pct(D(tr, "returnPct"))}" +
+                                        (D(tr, "spyReturnPct") is { } sr ? $" vs {Pct(sr)} for the same dollars in SPY ({Pts(D(tr, "excessPct"))})" : ""), UpDown(D(tr, "excessPct") ?? D(tr, "returnPct")), 13));
         }
         if (Flag(p, "writing")) sp.Children.Add(Row(new ProgressRing { IsActive = true, Width = 16, Height = 16 }, Muted("Writing a pitch on the kiosk… (a few minutes)", 13)));
         if (Str(p, "lastError") is { Length: > 0 } le) sp.Children.Add(Colored("Last run: " + le, "WarnBrush", 13));
@@ -211,10 +215,16 @@ public sealed partial class StocksPage
         if (history.Count > 0)
         {
             sp.Children.Add(Caps("Earlier pitches"));
-            var table = Table(0.8, 1.4, -70, 1.2, 1.4, -130);
+            var table = Table(0.8, 1.4, -70, 1.2, 1.4, -80, -110, -130);
+            AddRow(table, Cell("", 12), Cell("", 12), Cell("", 12), Cell("", 12), NumCell("Idea", "MutedText", 12), NumCell("You", "MutedText", 12), null, null);
             foreach (var h in history)
             {
                 var ret = D(h, "returnPct") is { } rp ? $"{Pct(rp)}" + (D(h, "spyPct") is { } spy ? $" vs SPY {Pct(spy)}" : "") : "--";
+                var pos = h["position"];
+                var you = Int(pos, "buys") > 0 && D(pos, "returnPct") is { } yr ? Pct(yr) : "--";
+                var hid = Str(h, "id") ?? "";
+                var posLink = new HyperlinkButton { Content = _pitchPosOpen.Contains(hid) ? "Hide position" : Int(pos, "buys") > 0 ? "Your position" : "I bought…", Padding = new Thickness(0), FontSize = 13 };
+                posLink.Click += (_, _) => { if (!_pitchPosOpen.Remove(hid)) _pitchPosOpen.Add(hid); Draw(); };
                 UIElement? open = null;
                 if (Str(h, "riskPath") is { } riskPath)
                 {
@@ -225,9 +235,14 @@ public sealed partial class StocksPage
                 }
                 AddRow(table, Cell(Str(h, "symbol") ?? "", 14, bold: true), Cell(Str(h, "account") ?? "", 13, brush: "MutedText"),
                     Cell(Date(Str(h, "created")), 13), Cell(DecisionBadge(Str(h, "decision")).Text, 13, brush: DecisionBadge(Str(h, "decision")).Brush),
-                    NumCell(ret, UpDown(D(h, "excessPct")), 13), open);
+                    NumCell(ret, UpDown(D(h, "excessPct")), 13), NumCell(you, UpDown(D(pos, "returnPct")), 13), pos is null ? null : posLink, open);
             }
             sp.Children.Add(table);
+            foreach (var h in history.Where(h => _pitchPosOpen.Contains(Str(h, "id") ?? "")))
+            {
+                sp.Children.Add(Caps($"{Str(h, "symbol")} · {Str(h, "account")} · pitched {Date(Str(h, "created"))}"));
+                sp.Children.Add(PositionPanel(h));
+            }
         }
         sp.Children.Add(Muted("A pitch is research for one account; you decide. SideCar never trades: Workstream only records your decision.", 12));
 
@@ -283,14 +298,104 @@ public sealed partial class StocksPage
         if (D(pitch, "returnPct") is { } ret)
             summary.Children.Add(T($"Since pitch {Pct(ret)}" + (D(pitch, "spyPct") is { } spy ? $" vs SPY {Pct(spy)}" : "") + (D(pitch, "excessPct") is { } ex ? $" ({Pts(ex)})" : ""), 12, UpDown(D(pitch, "excessPct") ?? ret)));
         if (Str(pitch, "status") == "error" && Str(pitch, "error") is { Length: > 0 } err) summary.Children.Add(T(err, 12, "AlertBrush"));
-        var accent = Str(pitch, "status") == "error" ? "AlertBrush" : Str(pitch, "decision") is "buy" or "starter" ? "OkBrush" : "AccentText";
+        var position = pitch["position"];
+        if (Int(position, "buys") > 0) summary.Children.Add(T("You: " + (Str(position, "line") ?? ""), 12, UpDown(D(position, "excessPct") ?? D(position, "returnPct"))));
+        var accent = Str(pitch, "status") == "error" ? "AlertBrush" : Str(pitch, "decision") is "buy" or "starter" || Int(position, "buys") > 0 ? "OkBrush" : "AccentText";
         var card = ExpandCard("p:" + id, _pitchOpen, summary, () => PitchDetail(pitch), accent);
-        if (ContendersList(pitch) is not { } contenders) return card;
         var outer = new StackPanel { Spacing = 6 };
         outer.Children.Add(card);
-        contenders.Margin = new Thickness(16, 0, 0, 0);
-        outer.Children.Add(contenders);
+        if (position is not null)
+        {
+            var pos = PositionPanel(pitch);
+            pos.Margin = new Thickness(16, 0, 0, 0);
+            outer.Children.Add(pos);
+        }
+        if (ContendersList(pitch) is { } contenders)
+        {
+            contenders.Margin = new Thickness(16, 0, 0, 0);
+            outer.Children.Add(contenders);
+        }
         return outer;
+    }
+
+    /// <summary>"Your position" on a pitch: each tranche (from the account's holdings or entered here) with Edit / Remove,
+    /// your return vs the same dollars in SPY, your average buy vs the pitch price, how much of the suggested size is in,
+    /// and I bought… / I sold… (through the outbox).</summary>
+    private StackPanel PositionPanel(JsonNode pitch)
+    {
+        var sp = new StackPanel { Spacing = 6 };
+        var pos = pitch["position"];
+        var pid = Str(pitch, "id") ?? "";
+        var sym = Str(pitch, "symbol") ?? "";
+        sp.Children.Add(Caps("Your position"));
+        if (Int(pos, "buys") == 0)
+            sp.Children.Add(Muted($"Not bought yet. Shares of {sym} that show up in {Str(pitch, "account")} are added on their own; or record each tranche with I bought….", 12));
+        else
+        {
+            sp.Children.Add(Colored(Str(pos, "line") ?? "", UpDown(D(pos, "excessPct") ?? D(pos, "returnPct")), 13));
+            var more = new List<string>();
+            if (D(pos, "shares") is > 0 and var shn) more.Add($"{shn:#,0.####} shares now, worth {Money(D(pos, "value"))}");
+            more.Add($"{Money(D(pos, "pnl"))} on {Money(D(pos, "invested"))} put in");
+            if (D(pos, "realized") is { } rz && rz != 0) more.Add($"{Money(rz)} realized");
+            if (D(pos, "excessPct") is { } ex) more.Add($"{Pts(ex)} vs SPY");
+            if (D(pos, "entryVsPitchPct") is { } ev) more.Add(ev >= 0 ? $"your buys {ev:0.#}% cheaper than the pitch price" : $"your buys {-ev:0.#}% above the pitch price");
+            if (Str(pos, "status") != "closed" && D(pos, "filledPct") is { } fp && fp < 90)
+                more.Add($"~{Money(Math.Max(0, (D(pos, "targetAmount") ?? 0) * (1 - fp / 100)))} to go for the full size");
+            sp.Children.Add(Muted(string.Join(" · ", more), 12));
+            var table = Table(-70, -60, 1, 1.4, -50, -70);
+            foreach (var fill in Arr(pos, "fills").OfType<JsonNode>())
+            {
+                var sell = Str(fill, "side") == "sell";
+                var est = string.Join(", ", new[] { Flag(fill, "priceEstimated") ? "price estimated" : null, Flag(fill, "dateEstimated") ? "date = when noticed" : null }.Where(x => x is not null));
+                var edit = new HyperlinkButton { Content = "Edit", Padding = new Thickness(0), FontSize = 13 };
+                edit.Click += async (_, _) => await FillDialogAsync(pid, sym, sell ? "sell" : "buy", fill);
+                var remove = new HyperlinkButton { Content = "Remove", Padding = new Thickness(0), FontSize = 13 };
+                remove.Click += async (_, _) =>
+                {
+                    if (!await Desk.ConfirmAsync("Remove this tranche?", $"{(sell ? "Sold" : "Bought")} {D(fill, "shares"):#,0.####} {sym} on {Date(Str(fill, "date"))}. It won't be added back from the holdings.", "Remove")) return;
+                    var r = await Desk.Send($"/api/stocks/pitches/{Enc(pid)}/fills", new JsonObject { ["action"] = "delete", ["fillId"] = Str(fill, "id"), ["device"] = "desk" }, "Remove tranche", "Removed");
+                    if (r.Accepted) await ReloadAsync();
+                };
+                AddRow(table, Cell(Date(Str(fill, "date")), 13), Cell(sell ? "Sold" : "Bought", 13, bold: true, brush: sell ? "WarnBrush" : "OkBrush"),
+                    Cell($"{D(fill, "shares"):#,0.####} @ {Money(D(fill, "price"))} ({Money(D(fill, "amount"))})", 13),
+                    Cell((Str(fill, "source") == "auto" ? "from holdings" : "entered") + (est.Length > 0 ? " · " + est : "") + (Str(fill, "note") is { } n ? " · " + n : ""), 12, brush: est.Length > 0 ? "WarnBrush" : "MutedText"),
+                    edit, remove);
+            }
+            sp.Children.Add(table);
+        }
+        var bought = Btn("I bought…", async () => await FillDialogAsync(pid, sym, "buy", null), "");
+        sp.Children.Add((D(pos, "shares") ?? 0) > 0 ? Actions(bought, Btn("I sold…", async () => await FillDialogAsync(pid, sym, "sell", null), "")) : Actions(bought));
+        return sp;
+    }
+
+    /// <summary>Records or corrects one tranche (shares, price per share, date, note) through the outbox; a new one carries
+    /// its own id so a resend is harmless.</summary>
+    private async Task FillDialogAsync(string pitchId, string symbol, string side, JsonNode? fill)
+    {
+        var shares = new NumberBox { Header = "Shares", Value = D(fill, "shares") ?? double.NaN, Minimum = 0, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Hidden, Width = 200 };
+        var price = new NumberBox { Header = "Price per share ($)", Value = D(fill, "price") ?? double.NaN, Minimum = 0, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Hidden, Width = 200 };
+        var date = new CalendarDatePicker
+        {
+            Header = "Date", MaxDate = DateTime.Today,
+            Date = DateOnly.TryParse(Str(fill, "date"), CultureInfo.InvariantCulture, out var d0) ? d0.ToDateTime(TimeOnly.MinValue) : DateTime.Today,
+        };
+        var note = new TextBox { Header = "Note (optional)", Text = Str(fill, "note") ?? "", Width = 420 };
+        var content = Stack(10, Row(shares, price), date, note, Muted("Records what you did so the pitch's track record uses your real buys. SideCar never trades.", 12));
+        var title = fill is null ? $"{(side == "sell" ? "Sold" : "Bought")} {symbol}" : $"Correct this {(side == "sell" ? "sale" : "buy")} of {symbol}";
+        if (await Desk.DialogChoiceAsync(title, content, "Save", null, 520) != ContentDialogResult.Primary) return;
+        if (double.IsNaN(shares.Value) || shares.Value <= 0 || double.IsNaN(price.Value) || price.Value <= 0)
+        {
+            Desk.Say("Enter the shares and the price per share.", error: true);
+            return;
+        }
+        var body = new JsonObject
+        {
+            ["action"] = fill is null ? "add" : "update", ["fillId"] = fill is null ? "fl_" + Guid.NewGuid().ToString("N")[..10] : Str(fill, "id"),
+            ["side"] = side, ["shares"] = shares.Value, ["price"] = price.Value,
+            ["date"] = DateOnly.FromDateTime((date.Date ?? DateTimeOffset.Now).Date).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), ["note"] = note.Text.Trim(), ["device"] = "desk",
+        };
+        var r = await Desk.Send($"/api/stocks/pitches/{Enc(pitchId)}/fills", body, fill is null ? $"Record {side}" : "Correct tranche", "Saved");
+        if (r.Accepted) await ReloadAsync();
     }
 
     /// <summary>"Contenders": every name the agent proposed for the pitch (the pitch, the others that passed by fit, the

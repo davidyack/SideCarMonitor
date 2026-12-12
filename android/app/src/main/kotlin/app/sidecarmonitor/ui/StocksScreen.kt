@@ -425,6 +425,18 @@ fun StocksScreen(vm: AppViewModel, onBack: () -> Unit, onWorkStream: (() -> Unit
         retirement = { form = ""; symbol = null; portfolioId = null; tab = StocksTab.Retirement; StocksTabMemory.last = tab; message = null },
         note = pitchNote, running = pitchRunning,
         drill = { p -> openDrill(p) },
+        // A tranche on a pitch goes through the outbox (its fillId makes a resend harmless).
+        fill = { pitchId, body, label ->
+            val k = vm.kiosk
+            if (k == null) pitchNote = "Not paired"
+            else scope.launch {
+                pitchNote = when (val r = k.stocksWrite("/api/stocks/pitches/${enc(pitchId)}/fills", body, label)) {
+                    is Outbox.Result.Sent -> { reload++; "$label: saved." }
+                    is Outbox.Result.Offline -> "$label: saved on the phone; it goes to the kiosk when it's back in reach."
+                    is Outbox.Result.Refused -> "$label: ${r.reason}"
+                }
+            }
+        },
     )
 
     val landing: @Composable () -> Unit = {

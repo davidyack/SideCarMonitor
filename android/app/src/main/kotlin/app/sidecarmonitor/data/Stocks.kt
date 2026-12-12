@@ -116,12 +116,38 @@ data class StPitch(
     val contenders: List<StPitchContender> = emptyList(),
     /** The pitch's own risk vs reward drill-down (null from an older kiosk or without a pick). */
     val riskPath: String? = null,
+    /** Your buys / sells of it in that account and how they did (null from an older kiosk or before a pick). */
+    val position: StPitchPosition? = null,
+)
+
+/** One tranche: found in the account's holdings (source auto, maybe with an estimated price / date) or entered by you. */
+@Serializable
+data class StPitchFill(
+    val id: String = "", val date: String? = null, val side: String = "buy", val shares: Double = 0.0, val price: Double = 0.0, val amount: Double? = null,
+    val source: String? = null, val priceEstimated: Boolean = false, val dateEstimated: Boolean = false, val note: String? = null,
+)
+
+/** Your position on a pitch: status none | building | full | trimmed | closed; return vs the same dollars in SPY. */
+@Serializable
+data class StPitchPosition(
+    val status: String = "none", val line: String? = null, val buys: Int = 0, val sells: Int = 0, val shares: Double = 0.0, val avgCost: Double? = null,
+    val invested: Double = 0.0, val proceeds: Double = 0.0, val value: Double? = null, val pnl: Double? = null, val realized: Double = 0.0,
+    val returnPct: Double? = null, val spyReturnPct: Double? = null, val excessPct: Double? = null, val entryVsPitchPct: Double? = null,
+    val filledPct: Double? = null, val targetAmount: Double? = null, val tracked: Boolean = false, val fills: List<StPitchFill> = emptyList(),
+)
+
+/** Your trades across pitches, dollar-weighted. */
+@Serializable
+data class StPitchTrades(
+    val positions: Int = 0, val open: Int = 0, val closed: Int = 0, val invested: Double = 0.0, val pnl: Double = 0.0,
+    val returnPct: Double? = null, val spyReturnPct: Double? = null, val excessPct: Double? = null, val beatSpy: Int = 0, val measured: Int = 0,
 )
 
 @Serializable
 data class StPitchScore(
     val count: Int = 0, val measured: Int = 0, val avgReturnPct: Double? = null, val avgExcessPct: Double? = null, val hitRatePct: Double? = null,
     val bought: Int = 0, val passed: Int = 0, val watched: Int = 0, val open: Int = 0,
+    val trades: StPitchTrades? = null,
 )
 
 @Serializable
