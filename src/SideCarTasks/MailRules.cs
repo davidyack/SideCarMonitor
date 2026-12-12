@@ -175,24 +175,28 @@ public static partial class MailRules
             body = body.Trim();
         }
         if (!body.StartsWith('{')) return t;
-        System.Text.Json.Nodes.JsonObject? obj;
-        try { obj = System.Text.Json.Nodes.JsonNode.Parse(body) as System.Text.Json.Nodes.JsonObject; }
-        catch (System.Text.Json.JsonException) { return t; }
-        if (obj is null || obj.Count == 0) return t;
+        // JsonDocument keeps repeated keys (a model writing "Newsletter: X" twice for two issues), each its own block;
+        // JsonObject would throw on them. Nothing here may throw: digests are normalized while the kiosk loads.
         var blocks = new List<string>();
-        foreach (var (key, value) in obj)
+        try
         {
-            var parts = new List<string>();
-            if (value is System.Text.Json.Nodes.JsonValue v && v.TryGetValue<string>(out var s)) parts.Add(s);
-            else if (value is System.Text.Json.Nodes.JsonArray arr)
-                foreach (var x in arr) if (x is System.Text.Json.Nodes.JsonValue xv && xv.TryGetValue<string>(out var xs)) parts.Add(xs);
-            var lines = parts.SelectMany(p => TagSplit().Split(p.Replace("\r", "")))
-                .SelectMany(p => p.Split('\n')).Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
-            var label = key.Trim();
-            if (label.Length == 0 || lines.Count == 0) continue;
-            if (!label.EndsWith('.') && !label.EndsWith(':')) label += ".";
-            blocks.Add(label + "\n" + string.Join("\n", lines));
+            using var doc = System.Text.Json.JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return t;
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                var parts = new List<string>();
+                if (prop.Value.ValueKind == System.Text.Json.JsonValueKind.String) parts.Add(prop.Value.GetString() ?? "");
+                else if (prop.Value.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    foreach (var x in prop.Value.EnumerateArray()) if (x.ValueKind == System.Text.Json.JsonValueKind.String) parts.Add(x.GetString() ?? "");
+                var lines = parts.SelectMany(p => TagSplit().Split(p.Replace("\r", "")))
+                    .SelectMany(p => p.Split('\n')).Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+                var label = prop.Name.Trim();
+                if (label.Length == 0 || lines.Count == 0) continue;
+                if (!label.EndsWith('.') && !label.EndsWith(':')) label += ".";
+                blocks.Add(label + "\n" + string.Join("\n", lines));
+            }
         }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or ArgumentException or InvalidOperationException) { return t; }
         return blocks.Count == 0 ? t : string.Join("\n\n", blocks);
     }
 

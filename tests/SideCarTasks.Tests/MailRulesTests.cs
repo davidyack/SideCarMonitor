@@ -151,4 +151,12 @@ public class MailRulesTests
         Assert.Equal(plain, MailRules.NormalizeDigestReply(plain));
         Assert.Equal("{broken", MailRules.NormalizeDigestReply("{broken"));
     }
+
+    [Fact]
+    public void DigestReplyWithARepeatedSectionKeepsBoth()
+    {
+        var json = "{\"Newsletter: The Information\": \"[M1] First issue\", \"Newsletter: The Information\": \"[M2] Second issue\"}";
+        var text = MailRules.NormalizeDigestReply(json);
+        Assert.Equal("Newsletter: The Information.\n[M1] First issue\n\nNewsletter: The Information.\n[M2] Second issue", text);
+    }
 }
